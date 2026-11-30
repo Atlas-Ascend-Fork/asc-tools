@@ -38,6 +38,9 @@ constexpr uint32_t BITS_PER_BYTE = 8;
 constexpr uint32_t CUBE_M_DIMENSION = 16;
 constexpr uint32_t CUBE_K_BYTES = 256;
 constexpr uint32_t CUBE_L1_BLOCK_BYTES = 32;
+constexpr uint32_t MX_FRACTAL_BYTES = 32;
+constexpr uint32_t MX_K_PER_FRACTAL = 64;
+constexpr uint32_t MX_ADDRESS_SCALE = 16;
 constexpr uint32_t CUBE_FRACTAL_BYTES = 512;
 constexpr uint32_t CUBE_OUTPUT_FRACTAL_BYTES = 1024;
 constexpr uint32_t AIV_BLOCKS_PER_AIC = 2;
@@ -706,6 +709,19 @@ ScalarAddressResult ResolveScalarAddress(const ParamField& field, int64_t offset
         ((effective >> ASCSAN_SCALAR_SYS_VA_WINDOW_SHIFT) & ASCSAN_SCALAR_SYS_VA_WINDOW_MASK) ==
         ((field.sysVaBase >> ASCSAN_SCALAR_SYS_VA_WINDOW_SHIFT) & ASCSAN_SCALAR_SYS_VA_WINDOW_MASK);
     if (systemWindow && ((effective >> SCALAR_ADDRESS_SPACE_FLAG_SHIFT) & 1U) == NO_ACCESS_COUNT) {
+        // The scalar operand is a system VA. Publish the byte offset from the start of SSBUF.
+        if (effective >= field.sysVaBase) {
+            const uint64_t sysOffset = effective - field.sysVaBase;
+            constexpr uint64_t ssbufEnd = DAV3510_SSBUF_BASE_OFFSET + DAV3510_SSBUF_CAPACITY_BYTES;
+            if (sysOffset >= DAV3510_SSBUF_BASE_OFFSET && sysOffset < ssbufEnd) {
+                if (accessBytes > ssbufEnd - sysOffset) {
+                    return {MemoryCbdataStatus::ARITHMETIC_OVERFLOW, 0};
+                }
+                return {
+                    MemoryCbdataStatus::SUCCESS, sysOffset - DAV3510_SSBUF_BASE_OFFSET,
+                    ACLSAN_DEVICE_MEMORY_SPACE_SSBUF};
+            }
+        }
         const bool ub = ((effective >> 20U) & 0x1fU) == 0 && ((effective >> 19U) & 1U) != 0;
         if (ub) {
             constexpr uint64_t ubWindowBytes = UINT64_C(1) << SCALAR_UB_OFFSET_BITS;
@@ -1536,18 +1552,21 @@ public:
             return {MemoryCbdataStatus::NO_ACCESS, {}};
         }
         const uint32_t bits = MmadDataBits(instructionId);
+        const bool mx = IsMxMmad(f.instrId);
+        if (mx && f.k % MX_K_PER_FRACTAL != 0) {
+            return {MemoryCbdataStatus::INVALID_FIELD, {}};
+        }
         const uint64_t kAlignment = CUBE_K_BYTES / bits;
         const uint64_t m = CeilDiv(f.m, CUBE_M_DIMENSION), n = CeilDiv(f.n, CUBE_M_DIMENSION),
                        k = CeilDiv(f.k, kAlignment);
         const bool gemv = f.m == 1 && !f.disableGemv;
         uint64_t aFractals = m * k;
         if (gemv) {
-            // The reference packs GEMV's A into 16-row fractals. Do not silently
-            // truncate a partial fractal where the instruction constraints are unknown.
-            if (aFractals % CUBE_M_DIMENSION != 0) {
+            // MX GEMV loads A as a contiguous vector rounded to one data fractal.
+            if (!mx && aFractals % CUBE_M_DIMENSION != 0) {
                 return {MemoryCbdataStatus::PARTIAL_COVERAGE, {}};
             }
-            aFractals /= CUBE_M_DIMENSION;
+            aFractals = CeilDiv(aFractals, CUBE_M_DIMENSION);
         }
         MemoryCbdataBuilder builder(context_, {bits, ACLSAN_DEVICE_SOURCE_CUBE, BLOCK_TYPE_AIC});
         if (!Add(
@@ -1566,6 +1585,17 @@ public:
                 builder, f.dstAddr, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 1,
                 m * n * CUBE_OUTPUT_FRACTAL_BYTES, 0, THIRTY_TWO_BIT_DATA)) {
             return std::move(builder).Build();
+        }
+        if (mx) {
+            const uint64_t scaleRowBytes = (f.k / MX_K_PER_FRACTAL) * MX_FRACTAL_BYTES;
+            if (!Add(
+                    builder, f.src0Addr / MX_ADDRESS_SCALE, ACLSAN_DEVICE_MEMORY_SPACE_L0A_MX,
+                    ACLSAN_DEVICE_MEMORY_ACCESS_READ, 1, m * scaleRowBytes, 0, BITS_PER_BYTE) ||
+                !Add(
+                    builder, f.src1Addr / MX_ADDRESS_SCALE, ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX,
+                    ACLSAN_DEVICE_MEMORY_ACCESS_READ, 1, n * scaleRowBytes, 0, BITS_PER_BYTE)) {
+                return std::move(builder).Build();
+            }
         }
         auto result = std::move(builder).Build();
         DescribeMmadReadOperands(result, f, bits, gemv);

@@ -26,20 +26,22 @@ const char* MemorySpaceName(NpuCheckReportMemorySpace space)
             return "UB";
         case NpuCheckReportMemorySpace::L1:
             return "L1";
-        case NpuCheckReportMemorySpace::L0_A:
+        case NpuCheckReportMemorySpace::L0A:
             return "L0A";
-        case NpuCheckReportMemorySpace::L0_B:
+        case NpuCheckReportMemorySpace::L0B:
             return "L0B";
-        case NpuCheckReportMemorySpace::L0_C:
+        case NpuCheckReportMemorySpace::L0C:
             return "L0C";
-        case NpuCheckReportMemorySpace::L0_A_MX:
-            return "L0A_MX";
-        case NpuCheckReportMemorySpace::L0_B_MX:
-            return "L0B_MX";
         case NpuCheckReportMemorySpace::BT:
             return "BT";
         case NpuCheckReportMemorySpace::FB:
             return "FB";
+        case NpuCheckReportMemorySpace::L0A_MX:
+            return "L0A_MX";
+        case NpuCheckReportMemorySpace::L0B_MX:
+            return "L0B_MX";
+        case NpuCheckReportMemorySpace::SSBUF:
+            return "SSBUF";
         case NpuCheckReportMemorySpace::PRIVATE:
             return "private";
         case NpuCheckReportMemorySpace::HOST:

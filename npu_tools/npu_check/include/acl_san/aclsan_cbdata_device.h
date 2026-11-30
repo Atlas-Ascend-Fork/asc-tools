@@ -62,9 +62,10 @@ typedef enum AclsanDeviceMemorySpace {
     ACLSAN_DEVICE_MEMORY_SPACE_L0C = 6,
     ACLSAN_DEVICE_MEMORY_SPACE_BT = 7,
     ACLSAN_DEVICE_MEMORY_SPACE_FB = 8,
-    // Independent Cube scale buffers. Currently modeled for bounds checking.
+    // Independent Cube scale buffers.
     ACLSAN_DEVICE_MEMORY_SPACE_L0A_MX = 9,
-    ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX = 10
+    ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX = 10,
+    ACLSAN_DEVICE_MEMORY_SPACE_SSBUF = 11
 } AclsanDeviceMemorySpace;
 
 typedef enum AclsanDeviceMemoryAccessMode {

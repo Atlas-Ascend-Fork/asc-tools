@@ -422,7 +422,7 @@ TEST(MemcheckTest, CubeLocalBoundsDoNotRequireMemoryFlags)
     checker.QueueDeviceMemoryAccess(access);
     const auto reports = checker.OnSynchronization();
     ASSERT_EQ(reports.size(), 1U);
-    EXPECT_EQ(reports[0].access.memorySpace, NpuCheckReportMemorySpace::L0_A);
+    EXPECT_EQ(reports[0].access.memorySpace, NpuCheckReportMemorySpace::L0A);
     EXPECT_TRUE(checker.AnalysisComplete());
 }
 

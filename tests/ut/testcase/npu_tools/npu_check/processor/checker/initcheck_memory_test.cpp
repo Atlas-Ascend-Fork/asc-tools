@@ -132,7 +132,7 @@ TEST_F(InitcheckMemoryTest, UntouchedL0AReadReportsAllBytes)
     ASSERT_EQ(reports.size(), 1U);
     const auto& report = std::get<NpuCheckInitcheckReport>(reports.front());
     EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ);
-    EXPECT_EQ(report.access.memorySpace, NpuCheckReportMemorySpace::L0_A);
+    EXPECT_EQ(report.access.memorySpace, NpuCheckReportMemorySpace::L0A);
     EXPECT_EQ(report.firstUninitAddress, 0U);
     EXPECT_EQ(report.uninitBytes, 512U);
     EXPECT_EQ(report.initializedBytes, 0U);
@@ -150,7 +150,7 @@ TEST_F(InitcheckMemoryTest, PartialL0BReadReportsExactMissingBytes)
     ASSERT_EQ(reports.size(), 1U);
     const auto& report = std::get<NpuCheckInitcheckReport>(reports.front());
     EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_PARTIAL_UNINITIALIZED_READ);
-    EXPECT_EQ(report.access.memorySpace, NpuCheckReportMemorySpace::L0_B);
+    EXPECT_EQ(report.access.memorySpace, NpuCheckReportMemorySpace::L0B);
     EXPECT_EQ(report.firstUninitAddress, 512U);
     EXPECT_EQ(report.uninitBytes, 512U);
     EXPECT_EQ(report.initializedBytes, 512U);
@@ -188,7 +188,7 @@ TEST_F(InitcheckMemoryTest, L0AWriteDoesNotInitializeL0B)
     ASSERT_TRUE(Memory(Range(2, kB, kRead)));
     Sync();
     ASSERT_EQ(reports.size(), 1U);
-    EXPECT_EQ(std::get<NpuCheckInitcheckReport>(reports.front()).access.memorySpace, NpuCheckReportMemorySpace::L0_B);
+    EXPECT_EQ(std::get<NpuCheckInitcheckReport>(reports.front()).access.memorySpace, NpuCheckReportMemorySpace::L0B);
 }
 
 TEST_F(InitcheckMemoryTest, ReplaysShuffledCallbacksByInstructionOrder)
@@ -549,7 +549,7 @@ TEST_F(InitcheckMemoryTest, MmadPreservesExistingL0CAccumulatorCheck)
     Sync();
     ASSERT_EQ(reports.size(), 1U);
     const auto& report = std::get<NpuCheckInitcheckReport>(reports.front());
-    EXPECT_EQ(report.access.memorySpace, NpuCheckReportMemorySpace::L0_C);
+    EXPECT_EQ(report.access.memorySpace, NpuCheckReportMemorySpace::L0C);
     EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ);
     EXPECT_TRUE(checker.AnalysisComplete());
 }
@@ -583,7 +583,7 @@ TEST_F(InitcheckMemoryTest, InvalidL1SourceCannotInitializeL0Destination)
     Sync();
     ASSERT_EQ(reports.size(), 2U);
     const auto& report = std::get<NpuCheckInitcheckReport>(reports.back());
-    EXPECT_EQ(report.access.memorySpace, NpuCheckReportMemorySpace::L0_A);
+    EXPECT_EQ(report.access.memorySpace, NpuCheckReportMemorySpace::L0A);
     EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ);
     EXPECT_TRUE(checker.AnalysisComplete());
 }
@@ -698,6 +698,21 @@ TEST_F(InitcheckMemoryTest, UnknownInstructionFootprintMarksCoreIncomplete)
     Sync();
     EXPECT_TRUE(reports.empty());
     EXPECT_FALSE(checker.AnalysisComplete());
+}
+
+TEST_F(InitcheckMemoryTest, SsbufReadPreservesOtherInitializationReports)
+{
+    Launch();
+    auto read = Range(1, ACLSAN_DEVICE_MEMORY_SPACE_SSBUF, kRead, 0, 4, ACLSAN_DEVICE_PIPE_SCALAR);
+    read.instructionId = static_cast<uint32_t>(aclsan::InstructionId::LdB32Imm);
+    read.dataBits = 32;
+    ASSERT_TRUE(Memory(read));
+    ASSERT_TRUE(Memory(Range(2, kA, kRead)));
+    Sync();
+
+    EXPECT_TRUE(checker.AnalysisComplete()) << checker.Summary();
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_EQ(std::get<NpuCheckInitcheckReport>(reports.front()).access.memorySpace, NpuCheckReportMemorySpace::L0A);
 }
 
 TEST_F(InitcheckMemoryTest, InstructionGroupMismatchCannotCommitWrite)

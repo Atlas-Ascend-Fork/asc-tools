@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "acl_san/aclsan_api.h"
+#include "dbi/trace_buffer_abi.h"
 #include "device_instr/common/instruction_id.h"
 #include "aclsan_memory_cbdata.h"
 
@@ -1272,6 +1273,54 @@ TEST(AclsanMemoryCbdata, ScalarUbResolvesEffectiveAddressBeforeSelectingMemorySp
             EXPECT_EQ(result.data[0].memoryOwner.blockType, context.executor.blockType);
         }
     }
+}
+
+TEST(AclsanMemoryCbdata, ScalarSsbufUsesSysVaWindowOffset)
+{
+    const aclsan::MemoryFieldToCbdataConverter converter{{}};
+    constexpr uint64_t sysVaBase = UINT64_C(0x100000000);
+    constexpr uint64_t ssbufBase = sysVaBase + aclsan::DAV3510_SSBUF_BASE_OFFSET;
+
+    const auto first = converter.Convert(aclsan::ScalarGmParamField{24, 64, ssbufBase, 0, 0, sysVaBase});
+    ASSERT_EQ(first.status, aclsan::MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(first.data.size(), 1U);
+    EXPECT_EQ(first.data.front().memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_SSBUF);
+    EXPECT_EQ(first.data.front().address, 0U);
+    EXPECT_EQ(first.data.front().layout.range.bytes, 8U);
+    EXPECT_EQ(first.data.front().accessMode, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE);
+
+    const auto read = converter.Convert(
+        aclsan::ScalarGmParamField{RawInstructionId(InstructionId::LdB32Reg), 32, ssbufBase - 4U, 2, 0, sysVaBase});
+    ASSERT_EQ(read.status, aclsan::MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(read.data.size(), 1U);
+    EXPECT_EQ(read.data.front().memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_SSBUF);
+    EXPECT_EQ(read.data.front().address, 4U);
+    EXPECT_EQ(read.data.front().layout.range.bytes, 4U);
+    EXPECT_EQ(read.data.front().accessMode, ACLSAN_DEVICE_MEMORY_ACCESS_READ);
+
+    const auto gm = converter.Convert(
+        aclsan::ScalarGmParamField{RawInstructionId(InstructionId::LdB32Imm), 32, ssbufBase, 0, 0, 0});
+    ASSERT_EQ(gm.status, aclsan::MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(gm.data.size(), 1U);
+    EXPECT_EQ(gm.data.front().memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_GM);
+    EXPECT_EQ(gm.data.front().address, ssbufBase);
+
+    const auto last = converter.Convert(
+        aclsan::ScalarGmParamField{24, 64, ssbufBase + aclsan::DAV3510_SSBUF_CAPACITY_BYTES - 8U, 0, 0, sysVaBase});
+    ASSERT_EQ(last.status, aclsan::MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(last.data.size(), 1U);
+    EXPECT_EQ(last.data.front().memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_SSBUF);
+    EXPECT_EQ(last.data.front().address, aclsan::DAV3510_SSBUF_CAPACITY_BYTES - 8U);
+
+    const auto crossing = converter.Convert(
+        aclsan::ScalarGmParamField{24, 64, ssbufBase + aclsan::DAV3510_SSBUF_CAPACITY_BYTES - 4U, 0, 0, sysVaBase});
+    EXPECT_EQ(crossing.status, aclsan::MemoryCbdataStatus::ARITHMETIC_OVERFLOW);
+    EXPECT_TRUE(crossing.data.empty());
+
+    const auto after = converter.Convert(
+        aclsan::ScalarGmParamField{24, 64, ssbufBase + aclsan::DAV3510_SSBUF_CAPACITY_BYTES, 0, 0, sysVaBase});
+    EXPECT_EQ(after.status, aclsan::MemoryCbdataStatus::INVALID_ADDRESS_SPACE);
+    EXPECT_TRUE(after.data.empty());
 }
 
 TEST(AclsanMemoryCbdata, ScalarUbValidatesWindowBounds)

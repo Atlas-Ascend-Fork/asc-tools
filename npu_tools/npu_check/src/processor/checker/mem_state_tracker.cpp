@@ -65,15 +65,10 @@ static uint32_t OwnerCore(const AclsanDeviceMemoryAccessData& data) noexcept { r
 
 PhysicalSpaceKey MakeKey(const AclsanDeviceMemoryAccessData& data)
 {
-    if (data.memorySpace < ACLSAN_DEVICE_MEMORY_SPACE_GM || data.memorySpace > ACLSAN_DEVICE_MEMORY_SPACE_FB) {
+    if (data.memorySpace < ACLSAN_DEVICE_MEMORY_SPACE_GM || data.memorySpace > ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX) {
         Unsupported("unknown physical memory space");
     }
     const auto space = static_cast<AclsanDeviceMemorySpace>(data.memorySpace);
-    const auto ownerType = data.memoryOwner.blockType;
-    if ((space == ACLSAN_DEVICE_MEMORY_SPACE_UB && ownerType != ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR) ||
-        (space == ACLSAN_DEVICE_MEMORY_SPACE_L1 && ownerType != ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE)) {
-        Invalid("UB requires the actual AIV core; L1 requires the actual AIC core");
-    }
     if (space == ACLSAN_DEVICE_MEMORY_SPACE_GM)
         return {data.header.deviceId, space, {}};
     return {data.header.deviceId, space, data.memoryOwner.phyCoreId, 0, data.memoryOwner.blockType};
@@ -841,7 +836,8 @@ void MemStateTracker::TraceTable(CbIndex index, const SegmentTable& table) const
     }
     const auto& data = records_[index];
     const auto space = data.memorySpace;
-    constexpr std::array<const char*, 9> names = {"UNKNOWN", "GM", "UB", "L1", "L0A", "L0B", "L0C", "BT", "FB"};
+    constexpr std::array<const char*, 11> names = {"UNKNOWN", "GM", "UB", "L1",     "L0A",   "L0B",
+                                                   "L0C",     "BT", "FB", "L0A_MX", "L0B_MX"};
     const char* name = space < names.size() ? names[space] : "UNKNOWN";
     ASCTOOL_DEBUG(
         "racecheck event=memstate.begin level=DEBUG launch=%" PRIu64 " tracker_launch=%" PRIu64

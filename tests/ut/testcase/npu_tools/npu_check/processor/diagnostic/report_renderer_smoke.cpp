@@ -767,6 +767,22 @@ TEST(ReportRendererTest, PrefersStructuredFaultFrameForSourceLocation)
     EXPECT_NE(rendered.find("real host frame"), std::string::npos);
 }
 
+TEST(ReportRendererTest, RendersSsbufMemorySpace)
+{
+    NpuCheckMemcheckReport report{};
+    report.common.tool = ReportTool::MEMCHECK;
+    report.common.pattern = NpuCheckReportPattern::MEMCHECK_INVALID_ACCESS;
+    report.access.memorySpace = static_cast<NpuCheckReportMemorySpace>(ACLSAN_DEVICE_MEMORY_SPACE_SSBUF);
+    report.access.accessMode = NpuCheckReportAccessMode::READ;
+    report.access.accessBytes = 4;
+
+    std::string rendered;
+    ASSERT_EQ(
+        npucheck::RenderNpuCheckReportRecord(NpuCheckReportRecord::From(report), {}, &rendered),
+        ReportRenderStatus::SUCCESS);
+    EXPECT_NE(rendered.find("Invalid SSBUF read of size 4 bytes"), std::string::npos);
+}
+
 TEST(ReportRendererTest, UsesAllocationMemorySpaceForAllocationPatterns)
 {
     NpuCheckMemcheckReport leak{};

@@ -113,11 +113,17 @@ NpuCheckReportMemorySpace ReportMemorySpace(uint32_t space)
         case ACLSAN_DEVICE_MEMORY_SPACE_L1:
             return NpuCheckReportMemorySpace::L1;
         case ACLSAN_DEVICE_MEMORY_SPACE_L0A:
-            return NpuCheckReportMemorySpace::L0_A;
+            return NpuCheckReportMemorySpace::L0A;
         case ACLSAN_DEVICE_MEMORY_SPACE_L0B:
-            return NpuCheckReportMemorySpace::L0_B;
+            return NpuCheckReportMemorySpace::L0B;
         case ACLSAN_DEVICE_MEMORY_SPACE_L0C:
-            return NpuCheckReportMemorySpace::L0_C;
+            return NpuCheckReportMemorySpace::L0C;
+        case ACLSAN_DEVICE_MEMORY_SPACE_L0A_MX:
+            return NpuCheckReportMemorySpace::L0A_MX;
+        case ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX:
+            return NpuCheckReportMemorySpace::L0B_MX;
+        case ACLSAN_DEVICE_MEMORY_SPACE_SSBUF:
+            return NpuCheckReportMemorySpace::SSBUF;
         default:
             return NpuCheckReportMemorySpace::GM;
     }
@@ -1631,13 +1637,9 @@ bool Initcheck::OnMemoryAccess(const AclsanDeviceMemoryAccessData& data, Checker
         replayReasons_[data.header.launchId].insert("malformed_memory_event");
         return false;
     }
-    ++stats_.deviceOperations;
-    if (data.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_L0A_MX ||
-        data.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX) {
-        // Scale buffers have bounds coverage, but no initialization model yet.
-        replayReasons_[data.header.launchId].insert("memory_coverage_unknown");
+    if (data.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_SSBUF)
         return true;
-    }
+    ++stats_.deviceOperations;
     if (data.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_L0A || data.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_L0B)
         ++l0Operations_;
     const CoreKey core{
