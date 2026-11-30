@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -90,35 +91,33 @@ def is_excluded(rel: str) -> bool:
 
 
 def diff_files(baseline: Path, opt: Path) -> dict[str, str]:
-    """git diff --no-index --name-status（M/A/D 三态；R 罕见按 M 处理）。"""
+    """关闭重命名检测，以 M/A/D 三态返回变更文件。"""
     proc = subprocess.run(
         [
             "git",
             "diff",
             "--no-index",
             "--name-status",
+            "-z",
             "--no-renames",
-            str(baseline),
-            str(opt),
+            baseline.as_posix(),
+            opt.as_posix(),
         ],
         capture_output=True,
-        text=True,
     )
     out: dict[str, str] = {}
-    for line in proc.stdout.splitlines():
-        line = line.strip()
-        if not line or "\t" not in line:
-            continue
-        status, path = line.split("\t", 1)
+    fields = iter(proc.stdout.split(b"\0"))
+    for status, path_bytes in zip(fields, fields):
+        path = os.fsdecode(path_bytes)
         # path 形如 <baseline>/xxx 或 <opt>/xxx —— 剥掉前缀取相对路径
         for root in (baseline, opt):
-            prefix = str(root).rstrip("/") + "/"
+            prefix = root.as_posix().rstrip("/") + "/"
             if path.startswith(prefix):
                 rel = path[len(prefix) :]
                 status = (
                     "D"
-                    if status.startswith("D")
-                    else ("A" if status.startswith("A") else "M")
+                    if status.startswith(b"D")
+                    else ("A" if status.startswith(b"A") else "M")
                 )
                 out[rel] = status
                 break
