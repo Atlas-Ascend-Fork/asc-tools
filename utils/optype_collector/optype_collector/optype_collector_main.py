@@ -336,9 +336,18 @@ def _scan_config_dir(
     return source
 
 
-def _source_merge_key(source: OpTypeSource) -> Tuple[str, str, str]:
-    """Return package identity, ignoring alias SoC directory names under the same package."""
-    return (source.source_type, source.vendor_name or "", str(source.root_path.parent))
+def _source_merge_key(source: OpTypeSource) -> Tuple[str, str]:
+    """Return physical package identity, independent of path and SoC aliases."""
+    package_root = source.root_path.parent
+    if source.source_type == CUSTOM and source.root_path.parts[-5:-1] == (
+        "op_impl",
+        "ai_core",
+        "tbe",
+        "config",
+    ):
+        # Resolve the package root, not its potentially shared config symlink.
+        package_root = source.root_path.parents[4]
+    return (source.source_type, str(package_root.resolve()))
 
 
 def _merge_matched_soc(left: str, right: str) -> str:
@@ -354,9 +363,9 @@ def _merge_matched_soc(left: str, right: str) -> str:
 def _merge_config_files(left: List[Path], right: Iterable[Path]) -> List[Path]:
     """Merge config file lists while preserving order and removing duplicate paths."""
     merged_files = list(left)
-    seen = {str(path) for path in merged_files}
+    seen = {str(path.resolve()) for path in merged_files}
     for path in right:
-        path_key = str(path)
+        path_key = str(path.resolve())
         if path_key not in seen:
             merged_files.append(path)
             seen.add(path_key)
@@ -364,7 +373,7 @@ def _merge_config_files(left: List[Path], right: Iterable[Path]) -> List[Path]:
 
 
 def _deduplicate_sources(sources: Iterable[OpTypeSource]) -> List[OpTypeSource]:
-    merged: Dict[Tuple[str, str, str], OpTypeSource] = {}
+    merged: Dict[Tuple[str, str], OpTypeSource] = {}
     for source in sources:
         key = _source_merge_key(source)
         if key not in merged:

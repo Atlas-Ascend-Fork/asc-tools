@@ -782,6 +782,80 @@ class TestOpTypeCollector(unittest.TestCase):
 
         self.assertEqual(context.exception.code, 7)
 
+    def _assert_one_physical_custom_package(self, custom_path, ascend_home=None):
+        self._write_json(self._builtin_config("ascend910b"), {"BuiltinOnly": {}})
+        env = {
+            "ASCEND_HOME_PATH": str(ascend_home or self.ascend_home),
+            "ASCEND_CUSTOM_OPP_PATH": str(custom_path),
+        }
+        ret, output = self._run_main(["--detect-conflicts", "ascend910b"], env)
+        self.assertEqual(ret, 0, output)
+        with patch.dict(os.environ, env, clear=True):
+            result = optype_collector_main.scan_optypes("ascend910b")
+        self.assertEqual(len(result.custom_sources), 1)
+        self.assertEqual(len(result.custom_sources[0].config_files), 1)
+        self.assertEqual(result.custom_sources[0].optypes, {"CustomOnly"})
+
+    def test_custom_package_dot_path_does_not_conflict_with_itself(self):
+        self._write_json(self._vendor_config("demo", "ascend910b"), {"CustomOnly": {}})
+        vendors = self.ascend_home / "opp" / "vendors"
+        (vendors / "unused").mkdir()
+        self._assert_one_physical_custom_package(vendors / "unused" / ".." / "demo")
+
+    def test_renamed_custom_package_symlink_does_not_conflict_with_itself(self):
+        self._write_json(self._vendor_config("demo", "ascend910b"), {"CustomOnly": {}})
+        vendor = self.ascend_home / "opp" / "vendors" / "demo"
+        alias = self.tmp_dir / "renamed-package"
+        alias.symlink_to(vendor, target_is_directory=True)
+        self._assert_one_physical_custom_package(alias)
+
+    def test_ascend_home_symlink_and_real_custom_path_share_package(self):
+        self._write_json(self._vendor_config("demo", "ascend910b"), {"CustomOnly": {}})
+        vendor = self.ascend_home / "opp" / "vendors" / "demo"
+        alias = self.tmp_dir / "toolkit-link"
+        alias.symlink_to(self.ascend_home, target_is_directory=True)
+        self._assert_one_physical_custom_package(vendor, ascend_home=alias)
+
+    def test_repeated_identical_custom_path_is_one_package(self):
+        self._write_json(self._vendor_config("demo", "ascend910b"), {"CustomOnly": {}})
+        vendor = self.ascend_home / "opp" / "vendors" / "demo"
+        self._assert_one_physical_custom_package(str(vendor) + os.pathsep + str(vendor))
+
+    def test_distinct_same_named_custom_packages_still_conflict(self):
+        roots = [self.tmp_dir / name for name in ("external-a", "external-b")]
+        for root in roots:
+            self._write_json(
+                self._custom_opp_config(root, "demo", "ascend910b"), {"SharedOp": {}}
+            )
+        self._write_json(self._builtin_config("ascend910b"), {"BuiltinOnly": {}})
+        env = {
+            "ASCEND_HOME_PATH": str(self.ascend_home),
+            "ASCEND_CUSTOM_OPP_PATH": os.pathsep.join(
+                str(root / "demo") for root in roots
+            ),
+        }
+        ret, output = self._run_main(["--detect-conflicts", "ascend910b"], env)
+        self.assertEqual(ret, 1, output)
+        self.assertIn("SharedOp", output)
+        with patch.dict(os.environ, env, clear=True):
+            result = optype_collector_main.scan_optypes("ascend910b")
+        self.assertEqual(len(result.custom_sources), 2)
+
+    def test_distinct_packages_sharing_config_symlink_still_conflict(self):
+        shared = self.tmp_dir / "shared-config"
+        self._write_json(shared / "ascend910b" / "shared.json", {"SharedOp": {}})
+        for vendor in ("vendor-a", "vendor-b"):
+            config = self._vendor_config(vendor, "ascend910b").parent.parent
+            config.parent.mkdir(parents=True, exist_ok=True)
+            config.symlink_to(shared, target_is_directory=True)
+        self._write_json(self._builtin_config("ascend910b"), {"BuiltinOnly": {}})
+        env = {"ASCEND_HOME_PATH": str(self.ascend_home)}
+        ret, output = self._run_main(["--detect-conflicts", "ascend910b"], env)
+        self.assertEqual(ret, 1, output)
+        with patch.dict(os.environ, env, clear=True):
+            result = optype_collector_main.scan_optypes("ascend910b")
+        self.assertEqual(len(result.custom_sources), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
