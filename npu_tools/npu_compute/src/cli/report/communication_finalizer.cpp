@@ -713,7 +713,8 @@ std::string HcclArgs(
     return comm::Json(args);
 }
 using CcuTaskKey = std::tuple<int32_t, uint32_t, uint32_t>;
-using CcuTaskStreams = std::map<CcuTaskKey, uint32_t>;
+using CcuLaunchTracks = std::map<std::pair<int32_t, uint32_t>, const Record*>;
+using CcuHostTaskStreams = std::map<CcuTaskKey, uint32_t>;
 using CcuMissionDevices = std::map<std::pair<uint32_t, uint32_t>, std::set<int32_t>>;
 
 CcuMissionDevices IndexCcuMissionDevices(const Source& source)
@@ -727,9 +728,26 @@ CcuMissionDevices IndexCcuMissionDevices(const Source& source)
     return devices;
 }
 
-CcuTaskStreams IndexCcuTaskStreams(const Source& source, const CcuMissionDevices& missionDevices)
+CcuLaunchTracks IndexCcuLaunchTracks(const Source& source)
 {
-    CcuTaskStreams streams;
+    CcuLaunchTracks streams;
+    for (const auto& record : source.records) {
+        if (record.kind != RecordKind::RuntimeTaskTrack || record.taskType != wire::kRuntimeCcuLaunch ||
+            record.deviceId >= wire::kHostDeviceId || record.streamId >= UINT16_MAX) {
+            continue;
+        }
+        const auto [entry, inserted] = streams.try_emplace({record.deviceId, record.taskId}, &record);
+        // Match msprof's first HostTask in timestamp order.
+        if (!inserted && record.timestamp < entry->second->timestamp) {
+            entry->second = &record;
+        }
+    }
+    return streams;
+}
+
+CcuHostTaskStreams IndexCcuHostTaskStreams(const Source& source, const CcuMissionDevices& missionDevices)
+{
+    CcuHostTaskStreams streams;
     for (const auto& record : source.records) {
         if (record.kind != RecordKind::CcuTask || record.rawType != wire::kAdditional ||
             record.level != wire::kHcclLevel || record.type != wire::kCcuTaskInfo || record.streamId >= UINT16_MAX) {
@@ -827,7 +845,7 @@ void DetermineModes(State& state, Trace& trace)
     }
 }
 using CcuCounterIndex = Record::CcuCounterIndex;
-using CcuInstructionKey = std::tuple<int32_t, uint32_t, uint32_t, uint32_t, uint32_t>;
+using CcuInstructionKey = std::tuple<int32_t, uint32_t, uint32_t, uint32_t>;
 using CcuHostKey = std::pair<CcuInstructionKey, RecordKind>;
 
 auto CcuMetadataFields(const Record& record)
@@ -837,7 +855,7 @@ auto CcuMetadataFields(const Record& record)
 }
 
 std::map<CcuHostKey, const Record*> IndexCcuInstructionMetadata(
-    const Source& source, const CcuMissionDevices& missionDevices, const CcuTaskStreams& streams)
+    const Source& source, const CcuMissionDevices& missionDevices, const CcuHostTaskStreams& hostStreams)
 {
     std::map<CcuHostKey, const Record*> metadata;
     for (const auto& record : source.records) {
@@ -853,8 +871,8 @@ std::map<CcuHostKey, const Record*> IndexCcuInstructionMetadata(
             if (record.deviceId != wire::kHostDeviceId && record.deviceId != candidate) {
                 continue;
             }
-            const auto stream = streams.find({candidate, record.taskId, record.dieId});
-            if (stream == streams.end() || stream->second != record.streamId) {
+            const auto stream = hostStreams.find({candidate, record.taskId, record.dieId});
+            if (stream == hostStreams.end() || stream->second != record.streamId) {
                 continue;
             }
             if (device) {
@@ -866,7 +884,7 @@ std::map<CcuHostKey, const Record*> IndexCcuInstructionMetadata(
         if (!device) {
             continue;
         }
-        const CcuHostKey key{{*device, record.dieId, record.streamId, record.taskId, record.instrId}, record.kind};
+        const CcuHostKey key{{*device, record.dieId, record.taskId, record.instrId}, record.kind};
         const auto [entry, added] = metadata.try_emplace(key, &record);
         if (!added && entry->second && CcuMetadataFields(*entry->second) != CcuMetadataFields(record)) {
             entry->second = nullptr;
@@ -1000,19 +1018,19 @@ struct CcuSelection {
 };
 
 uint32_t ResolveCcuStream(
-    const Source& source, const CcuTaskKey& task, const CcuTaskStreams& streams, CcuSelection& selection, State& state)
+    const Source& source, const CcuTaskKey& task, const CcuLaunchTracks& tracks, CcuSelection& selection, State& state)
 {
-    const auto stream = streams.find(task);
-    if (stream != streams.end() && stream->second != kUnknownStreamId) {
-        return stream->second;
+    const auto [device, taskId, die] = task;
+    const auto track = tracks.find({device, taskId});
+    if (track != tracks.end()) {
+        return track->second->streamId;
     }
     if (selection.unresolvedStreams.insert(task).second) {
-        const auto [device, taskId, die] = task;
-        const auto reason = stream == streams.end() ? "missing or unassignable" : "conflicting";
         state.Issue(
-            source.name + ": CCU Stream association failed: " + reason +
-            " RawDataType=17 level=5500 type=14 for device " + std::to_string(device) + " task " +
-            std::to_string(taskId) + " die " + std::to_string(die));
+            source.name +
+            ": CCU Stream association failed: missing Runtime TaskTrack (type=802, taskType=30)"
+            " for device " +
+            std::to_string(device) + " task " + std::to_string(taskId) + " die " + std::to_string(die));
     }
     return kUnknownStreamId;
 }
@@ -1031,7 +1049,7 @@ void SelectCcuIntervals(
             communication.push_back(loop);
             if (waitStart == 0) {
                 selection.loops.insert_or_assign(
-                    {record.deviceId, record.dieId, record.streamId, record.taskId, record.instrId},
+                    {record.deviceId, record.dieId, record.taskId, record.instrId},
                     CcuInstruction{record, loop, loopEnd, std::nullopt});
             }
         } else {
@@ -1049,7 +1067,7 @@ void SelectCcuIntervals(
         return;
     }
     communication.push_back(wait);
-    const CcuInstructionKey key{record.deviceId, record.dieId, record.streamId, record.taskId, record.setckeInstrId};
+    const CcuInstructionKey key{record.deviceId, record.dieId, record.taskId, record.setckeInstrId};
     const auto selected = selection.waits.find(key);
     const auto endCounter = waitStart + waitTicks;
     if (selected != selection.waits.end() && endCounter <= selected->second.endCounter) {
@@ -1065,8 +1083,10 @@ void SelectCcuIntervals(
 void CcuMissions(const Source& source, State& state, Trace& trace)
 {
     const auto missionDevices = IndexCcuMissionDevices(source);
-    const auto streams = IndexCcuTaskStreams(source, missionDevices);
-    const auto metadata = IndexCcuInstructionMetadata(source, missionDevices, streams);
+    const auto tracks = IndexCcuLaunchTracks(source);
+    // Group and Wait metadata share the stream reported by Host CCU TaskInfo.
+    const auto hostStreams = IndexCcuHostTaskStreams(source, missionDevices);
+    const auto metadata = IndexCcuInstructionMetadata(source, missionDevices, hostStreams);
     const auto channels = IndexCcuChannels(source);
     CcuSelection selection;
     for (const auto& record : source.records) {
@@ -1076,7 +1096,7 @@ void CcuMissions(const Source& source, State& state, Trace& trace)
         }
         const CcuTaskKey task{record.deviceId, record.taskId, record.dieId};
         Record resolved = record;
-        resolved.streamId = ResolveCcuStream(source, task, streams, selection, state);
+        resolved.streamId = ResolveCcuStream(source, task, tracks, selection, state);
         bool invalid = false;
         SelectCcuIntervals(
             resolved, Clock(source, record.deviceId, &DeviceClocks::ccu), selection,

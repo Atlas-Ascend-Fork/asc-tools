@@ -75,15 +75,16 @@ inline bool DecodeRuntimeTaskTrack(const uint8_t* bytes, size_t size, RuntimeTas
 {
     constexpr size_t deviceOffset = 0, streamOffset = 2, taskOffset = 4;
     constexpr size_t taskTypeOffset = 8, kernelNameOffset = 16;
+    constexpr uint16_t deviceIdMask = 0x3fff; // The upper two bits hold tsId.
     if (bytes == nullptr || size < kCompactBytes || Read<uint16_t>(bytes, kMagicOffset) != kMagic ||
         Read<uint32_t>(bytes, kPayloadLengthOffset) != kRuntimeTrackBytes) {
         return false;
     }
     const auto* payload = bytes + kHeaderBytes;
     track = {
-        Read<uint16_t>(payload, deviceOffset), Read<uint16_t>(payload, streamOffset),
-        Read<uint32_t>(payload, taskOffset), Read<uint64_t>(payload, taskTypeOffset),
-        Read<uint64_t>(payload, kernelNameOffset)};
+        static_cast<uint16_t>(Read<uint16_t>(payload, deviceOffset) & deviceIdMask),
+        Read<uint16_t>(payload, streamOffset), Read<uint32_t>(payload, taskOffset),
+        Read<uint64_t>(payload, taskTypeOffset), Read<uint64_t>(payload, kernelNameOffset)};
     return true;
 }
 
