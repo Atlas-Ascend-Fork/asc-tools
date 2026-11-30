@@ -106,16 +106,15 @@ bool ResolveOriginalEntry(
         }
         resolved = FindNamedFunctionEntry(entries, key, entry);
     } else {
+        // ACLNN can pass a tiling key here. Prefer the name selected by Runtime.
+        std::string name;
+        if (ReadRuntimeFunctionName(function, name)) {
+            resolved = FindNamedFunctionEntry(entries, name, entry);
+        }
         const auto found = instructions.relocatedEntries.find(key);
-        if (found != instructions.relocatedEntries.end()) {
+        if (!resolved && found != instructions.relocatedEntries.end()) {
             entry = found->second;
             resolved = true;
-        } else {
-            std::string name;
-            if (!ReadRuntimeFunctionName(function, name)) {
-                return false;
-            }
-            resolved = FindNamedFunctionEntry(entries, name, entry);
         }
     }
     if (!resolved && entries.count("kernel") != 0) {
@@ -163,11 +162,12 @@ aclptiResult BinaryRegistry::ResolveFunctionState(
     }
     if (state.pmSamplingImage && state.companion == nullptr) {
         std::uint64_t entry = 0;
-        if (!ResolveOriginalEntry(state.pmSamplingImage->instructions, key, function, entry)) {
-            return ACLPTI_ERROR_PROFILING_FAILED;
-        }
         state.functions[function] = function;
-        state.elfEntries[function] = entry;
+        if (ResolveOriginalEntry(state.pmSamplingImage->instructions, key, function, entry)) {
+            state.elfEntries[function] = entry;
+        } else {
+            state.elfEntries.erase(function);
+        }
         return ACLPTI_SUCCESS;
     }
     if (resolve == nullptr || state.companion == nullptr) {
@@ -710,9 +710,8 @@ bool BinaryRegistry::GetPmSamplingSnapshot(aclrtFuncHandle original, PmSamplingB
         snapshot.error = snapshot.image->instructions.error;
         if (entry == binary.second.elfEntries.end()) {
             if (snapshot.error.empty()) {
-                return false;
+                snapshot.error = "cannot resolve original ELF function entry";
             }
-            snapshot.error = "cannot resolve companion ELF function entry: " + snapshot.error;
             return true;
         }
         snapshot.elfEntry = entry->second;

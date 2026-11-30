@@ -541,7 +541,7 @@ aclptiResult CollectSourceCounterData(
     }
     data.originalDisassembly = std::move(disassembly);
     if (instructions.incomplete) {
-        data.errors.emplace_back("not all VF targets could be classified for SourceCounter");
+        ASCTOOL_WARNING("[aclpti] SourceCounter instruction classification is incomplete");
     }
     const RuntimeApi runtime;
     if (!runtime.Ready()) {

@@ -8,8 +8,10 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "pm_sampling_instruction_map.h"
+#include "common/npu_compute_log.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <climits>
 #include <cstddef>
 #include <iterator>
@@ -38,6 +40,7 @@ constexpr int kHexBase = 16;
 constexpr std::size_t kAddressMatch = 1;
 constexpr std::size_t kEncodingMatch = 2;
 constexpr std::size_t kOperationMatch = 3;
+constexpr std::string_view kUndecodedInstruction = "<unknown>";
 constexpr std::string_view kVectorSimtPrefix = "VF_SIMT ";
 void Require(bool condition, const char* message)
 {
@@ -266,6 +269,7 @@ struct Elf {
 struct Instruction {
     std::uint64_t address;
     std::string operation, section, bits;
+    bool simdBody = false;
 };
 struct BranchTarget {
     std::string kind;
@@ -291,7 +295,9 @@ std::vector<Instruction> ReadInstructions(const std::string& text)
         }
         auto operation = match[kOperationMatch].str();
         // Symbol comments on non-branch instructions are objdump decoration, not provenance.
-        operation = operation.substr(0, operation.find('<'));
+        if (operation.find(kUndecodedInstruction) == std::string::npos) {
+            operation = operation.substr(0, operation.find('<'));
+        }
         operation = operation.substr(0, operation.find("wait:"));
         std::istringstream words(operation);
         operation.clear();
@@ -337,6 +343,7 @@ using AddressReferences = std::map<std::uint64_t, BranchTarget>;
 struct NormalizedInstructions {
     AddressReferences references;
     std::set<std::uint64_t> vectorCalls;
+    std::map<std::uint64_t, std::uint64_t> simdRanges;
 };
 bool ParseUnsigned(const std::string& text, std::uint64_t& value)
 {
@@ -371,7 +378,8 @@ void NormalizeVectorEntry(const std::vector<Instruction>& input, std::size_t ind
     constexpr std::size_t kShiftIndex = 4;
     constexpr std::size_t kAddIndex = 5;
     constexpr std::size_t kVectorIndex = 6;
-    if (index + kVectorIndex >= input.size() || input[index].operation.find(", PC") == std::string::npos) {
+    if (input[index].simdBody || index + kVectorIndex >= input.size() ||
+        input[index].operation.find(", PC") == std::string::npos) {
         return;
     }
     const std::regex pcMove(R"(^MOV (X(?:[0-9]|[12][0-9]|3[01])), PC$)");
@@ -384,7 +392,7 @@ void NormalizeVectorEntry(const std::vector<Instruction>& input, std::size_t ind
     const auto reg = address[kRegisterCapture].str();
     const auto& vectorOperation = input[index + kVectorIndex].operation;
     const bool simt = vectorOperation.compare(0, kVectorSimtPrefix.size(), kVectorSimtPrefix) == 0;
-    static const std::regex vf(R"(^VF (X(?:[0-9]|[12][0-9]|3[01])), #[0-9]+$)");
+    static const std::regex vf(R"(^VF (X(?:[0-9]|[12][0-9]|3[01])), #([0-9]+)$)");
     static const std::regex vfSimt(
         R"(^VF_SIMT (X(?:[0-9]|[12][0-9]|3[01])), (X(?:[0-9]|[12][0-9]|3[01])), #[0-9]+, #[0-9]+, #[0-9]+$)");
     std::smatch vector;
@@ -407,6 +415,16 @@ void NormalizeVectorEntry(const std::vector<Instruction>& input, std::size_t ind
     const auto instructionPc = input[index + kMovImmediateIndex].address;
     output.references.emplace(instructionPc, BranchTarget{simt ? "SIMT entry" : "vector entry", target});
     output.vectorCalls.insert(input[index + kVectorIndex].address);
+    if (!simt) {
+        std::uint64_t words = 0;
+        Require(
+            ParseUnsigned(vector[2].str(), words) && words != 0 &&
+                words <= (std::numeric_limits<std::uint64_t>::max() - target) / kScalarInstructionBytes,
+            "invalid SIMD VF body length");
+        const auto end = target + words * kScalarInstructionBytes;
+        auto& rangeEnd = output.simdRanges[target];
+        rangeEnd = std::max(rangeEnd, end);
+    }
 }
 const std::map<std::string, Elf::Function>::value_type& FunctionAtEntry(const Elf& elf, std::uint64_t address)
 {
@@ -421,7 +439,53 @@ const std::map<std::string, Elf::Function>::value_type& FunctionAtEntry(const El
         "SIMT entry matches multiple ELF function symbols");
     return *found;
 }
-void ValidateDisassembly(const std::vector<Instruction>& instructions, const Elf& elf)
+void MarkSimdBodies(std::vector<Instruction>& instructions, const Elf& elf)
+{
+    for (const auto& section : elf.sections) {
+        if ((section.flags & static_cast<uint64_t>(SHF_EXECINSTR)) == 0U) {
+            continue;
+        }
+        std::vector<Instruction> code;
+        for (const auto& instruction : instructions) {
+            if (instruction.section == section.name) {
+                code.push_back(instruction);
+            }
+        }
+        NormalizedInstructions entries;
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            NormalizeVectorEntry(code, i, entries);
+        }
+        // A later start can lie inside an earlier VF body.
+        std::uint64_t maxEnd = section.address;
+        for (auto range = entries.simdRanges.begin(); range != entries.simdRanges.end();) {
+            const auto start = range->first;
+            auto& end = range->second;
+            if (start < section.address || end - section.address > section.size) {
+                ASCTOOL_WARNING(
+                    "Ignoring SIMD VF range [0x%" PRIx64 ", 0x%" PRIx64 ") outside executable section %s", start, end,
+                    section.name.c_str());
+                range = entries.simdRanges.erase(range);
+                continue;
+            }
+            maxEnd = std::max(maxEnd, end);
+            end = maxEnd;
+            ++range;
+        }
+        for (auto& instruction : instructions) {
+            if (instruction.section != section.name) {
+                continue;
+            }
+            const auto next = entries.simdRanges.upper_bound(instruction.address);
+            if (next != entries.simdRanges.begin()) {
+                const auto end = std::prev(next)->second;
+                instruction.simdBody = instruction.address < end &&
+                                       instruction.bits.size() / kHexDigitsPerByte <= end - instruction.address;
+            }
+        }
+    }
+}
+
+void ValidateDisassembly(std::vector<Instruction>& instructions, const Elf& elf)
 {
     for (const auto& code : elf.sections) {
         if ((code.flags & static_cast<uint64_t>(SHF_EXECINSTR)) == 0U || code.size == 0) {
@@ -452,9 +516,18 @@ void ValidateDisassembly(const std::vector<Instruction>& instructions, const Elf
                 instruction.bits.substr((length - i - 1) * kHexDigitsPerByte, kHexDigitsPerByte), nullptr, kHexBase);
             Require(elf.Read(section->offset + offset + i, 1) == printed, "objdump encoding differs from ELF");
         }
-        Require(
-            !instruction.operation.empty() && instruction.operation.find("unknown") == std::string::npos,
-            "objdump could not decode an executable instruction");
+    }
+    MarkSimdBodies(instructions, elf);
+    for (const auto& instruction : instructions) {
+        if (instruction.simdBody) {
+            continue;
+        }
+        Require(!instruction.operation.empty(), "objdump omitted an executable instruction mnemonic");
+        if (instruction.operation == kUndecodedInstruction) {
+            ASCTOOL_WARNING(
+                "Instruction classification may be incomplete because objdump could not decode %s:0x%" PRIx64,
+                instruction.section.c_str(), instruction.address);
+        }
     }
 }
 } // namespace
@@ -495,7 +568,7 @@ bool BuildPmSamplingOriginalInstructionMap(
     output = {};
     try {
         const Elf originalElf(original);
-        const auto instructions = ReadInstructions(disassembly);
+        auto instructions = ReadInstructions(disassembly);
         ValidateDisassembly(instructions, originalElf);
         PmSamplingInstructionMap result;
         NormalizedInstructions entries;
@@ -508,6 +581,12 @@ bool BuildPmSamplingOriginalInstructionMap(
                     result.business.emplace(function[index].address, function[index].address).second,
                     "overlapping original functions");
                 NormalizeVectorEntry(function, index, entries);
+            }
+        }
+        // Some SIMD VF bodies are outside the enclosing kernel's STT_FUNC size.
+        for (const auto& instruction : instructions) {
+            if (instruction.simdBody) {
+                result.business.emplace(instruction.address, instruction.address);
             }
         }
         for (const auto& entry : entries.references) {
@@ -650,6 +729,9 @@ void ReadSourceVectorCalls(
         NormalizeVectorEntry(body, index, calls);
     }
     for (const auto& instruction : body) {
+        if (instruction.simdBody) {
+            continue;
+        }
         const auto opcode = Opcode(instruction.operation);
         if (opcode == "VF") {
             output.simdVf = true;
@@ -674,10 +756,11 @@ bool IsKernelWithoutSimt(const std::vector<char>& original, const std::string& d
 {
     try {
         const Elf elf(original);
-        const auto instructions = ReadInstructions(disassembly);
+        auto instructions = ReadInstructions(disassembly);
         ValidateDisassembly(instructions, elf);
         return std::none_of(instructions.begin(), instructions.end(), [](const Instruction& instruction) {
-            return Opcode(instruction.operation) == "VF_SIMT";
+            return !instruction.simdBody &&
+                   (instruction.operation == kUndecodedInstruction || Opcode(instruction.operation) == "VF_SIMT");
         });
     } catch (const std::bad_alloc&) {
         throw;
@@ -693,7 +776,7 @@ bool BuildSourceCounterInstructions(
     output = {};
     try {
         const Elf elf(image);
-        const auto instructions = ReadInstructions(disassembly);
+        auto instructions = ReadInstructions(disassembly);
         ValidateDisassembly(instructions, elf);
         output.launchSymbol = SourceLaunchSymbol(elf, name, entry);
         ReadSourceVectorCalls(elf, instructions, elf.functions.at(output.launchSymbol), output);
