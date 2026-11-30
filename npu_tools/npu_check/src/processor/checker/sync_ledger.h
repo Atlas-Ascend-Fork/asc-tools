@@ -138,9 +138,12 @@ private:
         size_t operator()(const ParticipantKey& key) const noexcept;
     };
     enum class CrossDirection : uint32_t { UNKNOWN = 0, ALL_AIC, ALL_AIV, AIV_TO_AIV, AIC_TO_AIV, AIV_TO_AIC };
+    // The intra-block instructions and FFTS instructions use independent counters on 3510.
+    enum class CounterSpace { FFTS, INTRA_BLOCK };
     struct CounterKey {
         ParticipantKey target;
-        uint32_t flagId = 0;
+        uint32_t flagId;
+        CounterSpace space;
         bool operator==(const CounterKey& other) const noexcept;
     };
     struct CounterKeyHash {
@@ -160,14 +163,10 @@ private:
         size_t operator()(const SetChannelKey& key) const noexcept;
     };
 
-    struct FlagUsageKey {
-        ParticipantKey participant;
-        uint32_t flagId = 0;
-        bool operator==(const FlagUsageKey& other) const noexcept;
-    };
-    struct FlagUsageKeyHash {
-        size_t operator()(const FlagUsageKey& key) const noexcept;
-    };
+    using FlagUsageKey = CounterKey;
+    using FlagUsageKeyHash = CounterKeyHash;
+
+    static CounterSpace SetCounterSpace(uint32_t mode);
 
     using ParticipantSet = std::unordered_set<ParticipantKey, ParticipantKeyHash>;
     using OccurrenceMap = std::unordered_map<ParticipantKey, uint64_t, ParticipantKeyHash>;
