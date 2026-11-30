@@ -15,6 +15,7 @@
         <path value="tools/cpudebug/lib64/KirinX90" chip="KirinX90"/>
         <path value="tools/cpudebug/lib64/Kirin9030" chip="Kirin9030"/>
         <path value="tools/cpudebug/lib64/Ascend960DT_968B7" chip="Ascend960DT_968B7"/>
+        <path value="tools/cpudebug/lib64/Ascend960PR_969A1" chip="Ascend960PR_969A1"/>
         <path value="tools/cpudebug/lib64/KirinDev0001" chip="KirinDev0001"/>
         <path value="tools/cpudebug/lib64/KirinDev0002" chip="KirinDev0002"/>
         <path value="tools/cpudebug/lib64/KirinDev0003" chip="KirinDev0003"/>
@@ -43,6 +44,9 @@
     </file_info>
     <file_info value="tikcpp_simulator_ascend960DT_968B7" chip="Ascend960DT_968B7" copy_type="delivery" src_path="lib/host" dst_path="tools/cpudebug/lib64/Ascend960DT_968B7" install_path="tools/cpudebug/lib64/Ascend960DT_968B7">
         <file value="ascend960DT_968B7/libcpudebug.so" file_type="shared" install_mod="555" install_softlink="tools/cpudebug/lib64/Ascend960DT_968B7/libtikcpp_debug.so" optional="true"/>
+    </file_info>
+    <file_info value="tikcpp_simulator_ascend960PR_969A1" chip="Ascend960PR_969A1" copy_type="delivery" src_path="lib/host" dst_path="tools/cpudebug/lib64/Ascend960PR_969A1" install_path="tools/cpudebug/lib64/Ascend960PR_969A1">
+        <file value="ascend960PR_969A1/libcpudebug.so" file_type="shared" install_mod="555" install_softlink="tools/cpudebug/lib64/Ascend960PR_969A1/libtikcpp_debug.so" optional="true"/>
     </file_info>
     <file_info value="tikcpp_simulator_kirindev0001" chip="KirinDev0001" copy_type="delivery" src_path="lib/host" dst_path="tools/cpudebug/lib64/KirinDev0001" install_path="tools/cpudebug/lib64/KirinDev0001">
         <file value="kirindev0001/libcpudebug.so" file_type="shared" install_mod="555" install_softlink="tools/cpudebug/lib64/KirinDev0001/libtikcpp_debug.so" optional="true"/>

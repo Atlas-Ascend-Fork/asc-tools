@@ -32,7 +32,7 @@ endif()
 
 set(PRODUCT_TYPE_LIST ascend910 ascend310p ascend910B1 ascend310B1 ascend950pr_9599)
 if(CANN_CHIP_EXT STREQUAL "ascend960")
-  list(APPEND PRODUCT_TYPE_LIST ascend960DT_968B7)
+  list(APPEND PRODUCT_TYPE_LIST ascend960DT_968B7 ascend960PR_969A1)
   add_compile_definitions(CANN_CHIP_EXT=ascend960)
 endif()
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
@@ -84,6 +84,7 @@ foreach(product_type ${PRODUCT_TYPE_LIST})
     $<$<STREQUAL:${product_type},ascend310B1>:__CCE_AICORE__=300;__DAV_M300__;__NPU_ARCH__=3002>
     $<$<STREQUAL:${product_type},ascend950pr_9599>:__CCE_AICORE__=310;__DAV_C310__;__NPU_ARCH__=3510>
     $<$<STREQUAL:${product_type},ascend960DT_968B7>:__DAV_920R1__;__NPU_ARCH__=9201>
+    $<$<STREQUAL:${product_type},ascend960PR_969A1>:__DAV_920R2__;__NPU_ARCH__=9202>
     $<$<STREQUAL:${product_type},kirinx90>:__CCE_AICORE__=300;__DAV_L300__;__NPU_ARCH__=3003>
     $<$<STREQUAL:${product_type},kirin9030>:__CCE_AICORE__=311;__DAV_L311__;__NPU_ARCH__=3113>
     $<$<STREQUAL:${product_type},kirindev0001>:__NPU_ARCH__=5161>
@@ -113,6 +114,7 @@ foreach(product_type ${PRODUCT_TYPE_LIST})
     $<$<STREQUAL:${product_type},kirindev0002>:NO_COSIM>
     $<$<STREQUAL:${product_type},kirindev0003>:NO_COSIM>
     $<$<STREQUAL:${product_type},ascend960DT_968B7>:NO_COSIM>
+    $<$<STREQUAL:${product_type},ascend960PR_969A1>:NO_COSIM>
   )
   target_link_libraries(cpudebug_${product_type} PRIVATE
     $<BUILD_INTERFACE:intf_pub>

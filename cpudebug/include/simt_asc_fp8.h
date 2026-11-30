@@ -132,4 +132,83 @@ float8_e5m2x2_t __cvt_float8_e5m2x2_t(SRC_TYPE src)
     return {ConvertFloatToFp8E5M2(src.x), ConvertFloatToFp8E5M2(src.y)};
 }
 
+constexpr uint32_t FP4_PACK_SHIFT = 4;
+
+inline half2 __rcp_cvt_half2(float8_e6m2x2_t x)
+{
+    half2 res;
+    res.x = half(1.0f / x.x.ToFloat());
+    res.y = half(1.0f / x.y.ToFloat());
+    return res;
+}
+
+inline float8_e8m0x2_t __cvt_float8_e8m0x2(half2 x)
+{
+    float8_e8m0x2_t res;
+    res.x = fp8_e8m0_t(float(x.x));
+    res.y = fp8_e8m0_t(float(x.y));
+    return res;
+}
+
+inline half2 __cvt_half2(float8_e8m0x2_t x)
+{
+    half2 res;
+    res.x = half(x.x.ToFloat());
+    res.y = half(x.y.ToFloat());
+    return res;
+}
+
+inline float8_e6m2x2_t __cvt_float8_e6m2x2(half2 x)
+{
+    float8_e6m2x2_t res;
+    res.x = fp8_e6m2_t(float(x.x));
+    res.y = fp8_e6m2_t(float(x.y));
+    return res;
+}
+
+inline float4_e1m2x2_t __cvt_float4_e1m2x2(bfloat16x2_t x)
+{
+    float4_e1m2x2_t res;
+    uint8_t e0 = fp4x2_e1m2_t(bfloat16_t(float(x.x))).val;
+    uint8_t e1 = fp4x2_e1m2_t(bfloat16_t(float(x.y))).val;
+    res.val = static_cast<uint8_t>((e1 << FP4_PACK_SHIFT) | (e0 & 0x0F));
+    return res;
+}
+
+inline float4_e2m1x2_t __fmulcvt_float4_e2m1x2(half2 x, half2 y)
+{
+    float4_e2m1x2_t res;
+    uint8_t e0 = fp4x2_e2m1_t(bfloat16_t(float(x.x) * float(y.x))).val;
+    uint8_t e1 = fp4x2_e2m1_t(bfloat16_t(float(x.y) * float(y.y))).val;
+    res.val = static_cast<uint8_t>((e1 << FP4_PACK_SHIFT) | (e0 & 0x0F));
+    return res;
+}
+
+inline float4_e2m1x2_t __fmulcvt_float4_e2m1x2(bfloat16x2_t x, bfloat16x2_t y)
+{
+    float4_e2m1x2_t res;
+    uint8_t e0 = fp4x2_e2m1_t(bfloat16_t(float(x.x) * float(y.x))).val;
+    uint8_t e1 = fp4x2_e2m1_t(bfloat16_t(float(x.y) * float(y.y))).val;
+    res.val = static_cast<uint8_t>((e1 << FP4_PACK_SHIFT) | (e0 & 0x0F));
+    return res;
+}
+
+inline float4_e1m2x2_t __fmulcvt_float4_e1m2x2(half2 x, half2 y)
+{
+    float4_e1m2x2_t res;
+    uint8_t e0 = fp4x2_e1m2_t(bfloat16_t(float(x.x) * float(y.x))).val;
+    uint8_t e1 = fp4x2_e1m2_t(bfloat16_t(float(x.y) * float(y.y))).val;
+    res.val = static_cast<uint8_t>((e1 << FP4_PACK_SHIFT) | (e0 & 0x0F));
+    return res;
+}
+
+inline float4_e1m2x2_t __fmulcvt_float4_e1m2x2(bfloat16x2_t x, bfloat16x2_t y)
+{
+    float4_e1m2x2_t res;
+    uint8_t e0 = fp4x2_e1m2_t(bfloat16_t(float(x.x) * float(y.x))).val;
+    uint8_t e1 = fp4x2_e1m2_t(bfloat16_t(float(x.y) * float(y.y))).val;
+    res.val = static_cast<uint8_t>((e1 << FP4_PACK_SHIFT) | (e0 & 0x0F));
+    return res;
+}
+
 #endif // ASCENDC_SIMT_ASC_FP8_H

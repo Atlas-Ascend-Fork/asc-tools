@@ -20,6 +20,9 @@
 #include "kernel_fp8_e4m3.h"
 #include "kernel_fp8_e5m2.h"
 #include "kernel_fp8_e6m2.h"
+#include "kernel_fp8_e8m0.h"
+#include "kernel_fp4_e1m2.h"
+#include "kernel_fp4_e2m1.h"
 
 namespace Vectorized {
 
@@ -156,5 +159,9 @@ using hifloat8x2_t = Vectorized::VectorizedType2<hifloat8_t>;
 using float8_e4m3x2_t = Vectorized::VectorizedType2<fp8_e4m3fn_t>;
 using float8_e5m2x2_t = Vectorized::VectorizedType2<fp8_e5m2_t>;
 using float8_e6m2x2_t = Vectorized::VectorizedType2<fp8_e6m2_t>;
+using float8_e8m0x2_t = Vectorized::VectorizedType2<fp8_e8m0_t>;
+
+using float4_e1m2x2_t = fp4x2_e1m2_t;
+using float4_e2m1x2_t = fp4x2_e2m1_t;
 
 #endif // ASCENDC_VECTORIZED_H
