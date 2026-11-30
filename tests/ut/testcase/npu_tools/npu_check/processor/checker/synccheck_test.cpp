@@ -279,20 +279,20 @@ TEST(SynccheckCrossCoreTest, ModeFourRoutesSelectedVectorAndItsCubeCounterBank)
     EXPECT_EQ(checker.Stats().consumedCrossTokens, 4U);
 }
 
-TEST(SynccheckCrossCoreTest, CounterSaturatesAtFifteenAndReportsOverflow)
+TEST(SynccheckCrossCoreTest, PairsAllNotificationsWhenCallbacksArriveByCore)
 {
     Synccheck checker;
-    checker.OnKernelLaunch(1, MakeTopology(1));
-    for (unsigned i = 0; i < 16; ++i) {
-        checker.OnDeviceSync(MakeCrossEvent(0, ACLSAN_DEVICE_SYNC_ACTION_SET, true));
+    checker.OnKernelLaunch(1, MakeTopology(3, 1, 1));
+    constexpr uint32_t rounds = 16;
+    for (uint32_t i = 0; i < rounds; ++i) {
+        checker.OnDeviceSync(MakeCrossEvent(2, ACLSAN_DEVICE_SYNC_ACTION_SET, true));
     }
-    EXPECT_EQ(checker.CrossCounterValue(1, 0, ParticipantRole::AIC, 3), 15U);
-    EXPECT_EQ(checker.Stats().counterOverflows, 1U);
-    for (unsigned i = 0; i < 15; ++i) {
-        checker.OnDeviceSync(MakeCrossEvent(0, ACLSAN_DEVICE_SYNC_ACTION_WAIT, true));
+    for (uint32_t i = 0; i < rounds; ++i) {
+        checker.OnDeviceSync(MakeCrossEvent(2, ACLSAN_DEVICE_SYNC_ACTION_WAIT, false));
     }
-    EXPECT_EQ(checker.OnSynchronization().size(), 1U);
-    EXPECT_EQ(checker.Stats().unconsumedSyncTokens, 0U);
+    EXPECT_TRUE(checker.OnSynchronization().empty());
+    EXPECT_EQ(checker.Stats().producedCrossTokens, rounds);
+    EXPECT_EQ(checker.Stats().consumedCrossTokens, rounds);
 }
 
 TEST(SynccheckCrossCoreTest, UnconsumedCountsAreAggregatedIntoOneReportPerCounter)

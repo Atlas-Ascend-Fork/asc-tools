@@ -14,7 +14,7 @@ When using this tool through an Agent, refer to the [tool-npu-check Skill](../..
 | --- | --- | --- |
 | `memcheck` | Checks out-of-bounds access issues | Out-of-bounds accesses in an operator, such as accessing unallocated GM or an address beyond the buffer size in the AI Core |
 | `synccheck` | Checks whether device synchronization operations are correctly paired | Repeated event notifications, waits for events that have not been notified, notifications without corresponding waits, and mismatched notification/wait pairs |
-| `initcheck` | Checks whether persistent registers are set before their first dependent use | Data-transfer or compute instructions using persistent registers before they are set, or registers set only after use |
+| `initcheck` | Checks whether persistent registers and memory are initialized before use | Data-transfer or compute instructions using persistent registers before they are set, or reads from uninitialized memory |
 | `racecheck` | Checks conflicting memory accesses that lack required synchronization | Read-after-write, write-after-read, and write-after-write races and atomic write semantic conflicts |
 
 The four features can be used separately or enabled together for the same application run.
@@ -118,8 +118,8 @@ This command sets the operator execution timeout to 5 seconds to help investigat
 - The target program must be an executable file.
 - Multi-process and multi-threaded execution are not supported.
 - `racecheck` detects races between UB reads and writes in `simd vf` and memory accesses from other pipelines.
-- `initcheck` and `racecheck` are not supported in scenarios containing `simt`.
-- SIMT VF UB memcheck only supports the default 8 KiB reserved space.
+- Neither `initcheck` nor `racecheck` currently analyzes SIMT memory accesses or data dependencies between SIMT and SIMD. Results from mixed SIMD and SIMT scenarios do not constitute a complete check of the operator.
+- UB partition boundary checking in `memcheck` supports only the default 8 KiB reserved space. Configurations that disable part or all of this space using `--cce-disable-asc-reserved-ubuf` or `--cce-disable-vf-stack-reserved-ubuf` are not supported. In these configurations, the UB layout may be unavailable or differ from the actual layout, so UB partition boundary checking results cannot be guaranteed to be correct; an error count of zero does not mean the check passed.
 - Each SIMT VF UB write must stay within one static, dynamic (including alignment padding), reserved, or Data Cache region. Writes crossing regions, falling in unallocated space, or exceeding physical UB are reported as invalid. Unavailable layouts or lost trace records make analysis incomplete.
 - The built-in collector does not yet capture SIMT VF STS, UB atomic, or reduction writes, so the current CLI alone cannot check these instructions. The collector must independently establish the UB address space for generic ST records.
 - Operators that use non-`inline` child functions are not supported.

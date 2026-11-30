@@ -669,18 +669,8 @@ void SyncLedger::ProduceCounterToken(
         return;
     }
     counter.lastProducer = trigger;
-    if (counter.value == 15U) {
-        ++stats_.counterOverflows;
-        ++stats_.sequenceMismatches;
-        std::ostringstream reason;
-        reason << "COUNTER_OVERFLOW participant="
-               << ParticipantSetText(ParticipantSet{contribution.targetCounter.target})
-               << " flagId=" << contribution.targetCounter.flagId << " mode=" << contribution.mode
-               << " currentCount=15 attemptedCount=16 maximum=15; the completed SET aggregation cannot increment "
-                  "this counter until CrossCoreWaitFlag consumes an existing count";
-        state.reports.push_back(BuildSequence(trigger, reason.str()));
-        return;
-    }
+    // Per-core trace delivery can put SET callbacks ahead of earlier peer WAITs.
+    // Keep every token for pairing regardless of the hardware counter limit.
     ++counter.value;
     FlagUsageState& usage = state.crossCore.flagUsage[contribution.targetCounter];
     usage.activeMode = contribution.mode;
