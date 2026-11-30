@@ -105,7 +105,7 @@ void CcuRuntimeTaskTrack()
 {
     auto cc = Additional(802, 40, 5000);
     cc.resize(64);
-    Put(cc, 24, 1, 2);
+    Put(cc, 24, 0x4001, 2); // Device 1 and tsId 1.
     Put(cc, 26, 60, 2);
     Put(cc, 28, 0x12345678, 4);
     Put(cc, 32, 30, 8);
