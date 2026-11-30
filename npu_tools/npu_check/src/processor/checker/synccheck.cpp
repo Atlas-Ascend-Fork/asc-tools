@@ -198,7 +198,7 @@ size_t SyncLedger::ParticipantKeyHash::operator()(const ParticipantKey& key) con
 
 bool SyncLedger::CounterKey::operator==(const CounterKey& other) const noexcept
 {
-    return target == other.target && flagId == other.flagId;
+    return target == other.target && flagId == other.flagId && space == other.space;
 }
 
 size_t SyncLedger::CounterKeyHash::operator()(const CounterKey& key) const noexcept
@@ -207,6 +207,7 @@ size_t SyncLedger::CounterKeyHash::operator()(const CounterKey& key) const noexc
     HashCombine(seed, key.target.groupId);
     HashCombine(seed, static_cast<uint32_t>(key.target.role));
     HashCombine(seed, key.flagId);
+    HashCombine(seed, static_cast<uint32_t>(key.space));
     return seed;
 }
 
@@ -229,18 +230,9 @@ size_t SyncLedger::SetChannelKeyHash::operator()(const SetChannelKey& key) const
     return seed;
 }
 
-bool SyncLedger::FlagUsageKey::operator==(const FlagUsageKey& other) const noexcept
+SyncLedger::CounterSpace SyncLedger::SetCounterSpace(uint32_t mode)
 {
-    return participant == other.participant && flagId == other.flagId;
-}
-
-size_t SyncLedger::FlagUsageKeyHash::operator()(const FlagUsageKey& key) const noexcept
-{
-    size_t seed = 0;
-    HashCombine(seed, key.participant.groupId);
-    HashCombine(seed, static_cast<uint32_t>(key.participant.role));
-    HashCombine(seed, key.flagId);
-    return seed;
+    return mode == ACLSAN_DEVICE_SYNC_MODE_SINGLE_AIV ? CounterSpace::INTRA_BLOCK : CounterSpace::FFTS;
 }
 
 LaunchTopology SyncLedger::NormalizeTopology(const LaunchTopology& input)
@@ -441,7 +433,7 @@ bool SyncLedger::BuildCounterContributions(
                             const ParticipantKey& target, const ParticipantSet& required, uint32_t groupId,
                             CrossDirection direction) {
         CounterContribution contribution;
-        contribution.targetCounter = {target, targetFlagId};
+        contribution.targetCounter = {target, targetFlagId, SetCounterSpace(mode)};
         contribution.requiredSetParticipants = required;
         contribution.sourceFlagId = sourceFlagId;
         contribution.mode = mode;
@@ -612,10 +604,9 @@ bool SyncLedger::ValidateFlagMode(
     }
     ++stats_.sequenceMismatches;
     std::ostringstream reason;
-    const CounterKey counterKey{key.participant, key.flagId};
-    const auto counter = state.crossCore.counters.find(counterKey);
+    const auto counter = state.crossCore.counters.find(key);
     const uint32_t counterValue = counter == state.crossCore.counters.end() ? 0U : counter->second.value;
-    reason << "FLAG_MODE_SWITCH_BEFORE_COMPLETION participant=" << ParticipantSetText(ParticipantSet{key.participant})
+    reason << "FLAG_MODE_SWITCH_BEFORE_COMPLETION participant=" << ParticipantSetText(ParticipantSet{key.target})
            << " flagId=" << key.flagId << " activeMode=" << usage->second.activeMode << " newMode=" << mode
            << " pendingSetRounds=" << usage->second.pendingSetRoundRefs << " remainingCount=" << counterValue
            << "; complete all SET aggregation and consume the remaining counter count before changing mode";
@@ -629,8 +620,7 @@ void SyncLedger::CleanupFlagUsage(LaunchSyncState& state, const FlagUsageKey& ke
     if (usage == state.crossCore.flagUsage.end() || usage->second.pendingSetRoundRefs != 0) {
         return;
     }
-    const CounterKey counterKey{key.participant, key.flagId};
-    const auto counter = state.crossCore.counters.find(counterKey);
+    const auto counter = state.crossCore.counters.find(key);
     if (counter == state.crossCore.counters.end() || counter->second.value == 0) {
         state.crossCore.flagUsage.erase(usage);
     }
@@ -638,11 +628,12 @@ void SyncLedger::CleanupFlagUsage(LaunchSyncState& state, const FlagUsageKey& ke
 
 void SyncLedger::ActivateSetRoundUsage(LaunchSyncState& state, const SetChannelKey& key, const SetRound& round)
 {
+    const CounterSpace space = SetCounterSpace(key.mode);
     std::unordered_set<FlagUsageKey, FlagUsageKeyHash> usageKeys;
     for (const ParticipantKey& participant : round.expectedSet) {
-        usageKeys.insert({participant, key.sourceFlagId});
+        usageKeys.insert({participant, key.sourceFlagId, space});
     }
-    usageKeys.insert({key.target, key.flagId});
+    usageKeys.insert({key.target, key.flagId, space});
     for (const FlagUsageKey& usageKey : usageKeys) {
         FlagUsageState& usage = state.crossCore.flagUsage[usageKey];
         usage.activeMode = key.mode;
@@ -652,11 +643,12 @@ void SyncLedger::ActivateSetRoundUsage(LaunchSyncState& state, const SetChannelK
 
 void SyncLedger::ReleaseSetRoundUsage(LaunchSyncState& state, const SetChannelKey& key, const SetRound& round)
 {
+    const CounterSpace space = SetCounterSpace(key.mode);
     std::unordered_set<FlagUsageKey, FlagUsageKeyHash> usageKeys;
     for (const ParticipantKey& participant : round.expectedSet) {
-        usageKeys.insert({participant, key.sourceFlagId});
+        usageKeys.insert({participant, key.sourceFlagId, space});
     }
-    usageKeys.insert({key.target, key.flagId});
+    usageKeys.insert({key.target, key.flagId, space});
     for (const FlagUsageKey& usageKey : usageKeys) {
         auto usage = state.crossCore.flagUsage.find(usageKey);
         if (usage != state.crossCore.flagUsage.end() && usage->second.pendingSetRoundRefs != 0) {
@@ -670,15 +662,9 @@ void SyncLedger::ProduceCounterToken(
     LaunchSyncState& state, const CounterContribution& contribution, const AclsanDeviceSyncData& trigger)
 {
     CounterState& counter = state.crossCore.counters[contribution.targetCounter];
-    const bool mode4Contribution = contribution.mode == ACLSAN_DEVICE_SYNC_MODE_SINGLE_AIV;
-    const auto compatibleWait = std::find_if(
-        counter.pendingWaits.begin(), counter.pendingWaits.end(),
-        [mode4Contribution](const AclsanDeviceSyncData& wait) {
-            return IsMode4WaitInstruction(wait) == mode4Contribution;
-        });
     ++stats_.producedCrossTokens;
-    if (compatibleWait != counter.pendingWaits.end()) {
-        counter.pendingWaits.erase(compatibleWait);
+    if (!counter.pendingWaits.empty()) {
+        counter.pendingWaits.pop_front();
         ++stats_.consumedCrossTokens;
         return;
     }
@@ -696,8 +682,7 @@ void SyncLedger::ProduceCounterToken(
         return;
     }
     ++counter.value;
-    const FlagUsageKey usageKey{contribution.targetCounter.target, contribution.targetCounter.flagId};
-    FlagUsageState& usage = state.crossCore.flagUsage[usageKey];
+    FlagUsageState& usage = state.crossCore.flagUsage[contribution.targetCounter];
     usage.activeMode = contribution.mode;
 }
 
@@ -716,9 +701,9 @@ void SyncLedger::ProcessCrossSet(
 
     std::unordered_set<FlagUsageKey, FlagUsageKeyHash> affectedUsage;
     for (const CounterContribution& contribution : contributions) {
-        affectedUsage.insert({contribution.targetCounter.target, contribution.targetCounter.flagId});
+        affectedUsage.insert(contribution.targetCounter);
         for (const ParticipantKey& source : contribution.requiredSetParticipants) {
-            affectedUsage.insert({source, contribution.sourceFlagId});
+            affectedUsage.insert({source, contribution.sourceFlagId, contribution.targetCounter.space});
         }
     }
     for (const FlagUsageKey& usageKey : affectedUsage) {
@@ -755,14 +740,13 @@ void SyncLedger::ProcessCrossSet(
 void SyncLedger::ProcessCrossWait(
     LaunchSyncState& state, const ParticipantKey& participant, const AclsanDeviceSyncData& data, uint32_t flagId)
 {
-    const FlagUsageKey usageKey{participant, flagId};
-    const CounterKey key{participant, flagId};
+    const CounterSpace space = IsMode4WaitInstruction(data) ? CounterSpace::INTRA_BLOCK : CounterSpace::FFTS;
+    const CounterKey key{participant, flagId, space};
     CounterState& counter = state.crossCore.counters[key];
-    const bool mode4Counter = counter.lastProducer.mode == ACLSAN_DEVICE_SYNC_MODE_SINGLE_AIV;
-    if (counter.value != 0 && IsMode4WaitInstruction(data) == mode4Counter) {
+    if (counter.value != 0) {
         --counter.value;
         ++stats_.consumedCrossTokens;
-        CleanupFlagUsage(state, usageKey);
+        CleanupFlagUsage(state, key);
         return;
     }
 
@@ -944,10 +928,15 @@ std::optional<uint32_t> SyncLedger::CrossCounterValue(
     if (state == launchStates_.end()) {
         return std::nullopt;
     }
-    const CounterKey key{{groupId, role}, flagId};
-    const auto counter = state->second.crossCore.counters.find(key);
-    return counter == state->second.crossCore.counters.end() ? std::optional<uint32_t>{0} :
-                                                               std::optional<uint32_t>{counter->second.value};
+    uint32_t value = 0;
+    const auto& counters = state->second.crossCore.counters;
+    for (const auto space : {CounterSpace::FFTS, CounterSpace::INTRA_BLOCK}) {
+        const auto counter = counters.find({{groupId, role}, flagId, space});
+        if (counter != counters.end()) {
+            value += counter->second.value;
+        }
+    }
+    return value;
 }
 
 size_t SyncLedger::PendingCrossSetRoundCount(uint64_t launchId) const
