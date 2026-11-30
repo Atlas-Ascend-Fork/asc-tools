@@ -116,6 +116,9 @@ def main() -> int:
             except json.JSONDecodeError as e:
                 skipped.append(f"line {idx}: JSON 解析失败（{e}）")
                 continue
+            if not isinstance(row, dict):
+                skipped.append(f"line {idx}: JSON 顶层必须是对象")
+                continue
             converted, reason = convert_row(idx, row)
             if converted is None:
                 skipped.append(reason)
