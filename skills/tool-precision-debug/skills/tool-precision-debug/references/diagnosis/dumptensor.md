@@ -4,6 +4,8 @@
 
 Kernel DumpTensor 生成的二进制调测数据使用 `show_kernel_debug_data` 解析，详情见 [kernel-debug-data.md](../tools/kernel-debug-data.md)。
 
+> **适用边界与开销控制**：`DumpTensor` 需要重编 Kernel 并可能因内部同步、资源占用或时序变化扰动原现象，严禁作为常规首选手段耗费大量编译调试时间。优先通过静态源码走读、Host 侧输入输出对比或轻量局部算术模型缩区；仅当这些低成本观察仍无法区分 Kernel 内哪一步开始分叉时，再针对保留触发关系的最小复现切片（如单个最小失败 tile，或跨轮/跨核问题直接相关的最少轮次与核）做定向短时采集。
+
 ## 选择观察路线
 
 | 当前需要 | 最短操作路线 |
@@ -80,4 +82,4 @@ DumpTensor 的部分实现会在复制调测数据前后执行流水同步，如
 
 ## 详细说明
 
-版本变更、接口重载、编译开关及产品限制，请使用 `ascendc-api-knowledge-query` 查询，或查看 [asc-devkit 官方仓库](https://gitcode.com/cann/asc-devkit)。
+版本变更、接口重载、编译开关及产品限制，请按目标平台与 CANN 版本使用当前环境适用的 API 知识查询能力、工程头文件或 asc-devkit 对应版本文档核对。

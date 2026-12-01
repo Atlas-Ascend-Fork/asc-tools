@@ -20,6 +20,10 @@ okf_version: "0.2"
 
 | 当前症状或计算结构 | 相关章节 | 可先做的检查 |
 | --- | --- | --- |
+| 非对齐 shape、尾块错漏、后续段漏写或掩码污染 | [搬运与对齐](mechanisms/data-movement-alignment.md)、[尾块与跨 tile 状态](mechanisms/tiling-tail-state.md) | 核对有效长度、物理对齐填充、矢量掩码/计数状态复位及可变计数消耗 |
+| 偶发波动、多轮循环/融合后段被覆盖或读到旧值 | [流水同步与可见性](mechanisms/pipeline-sync-visibility.md)、[Buffer 生命周期与别名](mechanisms/buffer-lifetime-alias.md) | 核对队列/事件配对、共享临时区读写区间重叠及跨轮累加器/状态清零 |
+| 矩阵乘/卷积/转置布局错位，或多核归并偏差 | [索引与地址归属](mechanisms/index-address-ownership.md)、[Matmul/MMAD](operators/matmul-mmad.md)、[Convolution](operators/convolution.md)、[多核所有权](mechanisms/multicore-ownership.md) | 从首错坐标反算元素/字节/分形步长、转置对齐间隙、窗口偏移及多核/原子累加边界 |
+| 低精度超差、Cast 偏置或动态量化临界失配 | [Cast 与舍入](mechanisms/cast-rounding.md)、[动态量化](operators/dynamic-quant.md) | 核对中间升精度位置、舍入模式差异与分组 scale 统计范围 |
 | Log/Atanh 近零误差突增，输出变零 | [近零逐步对照](mechanisms/accumulation-order.md#atanh-近零的逐步对照) | 保存 `x`、舍入后的 `1±x` 和输出，区分输入量化、加法吞没与函数近似 |
 | 加入多项式分支后，极大有限输入反而出 NaN | [未选分支与乘零混合](mechanisms/special-values.md#未选分支也可能污染结果) | 分别保存两支的类别，检查未选支路是否先溢出，再经乘零传播 |
 | Exp/Cosh 稳定改写后，只剩有限/Inf 交界失配 | [分类边界映射](mechanisms/special-values.md#有限与-inf-分类边界) | 在实际输入 dtype 的相邻可表示值上比较变换、Exp 和最终乘法 |
@@ -31,4 +35,4 @@ okf_version: "0.2"
 
 GRU 等历史案例先匹配当前需求与参考版本；要求已改变时，借鉴观察方法，不照搬旧求和树。修复后出现新的分段漏写时，再查[可变计数副作用](mechanisms/tiling-tail-state.md#可变计数被消费后续输出漏写与清零不完整)。
 
-快速验证的范围与退出条件见 [SKILL.md 阶段 3](../../SKILL.md#阶段-3定位问题与验证根因)，实验及系统定位的操作方法见 [diagnosis](../diagnosis/index.md)。接口参数与产品支持使用 `ascendc-api-knowledge-query`，算子实现示例使用 `knowledge-query` 查询；经验中的 CANN/NPU 或输入条件只覆盖正文明确说明的范围。
+快速验证的范围与退出条件见 [SKILL 四步调试闭环](../../SKILL.md#四步调试闭环)，实验及系统定位的操作方法见 [diagnosis](../diagnosis/index.md)。接口参数与产品支持使用 `ascendc-api-knowledge-query`，算子实现示例使用 `knowledge-query` 查询；经验中的 CANN/NPU 或输入条件只覆盖正文明确说明的范围。

@@ -8,49 +8,46 @@
 flowchart TB
     INPUT["用户问题、算子源码与失败用例"] --> A
 
-    subgraph FLOW["精度调试流程"]
+    subgraph FLOW["四步调试闭环"]
         direction LR
-        A["1. 复现与基线"] --> B["2. 算子建模"]
-        B --> C["3. 定位与根因验证"]
-        C -->|修复任务| D["4. 最小修复"]
-        D --> E["5. 回放与回归"]
-        E -->|通过| F["6. 报告交付"]
-        E -->|未通过| C
-        C -->|仅定位| F
+        A["1. 快速复现与首错锚定"] --> B["2. 症状直查与最小有界探针"]
+        B -->|修复任务| C["3. 最小合并修复与先行保存"]
+        C -->|通过| D["4. 三级低成本边界收口"]
+        C -->|仍有残差| B
+        D -->|确认新缺陷| C
     end
 
     subgraph SUPPORT["知识与工具"]
         direction LR
+        EXPERIENCE["故障模式与案例"]
         METHODS["诊断方法"]
-        EXPERIENCE["故障机制、算子经验与案例"]
         KNOWLEDGE["CANN 架构与 API 查询"]
         TOOLS["观察与调试工具"]
     end
 
-    METHODS -.-> C
-    EXPERIENCE -.-> C
+    EXPERIENCE -.-> B
+    METHODS -.-> B
     KNOWLEDGE -.-> B
-    TOOLS -.-> C
-    F --> RESULT["根因说明、验证结果与未决问题"]
+    TOOLS -.-> B
+    B -->|仅定位| RESULT["根因说明、验证结果与未决问题"]
+    D -->|收口完成| RESULT
 
     classDef flow fill:#edf5ff,stroke:#1677ff,color:#171a1d;
     classDef support fill:#eef9f4,stroke:#18a66b,color:#171a1d;
     classDef result fill:#fff7e6,stroke:#d48806,color:#171a1d;
-    class A,B,C,D,E,F flow;
-    class METHODS,EXPERIENCE,KNOWLEDGE,TOOLS support;
+    class A,B,C,D flow;
+    class EXPERIENCE,METHODS,KNOWLEDGE,TOOLS support;
     class INPUT,RESULT result;
 ```
 
-| 阶段 | 主要工作 |
+| 步骤 | 主要工作 |
 | --- | --- |
-| 复现与基线 | 复现失败，确认输入、参考结果和精度判据 |
-| 算子建模 | 理解数学语义与实际计算链，识别舍入、类型转换、索引及同步等敏感点 |
-| 定位与根因验证 | 结合经验提出候选，通过观察和区分实验缩小范围、确认原因 |
-| 最小修复 | 根据根因修改实现，清理临时调试改动 |
-| 回放与回归 | 重跑原失败用例，检查受影响路径和关键边界 |
-| 报告交付 | 汇总根因、修改内容、验证结果及尚未解决的问题 |
+| 1. 快速复现与首错锚定 | 不改代码复现并核对产物与比较口径，顺实参锁定真实 Tiling/Kernel 分支，取首个异常输出坐标反向锚定计算链 |
+| 2. 症状直查与最小有界探针 | 按异常症状直查故障模式与案例，用纯 CPU 小样本对照或保留触发关系的最小有界探针验证候选；初筛无结论时转向诊断方法二分或逐层分析 |
+| 3. 最小合并修复与先行保存 | 对确凿缺陷合并实施最小正式修复并清理探针，回放原失败与既有回归；通过后立即落盘指定结论，保障工作区随时可交付 |
+| 4. 按改动风险三级低成本收口 | 聚焦改动触及的高风险代表边界，依次以静态代数代入、对齐语义的局部数值推演和按证据分流补验完成收口，免机械逐项回退消融 |
 
-仅要求定位时，确认结论后直接交付报告。完整流程见 [SKILL.md](skills/tool-precision-debug/SKILL.md)。
+仅要求定位时，执行步骤 1—2 确认结论（或保留已证实的可疑边界）后直接交付。完整流程见 [SKILL.md](skills/tool-precision-debug/SKILL.md)。
 
 ## 知识与工具
 

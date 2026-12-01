@@ -79,7 +79,7 @@ msobjdump --sass "<input-elf>" --lineinfo --source
 
 `--lineinfo` 显示源文件名和行号；`--source` / `-s` 在反汇编结果中显示对应源码。使用这两个选项时需要指定 `--sass`。
 
-编译算子时请使用 `-g` 生成调试信息，配置方法请参见[常用的编译选项](https://gitcode.com/cann/asc-devkit/blob/master/docs/zh/guide/programming_guide/compilation_and_execution/operator_compilation/ai_core_operator_compilation.md#ZH-CN_TOPIC_0000002462746461)和[自定义编译选项](https://gitcode.com/cann/asc-devkit/blob/master/docs/zh/guide/programming_guide/advanced_programming/aclnn_operator_development/compilation_and_deployment/basic_process.md#custom-compile-options)。
+编译算子时请使用 `-g` 生成调试信息，具体编译选项配置按当前工程构建方式及目标 CANN 版本的算子编译说明（或知识查询）核对。
 
 显示源码时需保留调试信息中记录的源文件及其路径。即使 device ELF 不含调试信息，`--sass` 仍可输出反汇编指令，但 `--lineinfo` 无法显示源码位置，`--source` 无法显示源码。使用 `--source` 时，若源文件无法访问，工具会输出告警并继续反汇编，但不显示对应源码。
 
@@ -147,4 +147,4 @@ msobjdump --dump-elf "<artifact-dir>/fusion-device/device.o"
 
 ## 官方说明
 
-asc-tools 工具相关详细说明见 [asc-tools 官方仓库](https://gitcode.com/cann/asc-tools)，按 `msobjdump` 查找使用说明与样例。实际操作以当前安装的帮助、格式支持和配套 CANN 工具为准。
+完整用法与样例可按当前安装版 `msobjdump --help`、随工具发布的说明或知识查询查阅；实际操作以当前安装的帮助、格式支持和配套 CANN 工具为准。

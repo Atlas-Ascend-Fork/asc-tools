@@ -130,4 +130,4 @@ find "<artifact-dir>/add-parsed" -type f -name '*_index_2_loop_0.bin'
 
 ## 官方说明
 
-asc-tools 工具相关详细说明见 [asc-tools 官方仓库](https://gitcode.com/cann/asc-tools)，按 `show_kernel_debug_data` 查找使用说明与样例。安装版本与当前文档不一致时，以配套工具帮助和对应版本说明为准。
+完整用法与样例可按当前安装版 `show_kernel_debug_data --help`、随工具发布的说明或知识查询查阅；安装版本与文档不一致时，以配套工具帮助和对应版本说明为准。

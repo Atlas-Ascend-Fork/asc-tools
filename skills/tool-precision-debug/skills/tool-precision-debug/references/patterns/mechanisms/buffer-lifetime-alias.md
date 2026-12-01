@@ -19,7 +19,7 @@ tags: [Buffer, 别名, 生命周期, workspace]
 
 ### TPosition 是逻辑位置
 
-Ascend C 用 `TPosition` 表达张量的逻辑用途，再映射到物理存储。常用映射如下，依据 CANN 9.0.0 的通用说明；带产品条件的位置继续按原文解释。[TPosition 定义][buffer-source-5]、[逻辑位置与物理存储映射][buffer-source-11]
+Ascend C 用 `TPosition` 表达张量的逻辑用途，再映射到物理存储。常用映射如下，依据 CANN 9.0.0 的 `TPosition` 定义与通用说明约束；带产品条件的位置继续按对应版本原文或知识查询解释。
 
 | 逻辑位置 | 对应物理存储 | 语义 |
 | --- | --- | --- |
@@ -28,10 +28,7 @@ Ascend C 用 `TPosition` 表达张量的逻辑用途，再映射到物理存储�
 | `A2` / `B2` | L0A / L0B | 送入 Cube 的左、右矩阵分块 |
 | `CO1` | L0C | Cube 输出和累加结果 |
 
-例如，输入队列和输出队列都可能占用 UB，但具体缓冲区是否重叠由分配和复用方式决定。`LocalTensor` 的逻辑位置也不能单独说明 layout、dtype 或当前内容是否就绪。需要确认分配与队列用法时，使用 `ascendc-api-knowledge-query` 查当前 Buffer、Tensor 与队列接口。
-
-[buffer-source-5]: https://gitcode.com/cann/asc-devkit/blob/c8c1b9df6bb9cd61c09751c7ef414b89e06af274/docs/api/context/TPosition.md
-[buffer-source-11]: https://gitcode.com/cann/asc-devkit/blob/c8c1b9df6bb9cd61c09751c7ef414b89e06af274/docs/api/context/通用说明和约束.md
+例如，输入队列和输出队列都可能占用 UB，但具体缓冲区是否重叠由分配和复用方式决定。`LocalTensor` 的逻辑位置也不能单独说明 layout、dtype 或当前内容是否就绪。需要确认分配与队列用法时，使用当前环境适用的 API 知识查询能力查当前 Buffer、Tensor 与队列接口。
 
 ### region 身份不由变量名决定
 

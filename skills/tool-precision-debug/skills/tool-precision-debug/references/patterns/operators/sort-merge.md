@@ -58,7 +58,7 @@ Sort 生成有序 score/index 记录，MrgSort 合并最多若干有序队列；
 
 ## 排序偏移的单位分歧
 
-CANN 9.1 的 [GetSortOffset 文档](https://gitcode.com/cann/asc-devkit/blob/e5451c7feba11f9e259f4fbc19c4bf82f8c0496c/docs/api/SIMD-API/高阶API/排序操作/GetSortOffset.md)与[配套实现](https://gitcode.com/cann/asc-devkit/blob/e5451c7feba11f9e259f4fbc19c4bf82f8c0496c/impl/basic_api/kernel_operator_proposal_intf_impl.h)对单位的表述不一致。两边同时保留，结合当前版本与重载做最小布局对照：使用唯一 value/index 指纹，检查相邻记录真实地址差、有效记录数与分配跨度，区分字节、元素和记录单位。尚未确认时不套用任何一方的倍数，也不把小样本通过推广到其他重载。
+CANN 9.1 的 `GetSortOffset` 文档与配套实现头文件（`kernel_operator_proposal_intf_impl.h`）曾存在单位表述不一致。两边同时保留，结合当前版本与重载做最小布局对照：使用唯一 value/index 指纹，检查相邻记录真实地址差、有效记录数与分配跨度，区分字节、元素和记录单位。尚未确认时不套用任何一方的倍数，也不把小样本通过推广到其他重载。
 
 ## 版本路由与边界
 

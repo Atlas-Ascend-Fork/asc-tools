@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `DumpTensor` | 在 Kernel 内主动调用，输出指定 Tensor 的值 | [dumptensor.md](../diagnosis/dumptensor.md) |
 | `show_kernel_debug_data` | 解析已采集的 Kernel Tensor、printf 等调测数据 | [kernel-debug-data.md](kernel-debug-data.md) |
-| `msSanitizer` | 检查设备执行中的访存、竞争或同步问题 | [官方仓库](https://gitcode.com/Ascend/mssanitizer) |
+| `msSanitizer` | 检查设备执行中的访存、竞争或同步问题 | 按当前安装版 `mssanitizer --help` 或知识查询查阅用法 |
 | `msobjdump` | 查看 Kernel 元数据、提取设备 ELF，工具支持时反汇编设备指令 | [msobjdump.md](msobjdump.md) |
 
 ## 调用准备

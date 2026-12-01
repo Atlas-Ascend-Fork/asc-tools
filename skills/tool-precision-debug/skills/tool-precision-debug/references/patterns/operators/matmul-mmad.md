@@ -120,7 +120,7 @@ C 接口的 asc_mmad_mx 需跟踪 C 清零、初值选择与重复调用是否�
 
 每组进入计算时核对实际 singleM/N/K。采用 `mList[0]==-1` 和 groupList 前缀的实现，组边界改变后仍用旧 M，可能使跨组行错位；按当前接口定义重建分组范围，不能把这套字段约定推广到所有 GMM。
 
-[GroupedMatmul 官方案例](https://gitcode.com/cann/asc-devkit/blob/e5451c7feba11f9e259f4fbc19c4bf82f8c0496c/docs/guide/算子实践参考/优秀实践/GroupedMatmul算子性能调优案例.md)面向 CANN 9.1.0 资料中的 Atlas A2 per-token 量化路径。整数中间类型、缓冲份数与核配比属于该例的组织方式。当前实现应分别确认 AIC 写完、AIV 开始读、AIV 消费结束和允许复用四个位置；缓冲少本身不证明有竞争，增加份数也不能替代同步。
+CANN 9.1.0 资料中的 GroupedMatmul 性能调优官方案例面向 Atlas A2 per-token 量化路径（详细案例可通过知识查询查阅）。整数中间类型、缓冲份数与核配比属于该例的组织方式。当前实现应分别确认 AIC 写完、AIV 开始读、AIV 消费结束和允许复用四个位置；缓冲少本身不证明有竞争，增加份数也不能替代同步。
 
 CO1/workspace 正确但后处理错误时，分别检查 channel scale、token scale 的逻辑索引和 Cast 时机。用两组不同的 scale 哨兵区分广播方向；整数结果过早转低精度后，信息可能在乘 scale 前就丢失。FP32 反量化或有序合并都需要保持原算法、溢出与验收要求；int32 方案仅用于已确认的整数累加路径，不把浮点 GMM 直接改成整数计算。
 

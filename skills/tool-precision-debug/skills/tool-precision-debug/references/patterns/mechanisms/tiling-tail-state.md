@@ -32,7 +32,7 @@ Host 算出的工作量、tiling 字段保存值和调用实参分别记录。�
 
 同一 tile 的前几个输出段正确、后面的段未写，或者新增归约缓存后出现旧值时，检查 API 是否通过引用修改 count/remaining。把三种量分开：跨输出段复用的 `validLen`、当前段可消耗的 `remaining`、当前段的地址 offset。API 推进了剩余量，不代表已经推进地址；地址循环递增，也不代表应该再次扣减 remaining。
 
-在已核对的 950 Reg/SIMD VectorFunction 路径中，`UpdateMask<T>(uint32_t& count)` 会按本轮可处理量更新 count。默认单寄存器配置令 `C=VL字节数/sizeof(T)`：本轮 mask 覆盖前 `min(count,C)` 个元素，随后 count 变为 `max(count-C,0)`。若直接传后续输出还要用的 `aLen`，一个尾段可能将它消耗到零；下一段便形成零 mask 或跳过写入。若随后又手工扣减一次，则可能提前耗尽 mask 或发生无符号下溢，留下未初始化的有效区。[MaskReg 文档](https://gitcode.com/cann/asc-devkit/blob/e5451c7feba11f9e259f4fbc19c4bf82f8c0496c/docs/api/SIMD-API/基础API/Reg矢量计算/寄存器数据类型/MaskReg.md)也包含双寄存器配置；具体产品、dtype 和 regTrait 仍使用 `ascendc-api-knowledge-query` 核对，不把每轮处理量写成跨配置固定常量。
+在已核对的 950 Reg/SIMD VectorFunction 路径中，`UpdateMask<T>(uint32_t& count)` 会按本轮可处理量更新 count。默认单寄存器配置令 `C=VL字节数/sizeof(T)`：本轮 mask 覆盖前 `min(count,C)` 个元素，随后 count 变为 `max(count-C,0)`。若直接传后续输出还要用的 `aLen`，一个尾段可能将它消耗到零；下一段便形成零 mask 或跳过写入。若随后又手工扣减一次，则可能提前耗尽 mask 或发生无符号下溢，留下未初始化的有效区。`MaskReg` 亦包含双寄存器配置；具体产品、dtype 和 regTrait 按目标版本通过 API 知识查询或头文件核对，不把每轮处理量写成跨配置固定常量。
 
 当前 API 确认具有这种副作用后，可采用如下状态分工；这是循环组织示意，load/store 的对齐、mask 和同步条件需按实际代码填写：
 
@@ -141,6 +141,6 @@ CalcTschNumBlocks 等入口的 AIC/AIV 配置与 blockDim 会改变每核工作�
 
 ### 查询容量时区分阶段与用途
 
-GetCoreMemSize 的平台容量、ReserveLocalMemory 的预留与 GetRuntimeUBSize 的运行时可用量服务于不同阶段，不能要求它们无条件相等。记录查询位置、单位、执行形态和预留状态，再判断当前物理分配与活跃数据是否超限。具体入口查[平台容量](https://gitcode.com/cann/asc-devkit/blob/e5451c7feba11f9e259f4fbc19c4bf82f8c0496c/docs/api/Utils-API/平台信息获取/PlatformAscendC/GetCoreMemSize.md)和[运行时 UB](https://gitcode.com/cann/asc-devkit/blob/e5451c7feba11f9e259f4fbc19c4bf82f8c0496c/docs/api/SIMD-API/基础API/工具接口/系统资源与变量/GetRuntimeUBSize.md)，当前版本差异使用 `ascendc-api-knowledge-query` 确认。
+GetCoreMemSize 的平台容量、ReserveLocalMemory 的预留与 GetRuntimeUBSize 的运行时可用量服务于不同阶段，不能要求它们无条件相等。记录查询位置、单位、执行形态和预留状态，再判断当前物理分配与活跃数据是否超限。具体入口及当前版本差异按目标平台与 CANN 版本通过 `GetCoreMemSize`、`GetRuntimeUBSize` 的 API 知识查询或头文件确认。
 
 系统 workspace 与用户 workspace 分别核对容量和起点；总量正确但用户指针偏移不对，仍可能覆盖系统区。资源账本与对照方法见[平台容量与库预留](tiling-tail-state.md#平台容量与库预留)和[workspace 分区](buffer-lifetime-alias.md#系统与用户-workspace-的分区)。核数、启动参数和编译形态属于实际执行身份，应从运行端取得，不能用 Agent 本机代替。

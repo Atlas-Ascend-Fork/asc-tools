@@ -37,7 +37,7 @@ tags: [归约, 累加顺序, 消减, Atanh, Log]
 
 先保留生成 golden 时的框架版本、设备、实际 CPU capability、线程数，以及归约输入的原始 shape/stride/dtype。Agent 本机的 CPU 或编译器检测值不能代替生成参考值的进程。源码可用时，直接沿该版本的分派条件和循环推导，再用少量对抗输入核对；反复拟合随机输出容易把局部规律当成完整算法。
 
-以 [PyTorch 2.9.0 的 SumKernel](https://github.com/pytorch/pytorch/blob/v2.9.0/aten/src/ATen/native/cpu/SumKernel.cpp) 为一个具体例子：对连续 FP32 矩阵沿非连续的 batch 轴求和，`vectorized_outer_sum` 在主列调用 `multi_row_sum`，剩余向量列和标量列调用 `row_sum`。以下只描述这条源码路径，不是所有 `torch.sum` 或 NPU ReduceSum 的规则。
+以 PyTorch 2.9.0 CPU 路径 `SumKernel.cpp` 为一个具体例子：对连续 FP32 矩阵沿非连续的 batch 轴求和，`vectorized_outer_sum` 在主列调用 `multi_row_sum`，剩余向量列和标量列调用 `row_sum`。以下只描述这条源码路径，不是所有 `torch.sum` 或 NPU ReduceSum 的规则。
 
 | 路径 | 实际次序中容易漏掉的部分 |
 | --- | --- |

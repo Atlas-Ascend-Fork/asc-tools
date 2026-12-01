@@ -49,7 +49,7 @@ tags: [同步, 流水, 数据可见性, 生命周期]
 
 不清楚目标架构的执行单元、指令队列、数据通路或 VF 形态时，先使用 `knowledge-query` 建立对应关系；本页据此检查实际 producer-consumer 依赖，具体同步接口继续使用 `ascendc-api-knowledge-query` 查询。
 
-Scalar 发射的计算和搬运指令进入不同队列，各执行单元可以异步工作。**代码先写搬入、后写计算，并不单独证明计算开始前搬入已完成。** 即使在同一流水内，指令按顺序进入，也不意味着前一条的全部读写已经结束。[硬件基本架构][sync-source-9]、[同步控制简介][sync-source-6]
+Scalar 发射的计算和搬运指令进入不同队列，各执行单元可以异步工作。**代码先写搬入、后写计算，并不单独证明计算开始前搬入已完成。** 即使在同一流水内，指令按顺序进入，也不意味着前一条的全部读写已经结束（依据 CANN 硬件基本架构与同步控制说明）。
 
 由这个执行模型，可以把缓冲区上的依赖分成三种来理解：
 
@@ -71,12 +71,7 @@ Scalar 发射的计算和搬运指令进入不同队列，各执行单元可以�
 | SIMT Block 内 | 同步屏障用于线程间阶段协作；内存栅栏约束当前线程的访存顺序和可见性，不等待其他线程到齐 |
 | 不同 Block 或不同核 | 需要该范围的通信与同步设计，核内流水同步和 Block 内屏障不能扩展为全局同步 |
 
-前三行依据[核内同步说明][sync-source-6]和[Reg 矢量计算编程][sync-source-10]；SIMT 的屏障、栅栏与 Block 边界见[SIMT 同步机制][sync-source-14]。具体核内、SIMT 或跨核接口使用 `ascendc-api-knowledge-query` 核对。同步只解决相应依赖；索引、布局、类型或计算公式错误仍需分别核对。
-
-[sync-source-9]: https://gitcode.com/cann/asc-devkit/blob/e5451c7feba11f9e259f4fbc19c4bf82f8c0496c/docs/guide/编程指南/高级编程/硬件实现/基本架构.md
-[sync-source-6]: https://gitcode.com/cann/asc-devkit/blob/c8c1b9df6bb9cd61c09751c7ef414b89e06af274/docs/api/context/同步控制简介.md
-[sync-source-10]: https://gitcode.com/cann/asc-devkit/blob/e5451c7feba11f9e259f4fbc19c4bf82f8c0496c/docs/guide/编程指南/编程模型/AI-Core-SIMD编程/基于指针的C语言编程/Reg矢量计算编程.md
-[sync-source-14]: https://gitcode.com/cann/asc-devkit/blob/e5451c7feba11f9e259f4fbc19c4bf82f8c0496c/docs/guide/编程指南/编程模型/AI-Core-SIMT编程/同步机制.md
+前三行依据核内同步说明与 Reg 矢量计算编程文档；SIMT 的屏障、栅栏与 Block 边界依据 SIMT 同步机制文档。具体核内、SIMT 或跨核接口按目标平台与版本通过知识查询核对。同步只解决相应依赖；索引、布局、类型或计算公式错误仍需分别核对。
 
 ## 因果实验
 
@@ -84,7 +79,7 @@ Scalar 发射的计算和搬运指令进入不同队列，各执行单元可以�
 
 对 Global 标量写可做三组单变量对照：保持地址不变只改变消费者通路，保持通路不变只改变可见性处理，保持每核数据不变只隔离 Cache Line 所有权。只有观察变化符合事前预测，才能区分 Cache 可见性、核间覆盖和批量搬运路径问题；诊断用全 Cache 操作不能直接成为正式修复。
 
-对 event 类候选记录每次获取、Set、Wait、释放和循环复用点，核对方向与生命周期，而不是只搜索相同数字。单 tile/多 tile、单次/重复运行、一个 producer/多个 consumer 三组对照可区分缺少依赖、事件复用和资源别名。[msSanitizer](https://gitcode.com/Ascend/mssanitizer)报告或编译日志提供原始观察，不把错误码直接映射成根因。
+对 event 类候选记录每次获取、Set、Wait、释放和循环复用点，核对方向与生命周期，而不是只搜索相同数字。单 tile/多 tile、单次/重复运行、一个 producer/多个 consumer 三组对照可区分缺少依赖、事件复用和资源别名。`msSanitizer` 报告或编译日志提供原始观察，不把错误码直接映射成根因。
 
 event ledger 至少包含资源身份、依赖方向、申请/获取点、Set、Wait、释放和下一次复用；同一个数字出现在不同依赖类型中不自动代表同一资源，也不能用一次成功运行证明生命周期始终合法。
 
@@ -130,10 +125,7 @@ GlobalTensor 标量访问与 DMA 可能经过不同的数据通路。地址和�
 
 使用 `ascendc-api-knowledge-query` 核对 DataCacheCleanAndInvalid、GlobalTensor GetValue/SetValue 的缓存条件与实际搬运通路。批量 DMA 可以作为不同访问路径的对照，但它会改变同步与布局；不能把官方的谨慎使用提示扩大成一律禁用标量访问。
 
-**混合 VF。** 在 CANN 9.1.0 的 950 模型中，Scalar 把 VF 发射到 Vector Function Queue，各 VF 串行执行，并与 MTE 异步工作。SIMD VF 与 SIMT VF 对应不同的计算方式；相邻 VF 的顺序不等于外部搬运已经完成。SIMD Reg VF 内的 Aux Scalar 与外层 Main Scalar 也属于不同执行域，函数标签和允许调用的 API 受此影响。[混合编程模型][vf-source-4]、[Reg 矢量计算编程][vf-source-10]
-
-[vf-source-4]: https://gitcode.com/cann/asc-devkit/blob/e5451c7feba11f9e259f4fbc19c4bf82f8c0496c/docs/guide/编程指南/高级编程/高级AI-Core编程模型/SIMD与SIMT混合编程/抽象硬件架构.md
-[vf-source-10]: https://gitcode.com/cann/asc-devkit/blob/e5451c7feba11f9e259f4fbc19c4bf82f8c0496c/docs/guide/编程指南/编程模型/AI-Core-SIMD编程/基于指针的C语言编程/Reg矢量计算编程.md
+**混合 VF。** 在 CANN 9.1.0 的 950 模型中，Scalar 把 VF 发射到 Vector Function Queue，各 VF 串行执行，并与 MTE 异步工作。SIMD VF 与 SIMT VF 对应不同的计算方式；相邻 VF 的顺序不等于外部搬运已经完成。SIMD Reg VF 内的 Aux Scalar 与外层 Main Scalar 也属于不同执行域，函数标签和允许调用的 API 受此影响（依据 SIMD/SIMT 混合编程抽象硬件架构与 Reg 矢量计算编程说明，具体按目标版本通过知识查询核对）。
 
 ## SIMT 屏障与参与范围
 
