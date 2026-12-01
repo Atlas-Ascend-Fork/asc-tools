@@ -2,32 +2,58 @@
 
 ## Overview
 
-`npu-compute` collects performance data from NPU applications. The tool runs the specified target program, collects [performance data](#performance-data-collection) for the selected metrics, and generates a `.npu-rep` report after successful collection. For an existing report, use `--import` to [unpack](#unpacking-a-report) it into files that can be inspected.
+<!-- Documentation maintenance. Introduce per-Kernel performance analysis, its main outputs, and where to find usage instructions. -->
+
+`npu-compute` analyzes NPU application performance. It runs the target program, collects the selected metrics, and reports Kernel performance data to help identify operator bottlenecks.
+
+By default, the tool saves results as a `.npu-rep` report. Open it in a visualization tool or unpack it with `--import`. See [Performance Data Collection](#performance-data-collection) and [Viewing Reports](#viewing-reports).
+
+### Replay Modes
+
+<!--
+Documentation maintenance.
+Describe the replay unit separately from the result granularity. Both modes report data for individual Kernel invocations.
+Describe the two mechanisms in parallel. The kernel mode reruns the target Kernel as needed. The application mode relaunches the entire application as needed.
+Write `kernel` mode and `application` mode for replay. Use Kernel for a device function.
+Omit the current number of collection passes in the overview. Verify current support against the CLI implementation and tests.
+-->
+
+Hardware limits how many metrics can be collected in a single Kernel execution. When the selected metrics require multiple passes, the tool collects them across replays. Both replay modes report performance data for individual Kernel invocations.
+
+- `kernel` mode (default) replays the target Kernel as needed within a single application run.
+- `application` mode relaunches the entire target application as needed.
 
 ### Metrics
 
-`npu-compute` organizes the metrics it can collect into metric groups (Sections), each containing one category of metrics. A predefined set (Set) contains multiple Sections so that a group of commonly used metrics can be selected at once.
+`npu-compute` groups the available performance metrics by category into Sections. A predefined Set lets you select several commonly used Sections together.
 
-The following Sections are currently supported:
+The following Sections are supported.
 
-| Section                                                              | Description                                                        | Included in     |
-| :------------------------------------------------------------------- | :----------------------------------------------------------------- | :-------------- |
-| <a name="section-arithmeticutilization"></a> `ArithmeticUtilization` | Cube FP/INT instruction counts and Cube/Vector active cycle ratios | `basic`, `full` |
-| <a name="section-l2cache"></a> `L2Cache`                             | L2 Cache access data                                               | `basic`, `full` |
-| <a name="section-memory"></a> `Memory`                               | Main memory and on-chip memory access data                         | `basic`, `full` |
-| <a name="section-memoryl0"></a> `MemoryL0`                           | L0 memory access data                                              | `basic`, `full` |
-| <a name="section-memoryub"></a> `MemoryUB`                           | Unified Buffer access data                                         | `basic`, `full` |
-| <a name="section-pipeline"></a> `Pipeline`                           | Pipeline timeline data, written to `PipeTrace.json`                | `basic`, `full` |
-| <a name="section-pipeutilization"></a> `PipeUtilization`             | Compute and pipeline utilization data                              | `basic`, `full` |
-| <a name="section-sourcecounter"></a> `SourceCounter` | Instruction execution counts, active SIMT thread counts, SIMT GM Pattern, and SIMT/SIMD VF UB bank conflicts | `full` |
-| <a name="section-pmsampling"></a> `PmSampling`                       | PC/state totals, disassembly and function/inline information       | `full`          |
-| <a name="section-resourceconflictratio"></a> `ResourceConflictRatio` | Pipeline wait ratios and Vector resource conflict ratios           | `full`          |
-| <a name="section-roofline"></a> `Roofline`                           | Peak compute throughput and bandwidth, plus kernel operations, memory traffic, and duration | `full` |
-| <a name="section-occupancy"></a> `Occupancy` | SIMT Warp activity timeline, written to `SimtWarpOccupancy.json` | `full`, explicit selection |
+<!-- Documentation maintenance. Sort Sections by name and list their data, Set membership, and replay mode. Use a dash for Sections without a Set. Keep existing anchors when moving rows. -->
 
-The `basic` set contains the seven Sections marked `basic` in the table. The `full` set contains all twelve Sections in the table, including `Occupancy`. Every collection attempts to generate an `Occupancy.json` task/block trace without an additional Section. Use `--section Occupancy` to enable the Warp timeline.
+| Section | Description | Set | Supported replay mode |
+| :--- | :--- | :--- | :--- |
+| <a name="section-arithmeticutilization"></a> `ArithmeticUtilization` | Cube FP/INT instruction counts and Cube/Vector active cycle ratios. | `basic`, `full` | `kernel` mode |
+| <a name="section-communication"></a> `Communication` | Communication and compute timelines, with communication duration and compute–communication overlap metrics. | - | `application` mode |
+| <a name="section-l2cache"></a> `L2Cache` | L2 Cache access data. | `basic`, `full` | `kernel` mode |
+| <a name="section-memory"></a> `Memory` | Main memory and on-chip memory access data. | `basic`, `full` | `kernel` mode |
+| <a name="section-memoryl0"></a> `MemoryL0` | L0 memory access data. | `basic`, `full` | `kernel` mode |
+| <a name="section-memoryub"></a> `MemoryUB` | Unified Buffer access data. | `basic`, `full` | `kernel` mode |
+| <a name="section-occupancy"></a> `Occupancy` | SIMT Warp activity timeline, written to `SimtWarpOccupancy.json`. | `full` | `kernel` mode |
+| <a name="section-pipeline"></a> `Pipeline` | Pipeline timeline data, written to `PipeTrace.json`. | `basic`, `full` | `kernel` mode |
+| <a name="section-pipeutilization"></a> `PipeUtilization` | Compute and pipeline utilization data, with [data dependencies](appendix/npu_compute_performance_data/pipe_utilization.md) for some active bandwidth metrics. | `basic`, `full` | `kernel` mode |
+| <a name="section-pmsampling"></a> `PmSampling` | Sampled SIMT instruction addresses and state counts, plus disassembly and function and inline information for sampled addresses. | `full` | `kernel` mode |
+| <a name="section-resourceconflictratio"></a> `ResourceConflictRatio` | Pipeline wait ratios and Vector resource conflict ratios. | `full` | `kernel` mode |
+| <a name="section-roofline"></a> `Roofline` | Theoretical compute throughput and bandwidth, plus Kernel operation counts, memory traffic, and duration. | `full` | `kernel` mode |
+| <a name="section-sourcecounter"></a> `SourceCounter` | Instruction execution counts, SIMT active thread execution counts, SIMT GM Pattern, and UB bank conflicts for SIMT and SIMD VF instructions. | `full` | `kernel` mode |
 
-For the meaning and calculation method of the fields in each Section, see [Performance Data](appendix/npu_compute_performance_data.md).
+`Communication` does not belong to a Set.
+
+Each Section currently supports one replay mode. Use the mode listed in the table. You can omit `--replay-mode` for Sections that use the default `kernel` mode.
+
+See [Section collection constraints](#section-collection-constraints) for collection requirements and how the tool handles missing data. For field definitions and calculations, see [Performance Data](appendix/npu_compute_performance_data/npu_compute_performance_data.md).
+
+For the SIMT data each Section can currently collect and where it appears in the reports, see [SIMT Performance Data](appendix/npu_compute_performance_data/simt_performance_data.md).
 
 ## Environment Preparation
 
@@ -37,6 +63,7 @@ Refer to [Quick Start](00_quick_start.md) to prepare the environment. Before use
 source ${INSTALL_DIR}/set_env.sh
 ```
 
+> [!NOTE]
 > Replace `${INSTALL_DIR}` with the directory where the CANN software is installed. For a root installation, the default installation path is `/usr/local/Ascend/cann`.
 
 ## Command Format and Options
@@ -68,30 +95,38 @@ npu-compute --import <report-file> [--export <directory>]
 
 Everything after the target program is passed to it as arguments.
 
+> [!NOTE]
+> Replace values enclosed in angle brackets `<>`.<br>
+> Items enclosed in square brackets `[]` are optional.
+
 ### Options
 
-| Option                   | Mode            | Input                    | Repeatable | Description                                                                                                                                                            |
-| :----------------------- | :-------------- | :----------------------- | :--------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-h`, `--help`           | All             | None                     | Yes        | Shows help information.                                                                                                                                                |
-| `--list-sections`        | Query           | None                     | No         | Lists supported Section names.                                                                                                                                         |
-| `--list-sets`            | Query           | None                     | No         | Lists `basic`, `full`, and the Sections they contain.                                                                                                                  |
-| `--section arg`          | Collect         | Section name             | Yes        | Selects metric groups to collect by name. Names are case-sensitive.                                                                                                    |
-| `--set arg`              | Collect         | `basic`, `full`          | Yes        | Selects a predefined set (case-sensitive). Equivalent to specifying each Section in the set with `--section`.                                                          |
-| `--replay-mode arg`      | Collect         | `kernel`, `application`   | No         | Replay mode. Defaults to `kernel`; `application` requires an explicit `Communication` Section.                                                                                                     |
-| `--no-pack`              | Collect         | None                     | No         | Keeps original result files in a unique directory instead of generating `.npu-rep`.                                                                                    |
-| `--cache-control arg`    | Collect         | `all`, `none`            | No         | Controls L2 cache handling before each kernel replay. `all` attempts to flush L2; `none` skips the flush and is the default. |
-| `-i arg`, `--import arg` | Unpack          | Report file path         | No         | Imports and unpacks a `.npu-rep` report generated by npu-compute.                                                                                                      |
-| `-o arg`, `--export arg` | Collect, Unpack | Report path or directory | No         | For collection, specifies a report file path or an existing directory; for unpacking, specifies an existing directory for the unpacked results. See below for details. |
+<!-- Documentation maintenance. Use descriptive placeholders for arguments. Keep allowed values, defaults, and constraints in the description column. Verify options and defaults against the CLI implementation and tests. -->
+
+| Option syntax | Applicable mode | Repeatable | Description |
+| :--- | :--- | :--- | :--- |
+| `-h`, `--help` | All | Yes | Displays help. |
+| `--list-sections` | Query | No | Lists supported Section names. |
+| `--list-sets` | Query | No | Lists `basic`, `full`, and the Sections in each Set. |
+| `--section <section-name>` | Collect | Yes | Selects a Section by its case-sensitive name. See [Metrics](#metrics) for available names. |
+| `--set <set-name>` | Collect | Yes | Selects the case-sensitive Set `basic` or `full`, with `basic` as the default. Selecting a Set is equivalent to selecting each of its Sections with `--section`. |
+| `--replay-mode <mode>` | Collect | No | Selects either `kernel` mode or `application` mode. The default is `kernel` mode. See [Replay Modes](#replay-modes). |
+| `--no-pack` | Collect | No | Outputs the original result files without packaging them into a `.npu-rep` report. |
+| `--cache-control <mode>` | Collect | No | [Controls L2 cache handling](#controlling-the-l2-cache) in `kernel` mode. Accepts `all` or `none`, with `none` as the default. |
+| `-i <report-file>`, `--import <report-file>` | Unpack | No | Unpacks the specified `.npu-rep` report. |
+| `-o <output-path>`, `--export <output-path>` | Collect, Unpack | No | Specifies the output location. See [Output Path Rules](#output-path-rules). |
 
 Combination rules:
 
-- A command can use options from only one mode, as shown in the Mode column.
+- A command can use options from only one mode, as shown in the Applicable mode column.
   - Query: accepts only one query option.
   - Unpack: accepts only `--import` (required) and `--export` (optional).
   - Collect: requires a target program; collect-mode options are optional.
 - `--help` takes precedence over other options: when combined with other valid options, only help is shown.
 
-`--export` behaves differently in the two modes:
+#### Output Path Rules
+
+<!-- Documentation maintenance. Keep output path rules in this section and link to them from the option table. -->
 
 - Collection: specifies a report file path ending in `.npu-rep` or an existing directory. The parent directory of the report file must already exist, and existing files are not overwritten. If the option is not used, the report is saved in the current directory.
 - Collection with `--no-pack`: accepts only an existing parent directory, creates a unique result subdirectory, and generates no `.npu-rep` file. Without `--export`, the current directory is used.
@@ -107,41 +142,41 @@ npu-compute --list-sets
 
 ## Performance Data Collection
 
-The collection command collects the selected metrics while the target program runs, and generates a `.npu-rep` report after successful collection. After collection finishes, the tool analyzes the results using predefined rules and prints triggered performance hints. See [Performance Data](appendix/npu_compute_performance_data.md) for the detailed rules. For how to specify the target program and pass arguments, see [Command Format](#command-format). For chip support and target program requirements, see [Constraints](#constraints).
+<!-- Documentation maintenance. Cover metric selection, replay modes, and cache options here. Keep scenario-specific commands and result descriptions in their relevant subsections. -->
+
+The tool runs the target program and collects the selected metrics. After successful collection, it generates a `.npu-rep` report by default. For target program syntax and arguments, see [Command Format](#command-format). For chip support and program requirements, see [Constraints](#constraints).
 
 ### Selecting Metrics
 
-If neither `--set` nor `--section` is specified, `basic` is selected by default.
+If neither `--set` nor `--section` is specified, the tool selects the `basic` Set.
 
-When the same metric group appears more than once across selections, the tool merges the duplicates and collects each group only once.
+If a Section is selected more than once, the tool collects it only once.
 
-### Application Replay for Communication Data
+### Selecting a Replay Mode
 
-A launcher such as AIN's `ProcessGroup` can fork before its children call `aclInit` and `aclFinalize`. Use the same collection command. Reports from multiple sessions are stored under `pid-<PID>/`, and completion is assessed for the sessions that connect.
+<!-- Documentation maintenance. Keep the command guidance here and the Section-to-mode mapping in the metrics table. -->
 
-```bash
-npu-compute --replay-mode application --section Communication --no-pack --export ./results ./app
-```
+Set `--replay-mode` according to the selected Section. Select `--replay-mode application` for `Communication`. Other Sections use the default `kernel` mode, so you can omit the option.
 
-`./results` must already exist. This initial mode collects one communication pass from one process. It cannot be combined with other Sections, `--set`, or explicit `--cache-control`. The `basic` and `full` sets exclude `Communication`. Application mode does not replay kernels and does not impose Kernel mode's single-device or single-Host-thread limits.
+### Controlling the L2 Cache
 
-Collection starts after a successful `aclrtSetDevice` and skips devices already collecting. Reset is optional: the tool tracks references per device through `aclrtSetDevice`, `aclrtResetDevice`, and `aclrtResetDeviceForce`. Collection stops before the original call for a reset of the last tracked reference or a force reset of a tracked device. After synchronizing device work and finishing the relevant threads, the application must explicitly call `aclFinalize`. The tool starts a collection session for the calling process in the ACL initialization callback. The official ACL finalize notification confirms the profiling tail. The tool drains local data and delivers the result before returning from that notification. If the notification is missing, the tool retains available data and marks the session incomplete. Concurrent device collection requires a Runtime version that supports starting another device while collection is active. The tool does not modify Runtime or synchronize application streams.
+`--cache-control` applies only to `kernel` mode. Use `all` to enable L2 cache flushing before Kernel replay passes that support it. The default is `none`. Flushing reduces differences in the initial cache state across passes.
 
-Outputs include `HardwareInfo.jsonl`. Each successful launch with an identified name and device also gets `device<id>/op-<encoded-name>/<launch_index>/summary.jsonl`, containing one `OpInfoSummary` record. Repeated calls remain separate; long names use an `instance-<index>` directory. Hardware information is cached while device resources are alive, with `Device Id` on device categories.
-
-Communication collection enables communication timestamps, Task timing, Task L1 timing, AICPU tracing, and one basic PMU pass (808, 1281, 0x422, 0x423, and ALL_BLOCK), without replaying business kernels. Existing summary formulas use these inputs for duration, computational throughput, parallel statistics, and bandwidth. On 950, the raw task fields form a full taskSn, matched to launches within a device and collection epoch. Missing or reused identities and uncertain epochs produce `NA` with `unavailable_reasons`. Communication and compute events from the received records are exported to `CommunicationTrace.json`. The separate application summary `app_communication_summary.jsonl` includes communication and overlap metrics when the required intervals are available. Result manifests use continuation frames to support larger numbers of per-launch artifacts in directory output and packed reports.
-
-The accompanying Runtime must deliver all devices' tail callbacks during `MsprofFinalize`, before the official finalize notification. Normal finalization can succeed when local collection and delivery are healthy, including an empty session without SetDevice. Without the notification, `tailConfirmed=false` and the tool exits with code 3 when the application succeeds. Known Start/Stop, data loss, and processing errors remain failures after finalization. The per-launch summary field `collection_status` records collection completeness.
+If the flush API is unavailable, the tool continues with the existing cache state. If the API returns an error, the tool records a warning in the collection log and continues.
 
 ### Collection Examples
 
-Run `./application` and collect the metrics in the default set basic:
+<!-- Documentation maintenance. Include prerequisites such as any directories used by the example. -->
+
+Run `./application` and collect the metrics in the default `basic` Set.
 
 ```bash
 npu-compute ./application
 ```
 
-Collect the Memory and PipeUtilization Sections:
+The default collection also generates the `Occupancy.json` task and block occupancy timeline.
+
+Collect the `Memory` and `PipeUtilization` Sections.
 
 ```bash
 npu-compute \
@@ -150,53 +185,47 @@ npu-compute \
   ./application
 ```
 
-Use `--set full` to collect the Sections in that set:
+Collect the Sections in the `full` Set.
 
 ```bash
 npu-compute --set full ./application
 ```
 
-Collect the basic set and the ResourceConflictRatio Section:
+Collect the `basic` Set and the `ResourceConflictRatio` Section.
 
 ```bash
 npu-compute --set basic --section ResourceConflictRatio ./application
 ```
 
-Pass the arguments `--input input.bin` to `./application`:
+Collect the SIMT Warp timeline and memory metrics.
+
+```bash
+npu-compute --section Occupancy --section Memory -o ./simt-warp.npu-rep -- ./application
+```
+
+Collect communication data in `application` mode.
+
+```bash
+npu-compute --replay-mode application --section Communication --no-pack ./app
+```
+
+Pass `--input input.bin` to `./application`.
 
 ```bash
 npu-compute --section PipeUtilization ./application --input input.bin
 ```
 
-Run the script `./run.sh` through the bash interpreter:
+Run `./run.sh` with Bash.
 
 ```bash
 npu-compute --section PipeUtilization bash ./run.sh
 ```
 
-Use `--cache-control all` to flush L2 before each kernel replay:
+**L2 cache flushing before replay:**
 
 ```bash
 npu-compute --cache-control all --section L2Cache ./application
 ```
-
-<a name="simt-warp-occupancy"></a>
-
-### Collecting a SIMT Warp Timeline
-
-Select `--section Occupancy` to inspect Warp start times and active durations when analyzing load imbalance or tail blocks. On supported Ascend A5 devices, npu-compute queries the device architecture, die count, and AI Core count automatically.
-
-```bash
-npu-compute --section Occupancy --section Memory -o ./simt-warp.npu-rep -- ./application
-mkdir -p ./restored
-npu-compute --import ./simt-warp.npu-rep --export ./restored
-```
-
-Open `chrome://tracing` in Chrome and use **Load** to open the extracted `SimtWarpOccupancy.json`. The report groups events by core. The `block` track shows the start and end of a SIMT vector function (VF) invocation. A `warp <ID>` track shows activity for that Warp. The earliest Warp in each invocation is aligned with that invocation's system counter start. Warps without a reliable match appear in a group labeled `(local clock)`. Their timestamps cannot be compared directly across cores.
-
-For a kernel confirmed to have no SIMT instructions, such as a pure SIMD kernel, the tool silently skips Warp collection. With `--set full`, collection continues for the other Sections. A confirmed skip can also succeed when `--section Occupancy` is selected on its own.
-
-If a kernel may contain SIMT instructions but produces no valid Warp records or encounters a recoverable Warp collection error, a mixed collection still delivers the other successful results and warns that the Warp report is missing. In that case, selecting only `Occupancy` results in a collection failure.
 
 ### Report Output
 
@@ -215,6 +244,7 @@ report_<timestamp-ms>_<random-id>.npu-rep
 Save the report as `./reports/profile.npu-rep`:
 
 ```bash
+mkdir -p ./reports
 npu-compute --section PipeUtilization \
   --export ./reports/profile.npu-rep \
   ./application
@@ -244,54 +274,43 @@ On success, the tool prints:
 npu-compute: directory= <parent-directory>/report_<timestamp-ms>_<8-lowercase-hex-random-id>
 ```
 
-Note: Forcibly terminating the process may leave incomplete directories. If some files fail to be collected during a collection task, delete only the invalid files and retain all other valid files.
+Forcibly terminating the process may leave incomplete directories. If collection fails for some files, the tool removes the invalid files and retains the valid ones.
+
+`summary.db` requires a SQLite shared library. If database generation fails, the terminal reports the reason and the tool retains other valid results. If `Occupancy.json` is the only file that fails to generate, the tool logs a warning and retains the other valid results.
 
 ## Viewing Reports
 
+<!-- Documentation maintenance. Preserve existing anchors when moving or shortening report descriptions. Check links and run `git diff --check` before submitting changes. -->
+
 A `.npu-rep` report can be viewed directly with a visualization tool (see [Visualization Tool Guide](https://gitcode.com/opdevtools/plugin_release/blob/dev/docs/user_guide.md)), or unpacked to inspect the collected files.
+
+To view a Chrome Trace timeline, open `chrome://tracing` in Chrome, select **Load**, and open the JSON file from the results directory.
 
 ### Report Files
 
+<!-- Documentation maintenance. The main guide covers usage, supported metrics, and report files. Keep definitions, time bases, and aggregation rules in the performance data appendix and link to them from the report file table. -->
+
 A report can contain the following files:
 
-| File | Generated when | Content |
-| :--- | :--- | :--- |
-| `HardwareInfo.jsonl` | Every collection | Host and NPU hardware information. |
-| `summary.jsonl` | A kernel is executed | Performance summary, [performance hints](appendix/npu_compute_performance_data.md#performancehints), and operator overview. |
-| `Occupancy.json` | Attempted by default when collecting | Task and block intervals in Chrome Trace format, with replay identity and raw system counters. |
-| `PipeTrace.json` | `Pipeline` is selected | Pipeline timeline data in Chrome Trace format, viewable with Chrome Trace-compatible tools. |
-| `SimtWarpOccupancy.json` | `Occupancy` is selected and valid Warp records are available | SIMT Warp activity timeline in Chrome Trace format. |
-| `summary.db` | When valid CSV data is imported successfully, `PmSampling` collection completes, or `SourceCounter` collection completes | SQLite database. For the tables it contains, see [SQLite Database](#sqlite-database). |
-| `objdump.txt` | When `SourceCounter` or `PmSampling` is selected; one file is generated when both are selected | Original operator disassembly. Compile with `-lineinfo` to include source line information. |
-| `symbolizer.json` | When `PmSampling` is selected | Function and inline information for sampled addresses. |
-| `<Section-name>.csv` | Metric data is collected (except for `Pipeline`, `PmSampling`, `SourceCounter`, `Roofline`, and `Occupancy`) | Metric data for the Section. |
-
-**AI Core Occupancy**: Shows the overall task window and when each block is active on its corresponding AI Core (AIC or AIV). All collection modes attempt to generate `Occupancy.json` by default without requiring an additional Section. If only this file fails, the tool logs a warning and delivers the other reports with a successful exit status.
+| File | Section | Replay mode | Content |
+| :--- | :--- | :--- | :--- |
+| [`app_communication_summary.jsonl`](appendix/npu_compute_performance_data/app_communication_summary.md) | `Communication` | `application` mode | Compute, communication, and overlap durations per device. Generated when a device is identified. |
+| [`CommunicationTrace.json`](appendix/npu_compute_performance_data/communication_trace.md) | `Communication` | `application` mode | Communication and compute timeline in Chrome Trace format. |
+| [`HardwareInfo.jsonl`](appendix/npu_compute_performance_data/hardware_info.md) | Any supported Section | `kernel` mode, `application` mode | Host and NPU hardware information. |
+| `objdump.txt` | `PmSampling` or `SourceCounter` | `kernel` mode | Original operator disassembly. Both Sections share a single file when selected together. Compile with `-lineinfo` to include source line information. |
+| <a name="task-and-block-occupancy-timeline"></a> `Occupancy.json` | Any `kernel` mode Section | `kernel` mode | [Task and block occupancy timeline](appendix/npu_compute_performance_data/occupancy.md) in Chrome Trace format, with replay identifiers and raw system counter values. |
+| [`PipeTrace.json`](appendix/npu_compute_performance_data/pipe_trace.md) | `Pipeline` | `kernel` mode | Pipeline activity timeline in Chrome Trace format. |
+| `SimtWarpOccupancy.json` | `Occupancy` | `kernel` mode | [SIMT Warp activity timeline](appendix/npu_compute_performance_data/simt_warp_occupancy.md) in Chrome Trace format. Generated when valid Warp records are available. |
+| <a name="sqlite-database"></a> `summary.db` | Sections that generate CSV files, `PmSampling`, or `SourceCounter` | `kernel` mode | Stores performance data in tables. The tool generates it when data from a valid CSV is written to the database or collection for `PmSampling` or `SourceCounter` completes. See [Performance Database](appendix/npu_compute_performance_data/summary_db.md) for the tables it contains. |
+| `summary.jsonl` | Any supported Section | `kernel` mode, `application` mode | In `kernel` mode, records a performance summary, [performance hints](appendix/npu_compute_performance_data/summary_jsonl.md#performancehints), and an operator overview. In `application` mode, records a [basic summary](appendix/npu_compute_performance_data/summary_jsonl.md#per-kernel-summary) for each successful Kernel invocation whose name and device can be identified. |
+| `symbolizer.json` | `PmSampling` | `kernel` mode | Function and inline information for sampled addresses. |
+| [`<Section-name>.csv`](appendix/npu_compute_performance_data/npu_compute_performance_data.md#section-csv-files) | `ArithmeticUtilization`, `L2Cache`, `Memory`, `MemoryL0`, `MemoryUB`, `PipeUtilization`, `ResourceConflictRatio` | `kernel` mode | Metric data for the Section. Generated when metric data is collected. |
 
 `Pipeline` uses sampling to generate the pipeline diagram, independent of the number of cores enabled; even when all cores are enabled, the diagram shows data for at most six sampled Groups.
 
-`summary.jsonl` stores Roofline data in a record whose `category` is `Roofline`. For field definitions and plotting formulas, see [Roofline data](appendix/npu_compute_performance_data.md#roofline).
+`summary.jsonl` stores Roofline data in a record whose `category` is `Roofline`. For field definitions and plotting formulas, see [Roofline data](appendix/npu_compute_performance_data/summary_jsonl.md#roofline).
 
 `NA` in a CSV means that no valid value was collected for that metric; other metrics remain available.
-
-### SQLite Database
-
-Collected CSV data is automatically written to `summary.db` in the same result directory. The original CSV files are retained. The database can contain the following tables, depending on the collected results:
-
-| Table                   | Generated when                                                    | Content                                                                                                                                                                                            |
-| :---------------------- | :---------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ArithmeticUtilization` | Its CSV is imported successfully                                  | [ArithmeticUtilization](#section-arithmeticutilization)                                                                                                                                            |
-| `FieldUnitMap`          | When a table has unit mappings or at least one CSV with data records is imported successfully | `field_name` stores the column name and `unit` stores its unit, or NULL for a column without a unit.                                                                                               |
-| `L2Cache`               | Its CSV is imported successfully                                  | [L2Cache](#section-l2cache)                                                                                                                                                                        |
-| `Memory`                | Its CSV is imported successfully                                  | [Memory](#section-memory)                                                                                                                                                                          |
-| `MemoryL0`              | Its CSV is imported successfully                                  | [MemoryL0](#section-memoryl0)                                                                                                                                                                      |
-| `MemoryUB`              | Its CSV is imported successfully                                  | [MemoryUB](#section-memoryub)                                                                                                                                                                      |
-| `PcSampling`            | `PmSampling` is selected | Sampling counts for eight wait or stall states, aggregated by business instruction address; see [PC Sampling States](appendix/npu_compute_performance_data.md#pcsampling-pc-sampling-state-totals). |
-| `PipeUtilization`       | Its CSV is imported successfully                                  | [PipeUtilization](#section-pipeutilization)                                                                                                                                                        |
-| `ResourceConflictRatio` | Its CSV is imported successfully                                  | [ResourceConflictRatio](#section-resourceconflictratio)                                                                                                                                            |
-| `SourceCounter`         | When `SourceCounter` is selected | Execution counts and memory metrics aggregated by original instruction address. See [SourceCounter metrics](appendix/npu_compute_performance_data.md#sourcecounter). |
-
-Database generation depends on a compatible SQLite shared library in the environment. If generation fails, the terminal reports the reason and other successful results can still be packaged.
 
 ### Unpacking a Report
 
@@ -316,35 +335,79 @@ npu-compute --import ./reports/profile.npu-rep --export ./restored
 
 The result directory contains the collected files listed in [Report Files](#report-files).
 
-## Constraints
+### Result Directory Structure
 
-- Chip type: only Ascend 950PR&950DT products is currently supported.
-- Programming language: operators to be collected must currently be written in Ascend C.
-- Operator invocation in Kernel mode: currently, a single invocation of a single operator using `<<<>>>` or aclnn is supported.
-- `Pipeline` collection is limited by hardware: only one process on the same device can collect `Pipeline` at a time. If multiple processes collect `Pipeline` concurrently, only one produces output normally; the others fail.
-- `PmSampling` collection is limited by hardware: on the same device, `PmSampling` cannot run concurrently with `PmSampling` or `Pipeline` collection in other processes. Concurrent collection may leave samples missing or cause collection to fail.
-- `PmSampling` helps analyze stalls in SIMT instructions during operator execution. Hardware sampling is periodic. If the SIMT code in an operator runs for too short a time, it may finish between sampling instants, leaving no valid samples and an empty `PcSampling` table. Successful results from other Sections are retained.
-- `SourceCounter` collects SIMT UB bank conflicts only when SIMT kernel threads directly read or write thread-block-shared UB data through `__ubuf__` pointers. SIMD VF UB bank conflicts are limited to the `asc_load` and `asc_store` vector UB access forms recognized by the current collection mode, which read UB data into vector registers or write vector-register data back to UB.
-- When collecting `Pipeline` or `PmSampling` data for a SIMT operator, `noinline` `__aicore__` functions are not supported, including `printf` and `asc_dump`.
-- The target program must have execute permission, can be an executable or a script, and must run independently without `npu-compute`. Kernel mode requires at least one successful NPU kernel invocation. Application mode preserves diagnostic artifacts and reports an incomplete collection when no device is collected.
-- One collection command runs one target program; run separate commands to collect multiple programs. The target program and scripts started by it must not start another `npu-compute` collection. When nested collection is detected, the collection fails and no report is produced.
+Collected files use the same relative paths in `--no-pack` output and in unpacked `.npu-rep` reports. The terminal shows the result root as `directory=` or `unpacked=`. The files present depend on the selected Sections and collection results. An unpacked report from an incomplete collection may also contain `collection-status.json`.
 
-## Task and block occupancy trace
+**Results directory for one collection in `kernel` mode:**
 
-```bash
-mkdir -p occupancy
-npu-compute --no-pack -o occupancy ./application
-npu-compute --section PipeUtilization -o occupancy.npu-rep ./application
+```text
+<result-directory>/
+├── HardwareInfo.jsonl       // Host and NPU hardware information
+├── Memory.csv               // Memory metrics
+├── Occupancy.json           // Task and block occupancy timeline
+├── summary.db               // Performance Database
+└── summary.jsonl            // Performance summary, hints, and operator overview
 ```
 
-`Occupancy.json` contains Chrome Trace `traceEvents` with complete (`ph: X`) task and block intervals. Open the JSON in Chrome tracing or a compatible trace viewer. Default packed reports and `--import` preserve this JSON. Additional original launches use the existing `collection-p<pid>-<sequence>/Occupancy.json` directory prefix.
+**Results directory for a single process in `application` mode:**
 
-Each replay/task/stream has its own process track and its own zero at task start. The display unit is microseconds, converted from the device system-counter frequency queried through `halGetDeviceInfo` (`INFO_TYPE_DEV_OSC_FREQUE`). AI-core MHz and `NPU_COMPUTE_FREQUENCY_MHZ` do not set this clock. Original counters are decimal strings in event arguments so large counter values remain exact.
+```text
+<result-directory>/
+├── app_communication_summary.jsonl   // Compute, communication, and overlap durations per device
+├── CommunicationTrace.json           // Communication and compute timeline
+├── HardwareInfo.jsonl                // Host and NPU hardware information
+└── device<id>/
+    └── op-<encoded-name>/
+        └── <launch_index>/
+            └── summary.jsonl         // Basic summary for this Kernel invocation
+```
 
-The Task window uses TaskLog boundaries (`0x00/0x01`). Each block's `blockStartCounter`, `blockEndCounter`, and displayed interval use the start/end system counters from its matching 128-byte block PMU record (`0x29`); `pmuTotalCycles` comes directly from the same record. Original BlockLog boundaries (`0x24/0x25`) remain available as `blockLogStartCounter` and `blockLogEndCounter`, with `blockCounterSource` set to `PMU 0x29`. PMU and BlockLog intervals may differ; a PMU interval does not establish continuous instruction execution throughout that interval.
+When multiple collection processes connect, each process's files follow the structure shown above under its own `pid-<PID>/` directory in the result root. If an encoded operator name is too long, the operator directory is named `instance-<index>`.
 
-The trace is generated automatically and shares existing PMU replays when metric Sections are selected. Pipeline/PmSampling/Roofline-only collections add one PMU replay to obtain block counters. Replays are never joined. The trace retains launch, device, replay, task, stream, block, subblock and observed core identities. Each block has its own lane; lane names are `AIC0`, `AIC1`, …, `AIV0`, `AIV1`, …. Interval names include the execution type and original IDs, for example `AIC BLOCK2` and `AIV BLOCK2 SUBBLOCK0`. AIC and AIV numbering each starts at zero and resets for each replay/task/stream. These numbers are display indices, not physical core IDs; the original blockId, subBlockId, coreId32 and coreId128 remain in the event arguments. The Task window comes first, followed by AIC and AIV blocks in ascending numeric blockId/subBlockId order, which determines the display numbering. Conflicting 32/128-byte identity associations or overlapping PMU intervals on the same observed core produce diagnostics and every interval is retained. These labels do not establish Cube/Vector physical grouping.
+## Constraints
 
-Collection fails visibly for an unavailable system clock, failed/malformed replay, missing or duplicate BlockLog boundaries or matching `0x29` records, reversed or out-of-task intervals, ambiguous identities, unsupported core types, or overlapping BlockLog intervals on an asserted core. No empty success trace is published. Other valid artifacts remain available when possible.
+- The tool currently supports Ascend 950PR and 950DT series products only.
+- Operators must be written in Ascend C.
+- You can invoke operators through `<<<>>>` or `aclnn`.
+- The target program must have execute permission, can be an executable or a script, and must run independently without `npu-compute`.
+- The target program and any scripts it starts must avoid invoking `npu-compute` again. If the tool detects nested collection, it stops collection and produces no report.
 
-ACLPTI SDK consumers using `aclptiProfilingDataResult` must rebuild against the updated header. Replay snapshots are appended after the existing fields; the range-profiler configuration struct is unchanged.
+### kernel mode constraints
+
+Each collection command profiles one Kernel in one process. The target program must successfully invoke an operator. The tool currently supports a single invocation of a single operator.
+
+### application mode constraints
+
+<a name="application-replay-for-communication-data"></a>
+
+- One collection command can profile multiple processes. For example, a parent process can call `fork` before initializing ACL, and each child can initialize ACL independently.
+- Each process participating in collection must follow the ACL application programming requirements. Call `aclInit` to initialize ACL and call `aclFinalize` after synchronizing device work and finishing the threads that use the device.
+- The Runtime must deliver pending profiling records from participating devices through the callback before sending the ACL finalize notification. If the notification is missing, the tool retains available results and marks collection as incomplete. If the target application exits successfully, the tool returns `3`.
+- A process that uses no device can deliver an empty session if initialization and finalization complete normally and collection reports no errors.
+
+### Section collection constraints
+
+<a name="simt-warp-occupancy"></a>
+<a name="collecting-a-simt-warp-timeline"></a>
+
+- The `Occupancy` Section collects the SIMT Warp activity timeline. If the tool confirms that the operator has no SIMT instructions, it skips Warp collection and can exit successfully even when this is the only Section selected. If the operator may contain SIMT instructions and the tool obtains no valid Warp records, collection fails when this is the only Section selected. With other Sections selected, the tool reports that the Warp report is missing and retains the other successful results.
+- Hardware limits collection of the `Pipeline` Section to one process at a time on each device. If multiple processes collect this Section concurrently on the same device, only one produces output normally. Collection fails for the other processes.
+- The `PmSampling` Section shares a hardware constraint with the `Pipeline` Section. When a process collects the `PmSampling` Section, other processes on the same device cannot collect either Section concurrently. Concurrent collection may leave samples missing or cause collection to fail.
+- The `PmSampling` Section helps analyze stalls in SIMT instructions during operator execution. Hardware sampling is periodic. If the SIMT code in an operator runs for too short a time, it may finish between sampling instants, leaving no valid samples and an empty `PcSampling` table. The tool retains successful results from other Sections.
+- The `SourceCounter` Section collects SIMT UB bank conflicts only when SIMT threads use `__ubuf__` pointers to read or write UB data shared by a thread block directly. For SIMD VF, these metrics cover recognized vector UB accesses that use `asc_load` to read UB data into vector registers or `asc_store` to write vector register data back to UB.
+- When collecting the `Pipeline` Section or the `PmSampling` Section for a SIMT operator, `noinline` `__aicore__` functions are not supported, including `printf` and `asc_dump`.
+
+## Key Features
+
+<a name="performance-hints-and-diagnostics"></a>
+
+### Performance Hints
+
+The tool generates performance hints only in `kernel` mode. After collection, it analyzes the collected data, generates hints when their conditions are met, and displays them in the terminal. You can find saved hints in `summary.jsonl` after unpacking a report.
+
+For trigger conditions and thresholds, see [Performance Hint Rules](appendix/npu_compute_performance_data/summary_jsonl.md#performancehints).
+
+### Diagnostic Logs
+
+Collector diagnostics go to PLOG. Set `ASCEND_GLOBAL_LOG_LEVEL=0` to enable DEBUG records. The PLOG configuration determines where the records are saved.

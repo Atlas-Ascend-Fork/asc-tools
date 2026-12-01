@@ -1,6 +1,6 @@
 # summary.jsonl 字段说明
 
-`summary.jsonl` 按行保存 JSON 对象，包括所选 PMU Section 的 Task 指标、所选的 Roofline 数据、性能提示和 Kernel 概览。使用检查脚本读取当前摘要、应用通信的逐次 launch 摘要和受支持的历史摘要。[summary 检查脚本](../scripts/inspect_summary.py) · [性能数据说明](../../../docs/zh/appendix/npu_compute_performance_data.md)
+`summary.jsonl` 按行保存 JSON 对象，包括所选 PMU Section 的 Task 指标、所选的 Roofline 数据、性能提示和 Kernel 概览。使用检查脚本读取当前摘要、应用通信的逐次 launch 摘要和受支持的历史摘要。[summary 检查脚本](../scripts/inspect_summary.py) · [性能数据说明](../../../docs/zh/appendix/npu_compute_performance_data/npu_compute_performance_data.md)
 
 ## 记录组成
 
@@ -30,7 +30,7 @@
 
 PH01–PH05 使用当前 Task 的 Section 汇总值。PH06 按 AIC/AIV 及 sub-block 角色分组，使用 `(最长耗时 - 最短耗时) / 最长耗时`，每类核取有效组最大值。支持两类核的规则分别输出 AIC、AIV 提示，容量单位为 KB（1 KB = 1024 B）。字段不可用和未选择对应 Section 的原因写入 DebugLog。
 
-性能提示提供排查线索。结合实际指标和适用的比较依据判断瓶颈，优化效果通过可比条件下的重新采集确认。完整字段、触发条件、流水比较集合及 PH06 有效样本要求见[性能数据说明](../../../docs/zh/appendix/npu_compute_performance_data.md#performancehints)。
+性能提示提供排查线索。结合实际指标和适用的比较依据判断瓶颈，优化效果通过可比条件下的重新采集确认。完整字段、触发条件、流水比较集合及 PH06 有效样本要求见[性能数据说明](../../../docs/zh/appendix/npu_compute_performance_data/summary_jsonl.md#performancehints)。
 
 `--import` 保留已存提示，分析时直接读取 `PerformanceHints.hints`。终端输出和摘要包含同一次算子调用的同一提示时，在答复中只展示一次。
 
@@ -38,15 +38,15 @@ PH01–PH05 使用当前 Task 的 Section 汇总值。PH06 按 AIC/AIV 及 sub-b
 
 当前 Kernel 摘要使用精确字符串 `"NA"` 标记不可用值。算子类型优先使用 Kernel 元数据配比，混合算子的 `Mix Block Dim` 表示 Vector 侧逻辑 Block 数。当前频率不可用时回退额定频率，分别使用 AIC 和 AIV 的有效频率计算指标。
 
-算子概览包含 Task 耗时、理论和估算 FP16 算力、逻辑执行对象的并行利用率和均衡度，以及 GM 带宽。并行利用率为逻辑对象平均执行时间除以 Task 耗时，均衡度为平均执行时间除以最长执行时间，两者均以百分比表示。字段、公式和有效样本条件见[当前 OpInfoSummary 字段](../../../docs/zh/appendix/npu_compute_performance_data.md#opinfosummary字段)。
+算子概览包含 Task 耗时、理论和估算 FP16 算力、逻辑执行对象的并行利用率和均衡度，以及 GM 带宽。并行利用率为逻辑对象平均执行时间除以 Task 耗时，均衡度为平均执行时间除以最长执行时间，两者均以百分比表示。字段、公式和有效样本条件见[当前 OpInfoSummary 字段](../../../docs/zh/appendix/npu_compute_performance_data/summary_jsonl.md#opinfosummary字段)。
 
 PM Sampling 的 `PmSamplingContexts` 在存在重放上下文时输出。每项使用十进制字符串保存 `replay_id`、`original_entry`、`companion_entry` 和 `pc_offset`。
 
-应用通信逐次 launch 摘要中的 `communication_time`、`compute_communication_overlap_time` 和 `compute_overhead_time` 当前写为 `"NA"`，原因为 `communication_intervals_not_parsed`。设备级的计算、通信和重叠时长见单独的 `app_communication_summary.jsonl`，该文件每个设备输出一条 `DeviceCommunicationSummary`。[应用通信产物](../../../docs/zh/appendix/npu_compute_performance_data.md#application-replay-通信产物)
+应用通信逐次 launch 摘要中的 `communication_time`、`compute_communication_overlap_time` 和 `compute_overhead_time` 当前写为 `"NA"`，原因为 `communication_intervals_not_parsed`。设备级的计算、通信和重叠时长见单独的 `app_communication_summary.jsonl`，该文件每个设备输出一条 `DeviceCommunicationSummary`。[设备级通信摘要](../../../docs/zh/appendix/npu_compute_performance_data/app_communication_summary.md)
 
 ## Roofline
 
-数据点按 AIV SIMD、AIV SIMT 或 AIC Cube 及位宽标识。数据点包含峰值算力 `p_peak`、带宽参考值 `b_peak`、运算量 `w`、专用重放耗时 `t` 和逻辑 GM 访存量 `q`。没有有效计算量时，Roofline 记录仅包含 `category`。检查脚本在 JSON 输出的 `roofline` 字段或 Markdown 的 Roofline 小节展示数据点。[Roofline 公式与字段](../../../docs/zh/appendix/npu_compute_performance_data.md#roofline)
+数据点按 AIV SIMD、AIV SIMT 或 AIC Cube 及位宽标识。数据点包含峰值算力 `p_peak`、带宽参考值 `b_peak`、运算量 `w`、专用重放耗时 `t` 和逻辑 GM 访存量 `q`。没有有效计算量时，Roofline 记录仅包含 `category`。检查脚本在 JSON 输出的 `roofline` 字段或 Markdown 的 Roofline 小节展示数据点。[Roofline 公式与字段](../../../docs/zh/appendix/npu_compute_performance_data/summary_jsonl.md#roofline)
 
 ## 历史摘要
 

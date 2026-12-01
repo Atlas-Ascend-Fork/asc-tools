@@ -1,6 +1,6 @@
 # 高级采集能力
 
-根据实际安装版本和报告来源核对功能与字段。详细定义见[性能数据说明](../../../docs/zh/appendix/npu_compute_performance_data.md)。
+根据实际安装版本和报告来源核对功能与字段。详细定义见[性能数据说明](../../../docs/zh/appendix/npu_compute_performance_data/npu_compute_performance_data.md)。
 
 当前 docs 约束目标环境为 Ascend 950PR/950DT 系列，待采集算子使用 Ascend C。Kernel 模式支持单算子单次 `<<<>>>` 或 aclnn 调用。`Pipeline` 和 `PmSampling` 受同一设备并发采集限制，采集 SIMT 算子时还需注意 docs 对 `noinline __aicore__` 函数的限制。
 
@@ -24,7 +24,7 @@
 
 采集默认尝试生成 `Occupancy.json`，记录 Task 和 Block 的 Chrome Trace 时间线。选择 `--section Occupancy` 或 `--set full` 时，还尝试生成 `SimtWarpOccupancy.json`，用于查看 SIMT Warp 的启动时间和活跃时长。
 
-`Occupancy.json` 按 replay、task、stream 将时间对齐到各自的 Task 起点，使用设备系统计数器频率换算为微秒。用事件参数里的原始身份关联 Block，`AIC0`、`AIV0` 等轨道编号仅供显示。`SimtWarpOccupancy.json` 中标记为 local clock 的 Warp 只能在各自时间基准下解释。确认不含 SIMT 的 Kernel 可正常跳过 Warp 采集。可能含 SIMT 却没有有效 Warp 记录时，单独选择 `Occupancy` 会失败，组合采集可保留其他有效产物。详细时间基准见[使用说明](../../../docs/zh/06_npu_compute.md#任务与-block-占用时间线)。
+`Occupancy.json` 按 replay、task、stream 将时间对齐到各自的 Task 起点，使用设备系统计数器频率换算为微秒。用事件参数里的原始身份关联 Block，`AIC0`、`AIV0` 等轨道编号仅供显示。`SimtWarpOccupancy.json` 中标记为 local clock 的 Warp 只能在各自时间基准下解释。确认不含 SIMT 的 Kernel 可正常跳过 Warp 采集。可能含 SIMT 却没有有效 Warp 记录时，单独选择 `Occupancy` 会失败，组合采集可保留其他有效产物。详细时间基准见[task与block占用时间线](../../../docs/zh/appendix/npu_compute_performance_data/occupancy.md)。
 
 ## Application Replay 和 Communication
 
@@ -32,7 +32,7 @@ Application Replay 随应用原有执行采集通信时间戳、Task 时间、Ta
 
 成功 launch 的摘要位于 `device<id>/op-<编码名称>/<launch_index>/summary.jsonl`，长名称目录可为 `instance-<编号>`。通信和计算区间写入 `CommunicationTrace.json`，应用级通信及重叠汇总写入 `app_communication_summary.jsonl`。依赖数据缺失时，查看相关字段的 `NA` 和 `unavailable_reasons`。
 
-应用应在业务同步和设备使用线程结束后显式调用 `aclFinalize`，配套 Runtime 须在 finalize 通知前交付尾部数据。缺少通知且应用正常退出时，工具返回 `3`，保留可用数据并标记采集不完整。多进程结果按 `pid-<PID>/` 保存。具体约束见[通信数据采集](../../../docs/zh/06_npu_compute.md#application-replay-通信数据采集)。
+应用应在业务同步和设备使用线程结束后显式调用 `aclFinalize`，配套 Runtime 须在 finalize 通知前交付尾部数据。缺少通知且应用正常退出时，工具返回 `3`，保留可用数据并标记采集不完整。多进程结果按 `pid-<PID>/` 保存。具体约束见[通信数据采集](../../../docs/zh/06_npu_compute.md#application模式调用约束)。
 
 ## SQLite 指标查询
 
