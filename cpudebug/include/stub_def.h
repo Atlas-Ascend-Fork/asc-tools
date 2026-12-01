@@ -82,19 +82,11 @@ using float4_e1m1x2_t = fp4x2_e2m1_t;
 #define __callee__
 
 namespace ConstantsInternal {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3103)
-constexpr uint16_t b4EleSize = 256;
-constexpr uint16_t b8EleSize = 128;
-constexpr uint16_t b16EleSize = 64;
-constexpr uint16_t b32EleSize = 32;
-constexpr uint16_t b64EleSize = 32;
-#else
 constexpr uint16_t b4EleSize = 512;
 constexpr uint16_t b8EleSize = 256;
 constexpr uint16_t b16EleSize = 128;
 constexpr uint16_t b32EleSize = 64;
 constexpr uint16_t b64EleSize = 32;
-#endif
 } // namespace ConstantsInternal
 
 // kirin symbol dependency

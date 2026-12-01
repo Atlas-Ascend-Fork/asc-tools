@@ -87,9 +87,10 @@ foreach(product_type ${PRODUCT_TYPE_LIST})
     $<$<STREQUAL:${product_type},ascend960PR_969A1>:__DAV_920R2__;__NPU_ARCH__=9202>
     $<$<STREQUAL:${product_type},kirinx90>:__CCE_AICORE__=300;__DAV_L300__;__NPU_ARCH__=3003>
     $<$<STREQUAL:${product_type},kirin9030>:__CCE_AICORE__=311;__DAV_L311__;__NPU_ARCH__=3113>
+    $<$<STREQUAL:${product_type},kirin9050>:__CCE_AICORE__=510;__DAV_L510__;__NPU_ARCH__=5101>
     $<$<STREQUAL:${product_type},kirindev0001>:__NPU_ARCH__=5161>
-    $<$<STREQUAL:${product_type},kirindev0002>:__NPU_ARCH__=5163>
-    $<$<STREQUAL:${product_type},kirindev0003>:__NPU_ARCH__=5165>
+    $<$<STREQUAL:${product_type},kirindev0002>:__NPU_ARCH__=5165>
+    $<$<STREQUAL:${product_type},kirindev0003>:__NPU_ARCH__=5163>
   )
   target_compile_options(cpudebug_${product_type} PRIVATE
     -DCMAKE_C_COMPILER_LAUNCHER=${CCACHE_PROGRAM}
@@ -109,6 +110,7 @@ foreach(product_type ${PRODUCT_TYPE_LIST})
     $<$<STREQUAL:${product_type},ascend310B1>:NO_COSIM>
     $<$<STREQUAL:${product_type},kirinx90>:NO_COSIM>
     $<$<STREQUAL:${product_type},kirin9030>:NO_COSIM>
+    $<$<STREQUAL:${product_type},kirin9050>:NO_COSIM>
     $<$<STREQUAL:${product_type},ascend950pr_9599>:NO_COSIM>
     $<$<STREQUAL:${product_type},kirindev0001>:NO_COSIM>
     $<$<STREQUAL:${product_type},kirindev0002>:NO_COSIM>
