@@ -44,6 +44,9 @@ bool IsSupportedMemorySpace(AclsanDeviceMemorySpace space)
         case ACLSAN_DEVICE_MEMORY_SPACE_L0C:
         case ACLSAN_DEVICE_MEMORY_SPACE_BT:
         case ACLSAN_DEVICE_MEMORY_SPACE_FB:
+        case ACLSAN_DEVICE_MEMORY_SPACE_L0A_MX:
+        case ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX:
+        case ACLSAN_DEVICE_MEMORY_SPACE_SSBUF:
             return true;
         default:
             return false;
@@ -488,17 +491,11 @@ private:
         if ((a.header.flags & static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_ATOMIC_CONFIG_UNKNOWN)) != 0U) {
             reasons.insert("atomic_semantics_unknown");
         }
-        if ((a.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_UB &&
-             a.memoryOwner.blockType != ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR) ||
-            (a.memorySpace >= ACLSAN_DEVICE_MEMORY_SPACE_L1 && a.memorySpace <= ACLSAN_DEVICE_MEMORY_SPACE_L0C &&
-             a.memoryOwner.blockType != ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE)) {
-            reasons.insert("owner_mapping_unknown");
-        }
         if (a.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_UB && IsAtomicWrite(a.accessMode)) {
             reasons.insert("atomic_semantics_unknown");
         }
         if (!IsSupportedMemoryAccessMode(NormalizeMemoryAccessMode(a.accessMode)) ||
-            a.memorySpace > ACLSAN_DEVICE_MEMORY_SPACE_FB ||
+            a.memorySpace > ACLSAN_DEVICE_MEMORY_SPACE_SSBUF ||
             !IsSupportedMemorySpace(static_cast<AclsanDeviceMemorySpace>(a.memorySpace))) {
             reasons.insert("access_coverage_unknown");
         } else {

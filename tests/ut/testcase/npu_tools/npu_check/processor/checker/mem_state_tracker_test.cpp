@@ -1699,22 +1699,22 @@ TEST_F(MemStateTrackerTest, L1ToUbTransferUsesActualSourceAndTargetCore)
     EXPECT_EQ(records[reports[1].curIndex].header.executor.phyCoreId, 10U);
 }
 
-TEST_F(MemStateTrackerTest, PrivateSpacesRejectWrongOrAmbiguousPhysicalCore)
+TEST_F(MemStateTrackerTest, UsesParsedMemoryOwnerWithoutRevalidatingBlockType)
 {
     auto ub = Add(ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, 0, 16, 10, ACLSAN_DEVICE_MEMORY_SPACE_UB);
     records[ub].memoryOwner.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE;
-    EXPECT_THROW(tracker.CheckPotentialRace(ub), RacecheckError);
-    EXPECT_THROW(tracker.UpdateMemState(ub, {}), RacecheckError);
-    EXPECT_TRUE(tracker.Tables().empty());
-    records[ub].memoryOwner.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR;
-    Accept(ub);
+    EXPECT_NO_THROW(tracker.CheckPotentialRace(ub));
+    EXPECT_NO_THROW(tracker.UpdateMemState(ub, {}));
+
     auto l1 = Add(ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0, 16, 10, ACLSAN_DEVICE_MEMORY_SPACE_L1);
+    records[l1].memoryOwner.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR;
     EXPECT_THROW(tracker.CheckPotentialRace(l1), RacecheckError);
     EXPECT_THROW(tracker.UpdateMemState(l1, {}), RacecheckError);
     EXPECT_EQ(tracker.Tables().size(), 1U);
+
     auto otherCore = Add(ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0, 16, 20, ACLSAN_DEVICE_MEMORY_SPACE_L1);
     records[otherCore].memoryOwner.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR;
-    EXPECT_THROW(tracker.CheckPotentialRace(otherCore), RacecheckError);
+    EXPECT_NO_THROW(tracker.CheckPotentialRace(otherCore));
 }
 
 TEST_F(MemStateTrackerTest, ReportPreparationAndUpdateFailureLeaveCallerReportsUnchanged)
@@ -1822,13 +1822,17 @@ TEST_F(MemStateTrackerTest, CommittedSnapshotShowsMergedTableAndFrozenRace)
 
 TEST_F(MemStateTrackerTest, CommittedSnapshotsNameEverySupportedMemorySpace)
 {
-    const std::array<const char*, 8> names = {"GM", "UB", "L1", "L0A", "L0B", "L0C", "BT", "FB"};
+    const std::array<const char*, 10> names = {"GM", "UB", "L1", "L0A", "L0B", "L0C", "BT", "FB", "L0A_MX", "L0B_MX"};
     std::string log;
     test::ScopedLogCapture capture(log);
     MemStateTracker observed{records};
-    for (uint32_t space = ACLSAN_DEVICE_MEMORY_SPACE_GM; space <= ACLSAN_DEVICE_MEMORY_SPACE_FB; ++space) {
+    for (uint32_t space = ACLSAN_DEVICE_MEMORY_SPACE_GM; space <= ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX; ++space) {
         log.clear();
         const auto write = Add(ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, 0, 16, 10 + space, space);
+        if (space == ACLSAN_DEVICE_MEMORY_SPACE_L0A_MX || space == ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX) {
+            records[write].header.executor.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE;
+            records[write].memoryOwner = records[write].header.executor;
+        }
         observed.UpdateMemState(write, {});
         EXPECT_NE(log.find(std::string("memory=") + names[space - 1] + " table_segments=1"), std::string::npos)
             << "space=" << space;

@@ -1717,6 +1717,24 @@ TEST(RacecheckTest, OnlyInexactAccessesAreSkippedWithoutHazards)
     EXPECT_FALSE(h.checker.HasErrors());
     EXPECT_NE(h.checker.Summary().find("skipped_memory_events=1"), std::string::npos);
 }
+TEST(RacecheckTest, SsbufPollingPreservesUnrelatedRaceWithinEventBudget)
+{
+    race::Limits limits;
+    limits.events = 2;
+    Harness h(limits);
+    for (uint64_t id = 1; id <= 4; ++id) {
+        auto poll = Memory(id, ACLSAN_DEVICE_MEMORY_ACCESS_READ, ACLSAN_DEVICE_PIPE_SCALAR, 0, 4);
+        poll.memorySpace = ACLSAN_DEVICE_MEMORY_SPACE_SSBUF;
+        h.Add(poll);
+    }
+    h.Add(Memory(5));
+    h.Add(Memory(6, ACLSAN_DEVICE_MEMORY_ACCESS_READ, ACLSAN_DEVICE_PIPE_VECTOR));
+    h.Sync();
+
+    EXPECT_TRUE(h.checker.AnalysisComplete()) << h.checker.Summary();
+    ASSERT_EQ(h.reports.size(), 1U);
+    EXPECT_EQ(std::get<NpuCheckRacecheckReport>(h.reports.front()).kind, ConflictKind::RAW);
+}
 TEST(RacecheckTest, AnalysisBudgetsStillFailClosed)
 {
     for (bool shadow : {false, true}) {
@@ -1907,7 +1925,8 @@ TEST(RacecheckTest, UnknownAtomicConfigurationAndOwnersRemainUnsupported)
 }
 TEST(RacecheckTest, UnsupportedMemorySpaceValuesMakeAnalysisIncomplete)
 {
-    for (uint32_t space : {0U, 9U, UINT32_MAX}) {
+    constexpr uint32_t firstInvalidSpace = ACLSAN_DEVICE_MEMORY_SPACE_SSBUF + 1U;
+    for (uint32_t space : {0U, firstInvalidSpace, UINT32_MAX}) {
         SCOPED_TRACE(space);
         Harness h;
         auto access = Memory(1);

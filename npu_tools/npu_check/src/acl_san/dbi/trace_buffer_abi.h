@@ -20,6 +20,9 @@ namespace aclsan {
 constexpr uint64_t ASCSAN_SCALAR_ADDRESS_CONTEXT_V1 = 0x5343414C41520001ULL;
 constexpr uint32_t DAV3510_UB_CAPACITY_BYTES = 256U * 1024U;
 constexpr uint32_t DAV3510_UB_DEFAULT_RESERVED_BYTES = 8U * 1024U;
+// SSBUF begins at the 0x40000 offset in the SYS_VA window and is 3 KiB.
+constexpr uint32_t DAV3510_SSBUF_BASE_OFFSET = 0x40000U;
+constexpr uint32_t DAV3510_SSBUF_CAPACITY_BYTES = 3U * 1024U;
 // ATOM/RED records carry the SYS_VA_BASE window in atomicMetadata.
 constexpr uint32_t ASCSAN_SCALAR_SYS_VA_WINDOW_SHIFT = 25U;
 constexpr uint32_t ASCSAN_SCALAR_SYS_VA_WINDOW_MASK = 0xFFFFFFU;

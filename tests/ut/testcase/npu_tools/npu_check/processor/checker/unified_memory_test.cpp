@@ -148,6 +148,25 @@ TEST(UnifiedMemoryTest, AllocationIsAppliedOnceAndPagesAreLazy)
     EXPECT_EQ(s.analysis->state->initialized.Find({0, 0}), nullptr);
     EXPECT_EQ(s.analysis->state->Allocations().Classify(0, 0x10000, 4096).status, RangeStatus::VALID);
 }
+TEST(UnifiedMemoryTest, SsbufPollingDoesNotConsumeTheSharedEventBudget)
+{
+    race::Limits limits;
+    limits.events = 2;
+    Session s(limits);
+    s.Launch(1);
+    for (uint64_t id = 1; id <= 4; ++id) {
+        s.Memory(
+            1, id, ACLSAN_DEVICE_PIPE_SCALAR, ACLSAN_DEVICE_MEMORY_SPACE_SSBUF, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0, 4);
+    }
+    s.Memory(1, 5, ACLSAN_DEVICE_PIPE_MATRIX, ACLSAN_DEVICE_MEMORY_SPACE_L0A, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0, 32);
+    s.Sync();
+
+    EXPECT_TRUE(s.initialization.AnalysisComplete()) << s.initialization.Summary();
+    EXPECT_TRUE(s.race.AnalysisComplete()) << s.race.Summary();
+    ASSERT_EQ(s.reports.size(), 1U);
+    EXPECT_EQ(std::get<NpuCheckInitcheckReport>(s.reports.front()).access.memorySpace, NpuCheckReportMemorySpace::L0A);
+}
+
 TEST(UnifiedMemoryTest, UnknownUbLayoutDoesNotSuppressAnIndependentGmRead)
 {
     Session s;

@@ -273,6 +273,9 @@ uint64_t InitStateTableIndex::LocalCapacity(uint32_t space)
         case ACLSAN_DEVICE_MEMORY_SPACE_L0A:
         case ACLSAN_DEVICE_MEMORY_SPACE_L0B:
             return 64U * 1024U;
+        case ACLSAN_DEVICE_MEMORY_SPACE_L0A_MX:
+        case ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX:
+            return 4U * 1024U;
         case ACLSAN_DEVICE_MEMORY_SPACE_L1:
             return L1InitStateTable::kCapacity;
         case ACLSAN_DEVICE_MEMORY_SPACE_L0C:
@@ -307,6 +310,8 @@ InitStateTable& InitStateTableIndex::GetOrCreate(const InitStateKey& key)
         case ACLSAN_DEVICE_MEMORY_SPACE_UB:
         case ACLSAN_DEVICE_MEMORY_SPACE_L0A:
         case ACLSAN_DEVICE_MEMORY_SPACE_L0B:
+        case ACLSAN_DEVICE_MEMORY_SPACE_L0A_MX:
+        case ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX:
             table = std::make_unique<LocalInitStateTable>(LocalCapacity(key.space));
             break;
         default:

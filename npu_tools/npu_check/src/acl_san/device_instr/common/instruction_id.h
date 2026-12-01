@@ -253,6 +253,12 @@ constexpr bool AccessesVectorUbOperands(uint32_t id) noexcept
             id <= static_cast<uint32_t>(InstructionId::VmrgsortF32));
 }
 
+constexpr bool IsMxMmad(uint32_t id) noexcept
+{
+    return id >= static_cast<uint32_t>(InstructionId::MadMxE1m2E1m2) &&
+           id <= static_cast<uint32_t>(InstructionId::MadMxE5m2E5m2);
+}
+
 constexpr bool AccessesL0Operands(uint32_t id) noexcept
 {
     // The conventional MMAD, MXFP4, and MXFP8 IDs form one contiguous range.

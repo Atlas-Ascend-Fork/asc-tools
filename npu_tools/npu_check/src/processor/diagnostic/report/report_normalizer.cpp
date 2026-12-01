@@ -94,9 +94,9 @@ ReportRecord ToReportRecord(const NpuCheckMemcheckReport& report)
     PutDefaultHostFields(&fields);
     fields["capacityContext"] = "";
     const auto space = report.access.memorySpace;
-    if (space == NpuCheckReportMemorySpace::L1 || space == NpuCheckReportMemorySpace::L0_A ||
-        space == NpuCheckReportMemorySpace::L0_B || space == NpuCheckReportMemorySpace::L0_C ||
-        space == NpuCheckReportMemorySpace::L0_A_MX || space == NpuCheckReportMemorySpace::L0_B_MX) {
+    if (space == NpuCheckReportMemorySpace::L1 || space == NpuCheckReportMemorySpace::L0A ||
+        space == NpuCheckReportMemorySpace::L0B || space == NpuCheckReportMemorySpace::L0C ||
+        space == NpuCheckReportMemorySpace::L0A_MX || space == NpuCheckReportMemorySpace::L0B_MX) {
         fields["capacityContext"] = " (" + std::string(MemorySpaceName(space)) + " capacity " +
                                     std::to_string(report.allocation.bytes) + " bytes, valid offsets [0, " +
                                     std::to_string(report.allocation.bytes) + "))";

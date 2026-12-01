@@ -24,6 +24,32 @@
 namespace {
 using namespace aclsan;
 
+void EmitCubeTrace(
+    npucheck::Initcheck& checker, npucheck::CheckerReportList& reports, uint64_t launchId, uint64_t instruction,
+    uint32_t id, const std::array<uint64_t, 4>& args, uint32_t pipe)
+{
+    ParsedTraceRecord parsed{};
+    parsed.record.instrId = id;
+    parsed.record.pc = 0x1234;
+    parsed.record.pipeline = pipe;
+    std::copy(args.begin(), args.end(), parsed.record.args);
+    parsed.launchId = launchId;
+    parsed.instrExecId = instruction;
+    parsed.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE;
+    const auto decoded = dav3510::GetDeviceInstructionDecoder().decode(parsed.record);
+    ASSERT_TRUE(decoded);
+    const auto callback = TranslateDecodedTraceToCallbackData(parsed, *decoded);
+    ASSERT_TRUE(callback);
+    if (const auto* accesses = std::get_if<DeviceMemoryAccessDataList>(&*callback)) {
+        for (const auto& access : *accesses)
+            ASSERT_TRUE(checker.OnCallback(
+                ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_MEMORY_ACCESS, &access, reports));
+    } else {
+        const auto& flag = std::get<AclsanDeviceSyncData>(*callback);
+        ASSERT_TRUE(checker.OnCallback(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SYNC, &flag, reports));
+    }
+}
+
 TEST(CubeMemoryInitcheck, DecodedFp16LoadsAndMmadCheckBothOperandSpaces)
 {
     for (bool testB : {false, true}) {
@@ -36,28 +62,8 @@ TEST(CubeMemoryInitcheck, DecodedFp16LoadsAndMmadCheckBothOperandSpaces)
             launch.launchId = 17;
             ASSERT_TRUE(checker.OnCallback(ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL, &launch, reports));
             uint64_t instruction = 1;
-            const auto emit = [&](uint32_t id, std::array<uint64_t, 4> args, uint32_t pipe) {
-                ParsedTraceRecord parsed{};
-                parsed.record.instrId = id;
-                parsed.record.pc = 0x1234;
-                parsed.record.pipeline = pipe;
-                std::copy(args.begin(), args.end(), parsed.record.args);
-                parsed.launchId = 17;
-                parsed.instrExecId = ++instruction;
-                parsed.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE;
-                const auto decoded = dav3510::GetDeviceInstructionDecoder().decode(parsed.record);
-                ASSERT_TRUE(decoded);
-                const auto callback = TranslateDecodedTraceToCallbackData(parsed, *decoded);
-                ASSERT_TRUE(callback);
-                if (const auto* accesses = std::get_if<DeviceMemoryAccessDataList>(&*callback)) {
-                    for (const auto& access : *accesses)
-                        ASSERT_TRUE(checker.OnCallback(
-                            ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_MEMORY_ACCESS, &access, reports));
-                } else {
-                    const auto& flag = std::get<AclsanDeviceSyncData>(*callback);
-                    ASSERT_TRUE(checker.OnCallback(
-                        ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SYNC, &flag, reports));
-                }
+            const auto emit = [&](uint32_t id, const std::array<uint64_t, 4>& args, uint32_t pipe) {
+                EmitCubeTrace(checker, reports, launch.launchId, ++instruction, id, args, pipe);
             };
             for (uint32_t loadId : {142U, 145U}) {
                 const uint32_t count = ((loadId == 145U) == testB) ? initializedFractals : 2U;
@@ -79,8 +85,8 @@ TEST(CubeMemoryInitcheck, DecodedFp16LoadsAndMmadCheckBothOperandSpaces)
             npucheck::CheckerReportList l0Reports;
             for (const auto& record : reports) {
                 const auto& report = std::get<npucheck::NpuCheckInitcheckReport>(record);
-                if (report.access.memorySpace == npucheck::NpuCheckReportMemorySpace::L0_A ||
-                    report.access.memorySpace == npucheck::NpuCheckReportMemorySpace::L0_B)
+                if (report.access.memorySpace == npucheck::NpuCheckReportMemorySpace::L0A ||
+                    report.access.memorySpace == npucheck::NpuCheckReportMemorySpace::L0B)
                     l0Reports.push_back(record);
             }
             if (initializedFractals == 2) {
@@ -91,13 +97,117 @@ TEST(CubeMemoryInitcheck, DecodedFp16LoadsAndMmadCheckBothOperandSpaces)
             const auto& report = std::get<npucheck::NpuCheckInitcheckReport>(l0Reports.front());
             EXPECT_EQ(
                 report.access.memorySpace,
-                testB ? npucheck::NpuCheckReportMemorySpace::L0_B : npucheck::NpuCheckReportMemorySpace::L0_A);
+                testB ? npucheck::NpuCheckReportMemorySpace::L0B : npucheck::NpuCheckReportMemorySpace::L0A);
             EXPECT_EQ(report.firstUninitAddress, initializedFractals * 512U);
             EXPECT_EQ(report.initializedBytes, initializedFractals * 512U);
             EXPECT_EQ(report.uninitBytes, (2U - initializedFractals) * 512U);
             EXPECT_EQ(report.access.accessBytes, 1024U);
             EXPECT_EQ(report.common.exec.pc, 0x1234U);
         }
+    }
+}
+
+TEST(CubeMemoryInitcheck, DecodedMxLoadsInitializeOnlyTheirOwnScaleBytes)
+{
+    using npucheck::NpuCheckReportMemorySpace;
+    constexpr auto scaleA = NpuCheckReportMemorySpace::L0A_MX;
+    constexpr auto scaleB = NpuCheckReportMemorySpace::L0B_MX;
+
+    for (bool testB : {false, true}) {
+        for (uint32_t scaleBlocks : {0U, 1U, 2U}) {
+            SCOPED_TRACE(testB);
+            SCOPED_TRACE(scaleBlocks);
+            npucheck::Initcheck checker;
+            npucheck::CheckerReportList reports;
+            AclsanLaunchData launch{};
+            launch.launchId = 17;
+            ASSERT_TRUE(checker.OnCallback(ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL, &launch, reports));
+
+            uint64_t instruction = 0;
+            const auto emit = [&](uint32_t id, const std::array<uint64_t, 4>& args, uint32_t pipe) {
+                EmitCubeTrace(checker, reports, launch.launchId, ++instruction, id, args, pipe);
+            };
+            // Both buffers use the same offset so the other buffer cannot hide missing initialization.
+            constexpr uint64_t scaleOffset = 64;
+            for (uint32_t loadId : {151U, 152U}) {
+                const uint32_t count = ((loadId == 152U) == testB) ? scaleBlocks : 2U;
+                if (count != 0) {
+                    emit(
+                        loadId, {scaleOffset, 0, (1ULL << 32) | (uint64_t(count) << 40), 2 | (2ULL << 16)},
+                        ACLSAN_DEVICE_PIPE_MTE1);
+                }
+            }
+            emit(440, {ACLSAN_DEVICE_PIPE_MTE1, ACLSAN_DEVICE_PIPE_MATRIX, 3, 0}, ACLSAN_DEVICE_PIPE_SCALAR);
+            emit(442, {ACLSAN_DEVICE_PIPE_MTE1, ACLSAN_DEVICE_PIPE_MATRIX, 3, 0}, ACLSAN_DEVICE_PIPE_SCALAR);
+            emit(412, {0, 1024, 1024, 16 | (128ULL << 12) | (16ULL << 24) | (1ULL << 63)}, ACLSAN_DEVICE_PIPE_MATRIX);
+
+            AclsanOperatorExecutionData completion{};
+            completion.common = {ACLSAN_API_VERSION, sizeof(completion), nullptr, 0, launch.launchId};
+            completion.launchId = launch.launchId;
+            ASSERT_TRUE(checker.OnCallback(
+                ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE, &completion, reports));
+            EXPECT_TRUE(checker.AnalysisComplete()) << checker.Summary();
+
+            size_t scaleReports = 0;
+            for (const auto& record : reports) {
+                const auto& report = std::get<npucheck::NpuCheckInitcheckReport>(record);
+                if (report.access.memorySpace != scaleA && report.access.memorySpace != scaleB) {
+                    continue;
+                }
+                ++scaleReports;
+                EXPECT_EQ(report.access.memorySpace, testB ? scaleB : scaleA);
+                EXPECT_EQ(report.firstUninitAddress, scaleOffset + scaleBlocks * 32U);
+                EXPECT_EQ(report.initializedBytes, scaleBlocks * 32U);
+                EXPECT_EQ(report.uninitBytes, (2U - scaleBlocks) * 32U);
+            }
+            EXPECT_EQ(scaleReports, scaleBlocks == 2 ? 0U : 1U);
+        }
+    }
+}
+
+TEST(CubeMemory, MxLoadsProduceBothOperandsAndCheckTheLastRow)
+{
+    for (uint32_t id : {151U, 152U}) {
+        ParsedTraceRecord parsed{};
+        parsed.record.instrId = id;
+        parsed.record.pipeline = ACLSAN_DEVICE_PIPE_MTE1;
+        parsed.record.args[0] = 0xfc0;
+        parsed.record.args[2] = (2ULL << 32) | (1ULL << 40);
+        parsed.record.args[3] = 1 | (2ULL << 16);
+        parsed.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE;
+        const auto decoded = dav3510::GetDeviceInstructionDecoder().decode(parsed.record);
+        ASSERT_TRUE(decoded);
+        const auto callback = TranslateDecodedTraceToCallbackData(parsed, *decoded);
+        ASSERT_TRUE(callback);
+        const auto& accesses = std::get<DeviceMemoryAccessDataList>(*callback);
+        ASSERT_EQ(accesses.size(), 2U);
+        EXPECT_EQ(accesses.front().memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_L1);
+        const auto& write = accesses.back();
+        EXPECT_EQ(write.memorySpace, id == 151 ? ACLSAN_DEVICE_MEMORY_SPACE_L0A_MX : ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX);
+        EXPECT_EQ(write.address, 0xfc0U);
+        EXPECT_EQ(write.accessMode, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE);
+        EXPECT_EQ(write.layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+        EXPECT_EQ(write.layout.blockRepeat.repeatStride, 64);
+        EXPECT_EQ(write.header.flags & ACLSAN_DEVICE_EVENT_FLAG_TRUNCATED, 0U);
+        npucheck::Memcheck checker;
+        checker.QueueDeviceMemoryAccess(write);
+        const auto reports = checker.OnSynchronization();
+        ASSERT_EQ(reports.size(), 1U);
+        EXPECT_EQ(reports.front().access.address, 0x1000U);
+        EXPECT_EQ(reports.front().allocation.bytes, 4096U);
+        EXPECT_TRUE(checker.AnalysisComplete());
+
+        auto inside = write;
+        inside.address -= 32;
+        checker.QueueDeviceMemoryAccess(inside);
+        EXPECT_TRUE(checker.OnSynchronization().empty());
+
+        parsed.record.args[2] &= ~(1ULL << 40);
+        const auto nop = dav3510::GetDeviceInstructionDecoder().decode(parsed.record);
+        ASSERT_TRUE(nop);
+        const auto noAccess = TranslateDecodedTraceToCallbackData(parsed, *nop);
+        ASSERT_TRUE(noAccess);
+        EXPECT_TRUE(std::get<DeviceMemoryAccessDataList>(*noAccess).empty());
     }
 }
 
@@ -418,6 +528,28 @@ TEST(CubeMemoryInitcheck, InvalidPaddingMetadataNeverDowngradesMissingValidData)
     }
 }
 
+TEST(CubeMemory, MxMmadReadsScaleAAndScaleBInTheirOwnSpaces)
+{
+    for (const auto id : {InstructionId::MadMxE1m2E1m2, InstructionId::MadMxE4m3E4m3}) {
+        for (uint64_t m : {1U, 30U}) {
+            const auto converted =
+                ConvertRaw(uint32_t(id), {0, 0x400, 0x800, m | (128ULL << 12) | (33ULL << 24) | (1ULL << 63)});
+            ASSERT_EQ(converted.status, MemoryCbdataStatus::SUCCESS);
+            ASSERT_EQ(converted.data.size(), 5U);
+            const auto& a = converted.data[3];
+            const auto& b = converted.data[4];
+            EXPECT_EQ(a.memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_L0A_MX);
+            EXPECT_EQ(a.accessMode, ACLSAN_DEVICE_MEMORY_ACCESS_READ);
+            EXPECT_EQ(a.address, 0x40U);
+            EXPECT_EQ(a.layout.range.bytes, m == 1 ? 64U : 128U);
+            EXPECT_EQ(b.memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_L0B_MX);
+            EXPECT_EQ(b.accessMode, ACLSAN_DEVICE_MEMORY_ACCESS_READ);
+            EXPECT_EQ(b.address, 0x80U);
+            EXPECT_EQ(b.layout.range.bytes, 192U);
+        }
+    }
+}
+
 TEST(CubeMemoryInitcheck, MxKPaddingRemainsRequiredEvenWhenMNeedsPadding)
 {
     const auto converted = ConvertRaw(
@@ -666,7 +798,7 @@ TEST(CubeMemoryInitcheck, ChannelSplitDoesNotHideEntirelyUninitializedSource)
         ASSERT_EQ(reports.size(), 1U);
         const auto& report = std::get<npucheck::NpuCheckInitcheckReport>(reports.front());
         const bool warning = false; // Valid L0C data is also entirely uninitialized.
-        EXPECT_EQ(report.access.memorySpace, npucheck::NpuCheckReportMemorySpace::L0_C);
+        EXPECT_EQ(report.access.memorySpace, npucheck::NpuCheckReportMemorySpace::L0C);
         EXPECT_EQ(report.access.accessBytes, n == 16 ? 1024U : 2048U);
         EXPECT_EQ(
             report.common.severity, warning ? npucheck::ReportSeverity::WARNING : npucheck::ReportSeverity::ERROR);
@@ -839,8 +971,8 @@ TEST(CubeMemory, MxScaleBoundsUseSeparateFourKiBBuffers)
                 EXPECT_EQ(report.access.address, 4096u);
                 EXPECT_EQ(report.allocation.bytes, 4096u);
                 EXPECT_EQ(
-                    report.access.memorySpace, id == 151 ? npucheck::NpuCheckReportMemorySpace::L0_A_MX :
-                                                           npucheck::NpuCheckReportMemorySpace::L0_B_MX);
+                    report.access.memorySpace, id == 151 ? npucheck::NpuCheckReportMemorySpace::L0A_MX :
+                                                           npucheck::NpuCheckReportMemorySpace::L0B_MX);
             }
         }
     }
@@ -960,8 +1092,8 @@ TEST(CubeMemory, MmadReportsBothSourceReadsInTheSameInstructionGroup)
     }
     const auto reports = checker.OnSynchronization();
     ASSERT_EQ(reports.size(), 2u);
-    EXPECT_EQ(reports[0].access.memorySpace, npucheck::NpuCheckReportMemorySpace::L0_A);
-    EXPECT_EQ(reports[1].access.memorySpace, npucheck::NpuCheckReportMemorySpace::L0_B);
+    EXPECT_EQ(reports[0].access.memorySpace, npucheck::NpuCheckReportMemorySpace::L0A);
+    EXPECT_EQ(reports[1].access.memorySpace, npucheck::NpuCheckReportMemorySpace::L0B);
     EXPECT_EQ(reports[0].access.accessMode, npucheck::NpuCheckReportAccessMode::READ);
     EXPECT_EQ(reports[1].access.accessMode, npucheck::NpuCheckReportAccessMode::READ);
     EXPECT_EQ(reports[0].common.groupId, reports[1].common.groupId);
@@ -1023,7 +1155,7 @@ TEST(CubeMemory, Load2DDocumentedB32BoundaryExamples)
         ASSERT_EQ(reports.size(), 1u);
         EXPECT_EQ(
             reports[0].access.memorySpace,
-            id == 144 ? npucheck::NpuCheckReportMemorySpace::L0_A : npucheck::NpuCheckReportMemorySpace::L0_B);
+            id == 144 ? npucheck::NpuCheckReportMemorySpace::L0A : npucheck::NpuCheckReportMemorySpace::L0B);
         r.data[0].address = 0x80000;
         checker.QueueDeviceMemoryAccess(r.data[0]);
         reports = checker.OnSynchronization();
@@ -1152,7 +1284,7 @@ TEST(CubeMemory, Img2ColPaddingIsSynthesizedAndDestinationOffsetIsChecked)
     }
     const auto reports = checker.OnSynchronization();
     ASSERT_EQ(reports.size(), 1u);
-    EXPECT_EQ(reports[0].access.memorySpace, npucheck::NpuCheckReportMemorySpace::L0_B);
+    EXPECT_EQ(reports[0].access.memorySpace, npucheck::NpuCheckReportMemorySpace::L0B);
     r = ConvertRaw(155, {0, 0, 16 | (16ULL << 16), config}, {});
     EXPECT_EQ(r.status, MemoryCbdataStatus::MISSING_REGISTER_STATE);
     EXPECT_EQ(r.requiredRegisterInstructionId, 387u);

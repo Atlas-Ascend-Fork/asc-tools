@@ -206,6 +206,13 @@ bool MemoryAnalysis::DeviceEvent(AclsanCallbackId id, const void* data)
         // A loss marker describes the launch rather than an instruction.
         return id == ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS && (h.flags & ACLSAN_DEVICE_EVENT_FLAG_DROPPED_PRIOR) != 0U;
     }
+    // Software emulation uses SSBUF mainly to write and poll 0/1 synchronization flags.
+    // Memory callbacks omit flag values needed to infer ordering. Filter these accesses
+    // before they consume the shared launch event budget.
+    if (id == ACLSAN_CBID_DEVICE_MEMORY_ACCESS &&
+        static_cast<const AclsanDeviceMemoryAccessData*>(data)->memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_SSBUF) {
+        return true;
+    }
     auto& launch = Get(h.launchId);
     // VF-expanded UB accesses and ordinary UB transfers must reach the same graph.
     if (race::ExceedsBudget(

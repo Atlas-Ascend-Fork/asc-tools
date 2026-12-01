@@ -184,6 +184,13 @@ bool Racechecker::OnCallback(
     if (h.version != ACLSAN_API_VERSION || h.size < size || h.launchId == 0 || h.instrExecId == 0 ||
         finished_.count(h.launchId) != 0)
         return MarkMalformedCallback();
+    // Software emulation uses SSBUF mainly to write and poll 0/1 synchronization flags.
+    // Memory callbacks omit flag values, so Racecheck cannot infer happens-before edges
+    // from these accesses and skips them.
+    if (cbid == ACLSAN_CBID_DEVICE_MEMORY_ACCESS &&
+        static_cast<const AclsanDeviceMemoryAccessData*>(data)->memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_SSBUF) {
+        return true;
+    }
     if (!AcceptLaunch(h.launchId))
         return true;
     return StoreDeviceEvent(domain, cbid, data);
@@ -1070,8 +1077,9 @@ private:
         std::map<size_t, std::vector<size_t>> instructions;
         for (size_t i = 0; i < accesses.size(); ++i) {
             records.push_back(accesses[i].data);
-            if (!race::DynamicVfKey(records.back()))
+            if (!race::DynamicVfKey(records.back())) {
                 instructions[accesses[i].node].push_back(i);
+            }
         }
         const bool hasVf = std::any_of(records.begin(), records.end(), [](const auto& record) {
             return record.vfInstrValid != 0 && record.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_UB;
