@@ -106,19 +106,7 @@ const PatternCatalog& Catalog()
             "=========     Access start: 0x{{address}}; first uninitialized byte: 0x{{firstUninitAddress}}\n"
             "=========     Allocation base: 0x{{base}}; initialized bytes: {{allocationInitializedBytes}}; allocation "
             "instance: {{allocSerialNo}}\n"
-            "=========     {{location}}, pc=0x{{pc}}\n"
-            "=========     device {{deviceId}}, aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}) pipe "
-            "({{pipeName}}) in launch ({{launchId}})\n"),
-        MakePattern(
-            ReportTool::INITCHECK, NpuCheckReportPattern::INITCHECK_PARTIAL_UNINITIALIZED_READ,
-            "partial_uninitialized_read",
-            "========= {{Severity}}:[INITCHECK] Partially uninitialized {{space}} memory read\n"
-            "{{paddingNote}}"
-            "=========     Read size: {{accessBytes}} bytes; uninitialized: {{uninitBytes}} bytes\n"
-            "=========     Access start: 0x{{address}}; first uninitialized byte: 0x{{firstUninitAddress}}\n"
-            "=========     Allocation base: 0x{{base}}; initialized bytes: {{allocationInitializedBytes}}; allocation "
-            "instance: {{allocSerialNo}}\n"
-            "=========     {{location}}, pc=0x{{pc}}\n"
+            "=========     {{location}}\n"
             "=========     device {{deviceId}}, aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}) pipe "
             "({{pipeName}}) in launch ({{launchId}})\n"),
         MakePattern(

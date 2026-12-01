@@ -1214,14 +1214,17 @@ TEST(RacecheckTest, RawWarWawAndReadRead)
             h.Add(Memory(2, second, ACLSAN_DEVICE_PIPE_VECTOR));
             h.Sync();
             ASSERT_TRUE(h.checker.AnalysisComplete());
+            const auto summary = h.checker.Summary();
             if (first == 1 && second == 1) {
                 EXPECT_TRUE(h.reports.empty());
+                EXPECT_NE(summary.find("tool=racecheck errors=0 warnings=0 "), std::string::npos) << summary;
                 continue;
             }
             ASSERT_EQ(h.reports.size(), 1U);
             auto r = std::get<NpuCheckRacecheckReport>(h.reports[0]);
             EXPECT_EQ(static_cast<uint32_t>(r.kind) + 1, first == 1 ? 2U : second == 1 ? 1U : 3U);
             EXPECT_EQ(r.checkRange.end - r.checkRange.begin, 8U);
+            EXPECT_NE(summary.find("tool=racecheck errors=0 warnings=1 "), std::string::npos) << summary;
             EXPECT_TRUE(h.checker.HasErrors());
         }
 }

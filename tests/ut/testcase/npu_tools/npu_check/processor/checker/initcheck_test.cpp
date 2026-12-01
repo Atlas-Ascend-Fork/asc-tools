@@ -155,7 +155,7 @@ TEST_F(InitcheckHostWriteTest, PartialHostWriteOnlyInitializesWrittenBytes)
     ReadAndSync();
     ASSERT_EQ(reports.size(), 1U);
     const auto& report = std::get<NpuCheckInitcheckReport>(reports[0]);
-    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_PARTIAL_UNINITIALIZED_READ);
+    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ);
     EXPECT_EQ(report.uninitBytes, 64U);
     EXPECT_EQ(report.firstUninitAddress, base + 64);
     EXPECT_TRUE(checker.AnalysisComplete());
@@ -311,7 +311,7 @@ TEST_P(CrossCoreInitcheckReplayTest, PartialWriteReportsUninitializedSuffix)
     ASSERT_TRUE(checker.AnalysisComplete()) << checker.Summary();
     ASSERT_EQ(reports.size(), 1U);
     const auto& report = std::get<NpuCheckInitcheckReport>(reports[0]);
-    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_PARTIAL_UNINITIALIZED_READ);
+    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ);
     EXPECT_EQ(report.uninitBytes, 64U);
     EXPECT_EQ(report.firstUninitAddress, base + 64);
 }
@@ -895,7 +895,7 @@ TEST_P(LocalInitcheckReplayTest, StridedWriteAcrossPagesKeepsHolesUninitialized)
     ASSERT_TRUE(checker.AnalysisComplete()) << checker.Summary();
     ASSERT_EQ(reports.size(), 1U);
     const auto& report = std::get<NpuCheckInitcheckReport>(reports[0]);
-    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_PARTIAL_UNINITIALIZED_READ);
+    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ);
     EXPECT_EQ(report.uninitBytes, 96U);
     EXPECT_EQ(report.firstUninitAddress, 0x10000U);
 }

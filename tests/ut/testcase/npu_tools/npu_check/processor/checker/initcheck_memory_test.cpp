@@ -149,7 +149,7 @@ TEST_F(InitcheckMemoryTest, PartialL0BReadReportsExactMissingBytes)
     Sync();
     ASSERT_EQ(reports.size(), 1U);
     const auto& report = std::get<NpuCheckInitcheckReport>(reports.front());
-    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_PARTIAL_UNINITIALIZED_READ);
+    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ);
     EXPECT_EQ(report.access.memorySpace, NpuCheckReportMemorySpace::L0B);
     EXPECT_EQ(report.firstUninitAddress, 512U);
     EXPECT_EQ(report.uninitBytes, 512U);

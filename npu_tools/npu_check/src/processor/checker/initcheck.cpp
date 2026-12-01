@@ -380,9 +380,7 @@ void ReportInstructionReads(
             report.allocationInitializedBytes =
                 report.allocation.bytes -
                 queryInitialized(report.allocation.base, report.allocation.bytes).uninitializedBytes;
-            report.common.pattern = report.initializedBytes == 0 ?
-                                        NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ :
-                                        NpuCheckReportPattern::INITCHECK_PARTIAL_UNINITIALIZED_READ;
+            report.common.pattern = NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ;
             report.common.reportId = nextReportId++;
             report.common.groupId = group;
             output.push_back(std::move(report));
