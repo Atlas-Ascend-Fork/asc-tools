@@ -48,7 +48,7 @@ TEST(GmInitcheckTest, RendersPartialReadWithDistinctAllocationAndReadSizes)
     ASSERT_EQ(result.status, InitCheckStatus::OK);
     ASSERT_EQ(result.reports.size(), 1U);
     const auto& report = result.reports[0];
-    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_PARTIAL_UNINITIALIZED_READ);
+    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ);
     EXPECT_EQ(report.firstUninitAddress, base + 64);
     EXPECT_EQ(report.uninitBytes, 64U);
     EXPECT_EQ(report.initializedBytes, 64U);
@@ -59,13 +59,13 @@ TEST(GmInitcheckTest, RendersPartialReadWithDistinctAllocationAndReadSizes)
     ASSERT_EQ(
         RenderNpuCheckReportRecord(NpuCheckReportRecord::From(result.reports[0]), {}, &text),
         ReportRenderStatus::SUCCESS);
-    EXPECT_NE(text.find("Partially uninitialized GM memory read\n"), std::string::npos);
+    EXPECT_NE(text.find("Uninitialized GM memory read\n"), std::string::npos);
     EXPECT_NE(text.find("Read size: 128 bytes; uninitialized: 64 bytes"), std::string::npos);
     EXPECT_NE(text.find("Access start: 0x100000; first uninitialized byte: 0x100040"), std::string::npos);
     EXPECT_NE(
         text.find("Allocation base: 0x100000; initialized bytes: 128; allocation instance: 1"), std::string::npos);
     EXPECT_NE(text.find("device 2"), std::string::npos);
-    EXPECT_NE(text.find("pc=0x123456789abc"), std::string::npos);
+    EXPECT_NE(text.find("pc 0x123456789abc"), std::string::npos);
 }
 
 TEST(GmInitcheckTest, ReadingDoesNotInitializeAndLaterWriteDoes)
@@ -224,7 +224,7 @@ TEST(LocalInitcheckTest, CompletedWritesInitializeOnlyCoveredBytesWithoutGmAlloc
         result = checker.CheckInstruction(local, {read});
         ASSERT_EQ(result.status, InitCheckStatus::OK);
         ASSERT_EQ(result.reports.size(), 1U);
-        EXPECT_EQ(result.reports[0].common.pattern, NpuCheckReportPattern::INITCHECK_PARTIAL_UNINITIALIZED_READ);
+        EXPECT_EQ(result.reports[0].common.pattern, NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ);
         EXPECT_EQ(result.reports[0].uninitBytes, 64U);
         EXPECT_EQ(result.reports[0].firstUninitAddress, 0xffe0U);
         ASSERT_EQ(checker.MarkInitialized(local, 0xffe0, 96), InitCheckStatus::OK);

@@ -592,7 +592,7 @@ TEST(ReportRendererTest, CatalogOwnsCompletePatternMetadata)
     EXPECT_FALSE(unused->reportTemplate.text.empty());
 
     const auto& catalog = GetPatternCatalog();
-    EXPECT_EQ(catalog.size(), 34U);
+    EXPECT_EQ(catalog.size(), 33U);
     EXPECT_NE(FindPatternDescriptor(ReportTemplateKey{ReportTool::MEMCHECK, "host_invalid_access"}), nullptr);
     EXPECT_NE(FindPatternDescriptor(ReportTemplateKey{ReportTool::MEMCHECK, "host_use_after_free"}), nullptr);
     for (const char* removedPattern : {"atomic_race", "cross_pipe_race", "inter_core_race", "invalid_remote_access"}) {
@@ -1536,8 +1536,7 @@ TEST(ReportRendererTest, RendersAllStructuredPatternTemplates)
     }
 
     for (const auto pattern :
-         {NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ,
-          NpuCheckReportPattern::INITCHECK_PARTIAL_UNINITIALIZED_READ, NpuCheckReportPattern::INITCHECK_UNUSED_MEMORY,
+         {NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ, NpuCheckReportPattern::INITCHECK_UNUSED_MEMORY,
           NpuCheckReportPattern::INITCHECK_API_READ_UNINITIALIZED}) {
         NpuCheckInitcheckReport report{};
         report.common.tool = ReportTool::INITCHECK;

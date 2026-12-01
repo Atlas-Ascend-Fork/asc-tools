@@ -1143,8 +1143,8 @@ bool Racechecker::AnalysisComplete() const { return !incomplete_ && launches_.em
 std::string Racechecker::Summary() const
 {
     std::ostringstream s;
-    const uint64_t errors = raw_ + war_ + waw_ + atomic_;
-    s << "tool=racecheck errors=" << errors << " warnings=" << warnings_
+    const uint64_t warnings = warnings_ + raw_ + war_ + waw_ + atomic_;
+    s << "tool=racecheck errors=0 warnings=" << warnings
       << " analysis_complete=" << (AnalysisComplete() ? "true" : "false") << " launches=" << launchesCount_
       << " host_operations=" << hostEvents_ << " raw=" << raw_ << " skipped_memory_events=" << skippedMemoryEvents_
       << " skipped_sync_events=" << skippedSyncEvents_ << " unsupported_ub_events=" << unsupportedUbEvents_

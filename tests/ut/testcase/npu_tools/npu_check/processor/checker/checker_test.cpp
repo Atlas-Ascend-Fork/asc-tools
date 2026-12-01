@@ -186,9 +186,7 @@ TEST(CheckerTest, BothProduceReportsFromTheSameSynchronization)
 
 TEST(CheckerTest, UbInitializationTextIncludesTrackedAddressSpace)
 {
-    for (const auto pattern :
-         {NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ,
-          NpuCheckReportPattern::INITCHECK_PARTIAL_UNINITIALIZED_READ}) {
+    for (const auto pattern : {NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ}) {
         NpuCheckInitcheckReport report{};
         report.common.tool = ReportTool::INITCHECK;
         report.common.severity = ReportSeverity::ERROR;
