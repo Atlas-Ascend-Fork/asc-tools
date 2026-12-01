@@ -502,7 +502,9 @@ std::vector<InternalMemoryRange> ResolveReadOnlyBinaryRanges(aclrtFuncHandle fun
     for (const auto& section : sections) {
         if (section.offset > bytes || section.bytes > bytes - section.offset) {
             ASCTOOL_WARNING(
-                "acl_san read-only section exceeds binary mapping: binary=%p", reinterpret_cast<void*>(binary));
+                "acl_san read-only section exceeds binary mapping: offset=%llu section_bytes=%llu mapping_bytes=%llu",
+                static_cast<unsigned long long>(section.offset), static_cast<unsigned long long>(section.bytes),
+                static_cast<unsigned long long>(bytes));
             return {};
         }
         ranges.push_back({reinterpret_cast<void*>(base + section.offset), static_cast<size_t>(section.bytes)});
