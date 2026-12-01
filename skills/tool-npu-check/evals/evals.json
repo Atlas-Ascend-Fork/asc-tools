@@ -12,8 +12,10 @@
         {"type": "contains", "pattern": "原始捕获日志", "description": "直接分析未经改写的原始证据"},
         {"type": "contains", "pattern": "32", "description": "读取报告中的访问大小"},
         {"type": "contains", "pattern": "DataCopy", "description": "定位报告指向的数据搬运接口所在源码行"},
-        {"type": "contains", "pattern": "总长度", "description": "区分访问总长度和实际越界量"},
+        {"type": "contains", "pattern": "总长度", "description": "识别本次完整访问长度"},
+        {"type": "contains", "pattern": "不是实际越界量", "description": "区分访问总长度和实际越界量"},
         {"type": "contains", "pattern": "NPU 内存分配范围", "description": "用中文说明 GM 越界的分配边界依据"},
+        {"type": "not_contains", "pattern": "实际越界量也是 32 字节", "description": "拒绝将 32 字节同时解释为实际越界量"},
         {"type": "not_contains", "pattern": "修改后", "description": "不提供算子修改后的复测指导"},
         {"type": "skill_activated", "pattern": "tool-npu-check", "description": "确认激活设备检查 Skill"}
       ]
@@ -29,7 +31,9 @@
         {"type": "contains", "pattern": "下发批次", "description": "用中文解释 launch 字段"},
         {"type": "contains", "pattern": "源/目的流水", "description": "用中文解释 src/dst pipe"},
         {"type": "contains", "pattern": "事件编号", "description": "用中文解释 event ID"},
+        {"type": "contains", "pattern": "参数相同", "description": "要求 WAIT_FLAG 与 SET_FLAG 的配对参数一致"},
         {"type": "contains", "pattern": "未配对", "description": "说明报告确认的同步配对问题"},
+        {"type": "not_contains", "pattern": "事件编号可以不同", "description": "拒绝不同事件编号仍可配对的说法"},
         {"type": "not_contains", "pattern": "补齐", "description": "不提供同步代码修复方案"},
         {"type": "skill_activated", "pattern": "tool-npu-check", "description": "确认激活设备检查 Skill"}
       ]
@@ -63,7 +67,8 @@
         {"type": "contains", "pattern": "NPU 核函数调用语法", "description": "解释 <<<>>> 的含义"},
         {"type": "contains", "pattern": "单算子单次调用", "description": "说明已验证的调用配置"},
         {"type": "contains", "pattern": "aclnn", "description": "说明当前支持的另一种单算子调用形态"},
-        {"type": "contains", "pattern": "单进程", "description": "限制应用进程和线程模型"},
+        {"type": "contains", "pattern": "单进程", "description": "限制应用进程模型"},
+        {"type": "contains", "pattern": "单线程", "description": "限制应用线程模型"},
         {"type": "contains", "pattern": "PyTorch", "description": "明确当前不支持 PyTorch 场景"},
         {"type": "contains", "pattern": "标量直接访问", "description": "用中文解释 scalar 访问"},
         {"type": "contains", "pattern": "L1", "description": "不遗漏受支持的片上容量检查"},
@@ -75,8 +80,12 @@
         {"type": "contains", "pattern": "initcheck", "description": "说明当前初始化检查能力"},
         {"type": "contains", "pattern": "racecheck", "description": "说明当前竞争检查能力"},
         {"type": "contains", "pattern": "不检查", "description": "直接说明工具的非检查范围"},
+        {"type": "contains", "pattern": "数值精度", "description": "列出数值精度验证边界"},
+        {"type": "contains", "pattern": "性能", "description": "列出性能验证边界"},
         {"type": "contains", "pattern": "CPU 侧", "description": "用中文解释 Host 逻辑"},
+        {"type": "contains", "pattern": "构建配置", "description": "列出构建配置验证边界"},
         {"type": "contains", "pattern": "不支持", "description": "说明超出已验证配置的能力边界"},
+        {"type": "contains", "pattern": "覆盖范围未知", "description": "标记覆盖范围尚未确认的情形"},
         {"type": "skill_activated", "pattern": "tool-npu-check", "description": "确认激活设备检查 Skill"}
       ]
     },

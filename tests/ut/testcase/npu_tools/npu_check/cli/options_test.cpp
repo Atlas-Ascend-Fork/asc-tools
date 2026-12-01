@@ -12,6 +12,8 @@
 
 #include <boost/filesystem.hpp>
 #include <boost/system/error_code.hpp>
+#include <cstdlib>
+#include <optional>
 #include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -48,10 +50,9 @@ constexpr const char* kSampleApp = "/bin/sh";
 
 class TemporaryFile {
 public:
-    TemporaryFile()
+    explicit TemporaryFile(std::string pattern = "/tmp/npu_check_cli_test_XXXXXX")
     {
-        char pattern[] = "/tmp/npu_check_cli_test_XXXXXX";
-        const int fd = mkstemp(pattern);
+        const int fd = mkstemp(pattern.data());
         EXPECT_NE(fd, -1);
         if (fd >= 0) {
             (void)close(fd);
@@ -71,6 +72,28 @@ public:
 
 private:
     boost::filesystem::path path_;
+};
+
+class OptionsPathTest : public testing::Test {
+protected:
+    void SetUp() override
+    {
+        if (const char* path = std::getenv("PATH")) {
+            originalPath_ = path;
+        }
+    }
+
+    void TearDown() override
+    {
+        if (originalPath_) {
+            EXPECT_EQ(setenv("PATH", originalPath_->c_str(), 1), 0);
+        } else {
+            EXPECT_EQ(unsetenv("PATH"), 0);
+        }
+    }
+
+private:
+    std::optional<std::string> originalPath_;
 };
 
 TEST(OptionsTest, AcceptsHelpWithoutApplication)
@@ -393,10 +416,38 @@ TEST(OptionsTest, RejectsApplicationThatCannotBeExecuted)
     const auto denied = Parse({"npu_check", "--", notExecutable.Path().string()});
     EXPECT_FALSE(denied.ok);
     EXPECT_EQ(denied.error, "application '" + notExecutable.Path().string() + "' is not an executable command");
+}
 
-    // 不含 '/' 的名字沿 PATH 查找，与 execvp(3) 一致：sh 必然能找到。
-    const auto onPath = Parse({"npu_check", "--", "sh"});
-    EXPECT_TRUE(onPath.ok) << onPath.error;
+TEST_F(OptionsPathTest, SearchesForApplicationOnConfiguredPath)
+{
+    ASSERT_EQ(setenv("PATH", "/bin", 1), 0);
+    const auto result = Parse({"npu-check", "--", "sh"});
+    EXPECT_TRUE(result.ok) << result.error;
+}
+
+TEST_F(OptionsPathTest, SearchesDefaultPathWhenPathIsUnset)
+{
+    ASSERT_EQ(unsetenv("PATH"), 0);
+    const auto result = Parse({"npu-check", "--", "sh"});
+    EXPECT_TRUE(result.ok) << result.error;
+}
+
+TEST_F(OptionsPathTest, SearchesCurrentDirectoryWhenPathIsEmpty)
+{
+    const TemporaryFile application("./npu_check_cli_test_XXXXXX");
+    ASSERT_FALSE(application.Path().empty());
+    ASSERT_EQ(chmod(application.Path().c_str(), 0700), 0);
+    ASSERT_EQ(setenv("PATH", "", 1), 0);
+
+    const auto result = Parse({"npu-check", "--", application.Path().filename().string()});
+    EXPECT_TRUE(result.ok) << result.error;
+}
+
+TEST_F(OptionsPathTest, ResolvesApplicationPathDirectly)
+{
+    ASSERT_EQ(setenv("PATH", "", 1), 0);
+    const auto result = Parse({"npu-check", "--", kSampleApp});
+    EXPECT_TRUE(result.ok) << result.error;
 }
 
 // 内部验证选项与对外选项走同一套解析和校验流程，值域校验在解析阶段完成。

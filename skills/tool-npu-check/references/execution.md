@@ -1,8 +1,13 @@
 # 运行 npu-check
 
 选择检查类型后读取本参考。保留应用原有的工作目录、环境、NPU 设备选择、参数和测试超时时间。不要编造应用
-参数。如果项目已有 CANN 环境加载命令，运行前检查和 `npu-check` 必须复用该命令；否则使用
-`source <CANN-install-dir>/cann/set_env.sh`。
+参数。如果项目已有 CANN 环境加载命令，运行前检查和 `npu-check` 必须复用该命令。否则将 `<CANN-install-dir>`
+替换为实际安装目录，再加载环境。
+
+```bash
+cann_install_dir="<CANN-install-dir>"
+source "${cann_install_dir}/cann/set_env.sh"
+```
 
 ## 运行前检查
 
@@ -11,7 +16,8 @@
 ```bash
 command -v npu-check
 npu-check --help
-test -x <application>
+application="<application>"
+test -x "${application}"
 ```
 
 以当前工具的帮助输出作为命令行契约的权威依据。运行前还要确认：
@@ -35,13 +41,13 @@ raw_log="${capture_dir}/npu-check.log"
 application="<application>"
 application_args=(<existing arguments>)
 
-# 即使 npu-check 返回非零状态，也继续保存退出状态和日志路径。
-set +e
-npu-check --tool memcheck \
-  -- "${application}" "${application_args[@]}" >"${raw_log}" 2>&1
-# `$?` 是上一条命令的退出状态；`2>&1` 已将标准错误合并到标准输出。
-run_status=$?
-set -e
+# 在条件中捕获退出状态，避免触发调用者的 errexit。
+if npu-check --tool memcheck \
+  -- "${application}" "${application_args[@]}" >"${raw_log}" 2>&1; then
+  run_status=0
+else
+  run_status=$?
+fi
 
 printf 'npu-check exit status: %s\n' "${run_status}"
 printf 'npu-check log: %s\n' "${raw_log}"

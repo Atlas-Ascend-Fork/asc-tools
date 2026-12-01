@@ -80,8 +80,26 @@ constexpr const char* kAscendToolkitHomeEnv = "ASCEND_TOOLKIT_HOME";
 // 注入库在 CANN 安装树内的相对目录，由 asc-tools 的 run 包布局决定。
 constexpr const char* kInjectionLibraryRelativeDir = "tools/npu_tools/lib64";
 
-// 应用名能否被 execvp 解析到。含 '/' 时按路径直接查，否则沿 PATH 逐段查找 ——
-// 必须与 execvp(3) 的查找规则一致，否则这里放行的命令 exec 时仍会失败。
+std::optional<std::string> ApplicationSearchPath()
+{
+    if (const char* path = std::getenv("PATH")) {
+        return std::string(path);
+    }
+
+    // confstr 返回的长度包含末尾的 '\0'。
+    const size_t length = confstr(_CS_PATH, nullptr, 0);
+    if (length == 0) {
+        return std::nullopt;
+    }
+    std::string path(length, '\0');
+    if (confstr(_CS_PATH, path.data(), path.size()) != length) {
+        return std::nullopt;
+    }
+    path.pop_back();
+    return path;
+}
+
+// 应用路径含 '/' 时直接校验。裸命令按 execvp(3) 的搜索路径查找。
 bool IsExecutableCommand(const std::string& command)
 {
     const auto executable = [](const boost::filesystem::path& path) {
@@ -91,11 +109,11 @@ bool IsExecutableCommand(const std::string& command)
     if (command.find('/') != std::string::npos) {
         return executable(command);
     }
-    const char* search = std::getenv("PATH");
-    if (search == nullptr || search[0] == '\0') {
+    const auto searchPath = ApplicationSearchPath();
+    if (!searchPath) {
         return false;
     }
-    const std::string path(search);
+    const std::string& path = *searchPath;
     size_t begin = 0;
     while (begin <= path.size()) {
         const size_t end = path.find(':', begin);

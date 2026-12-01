@@ -6,10 +6,11 @@
 ## 环境未加载或命令不可用
 
 优先复用应用正常运行时使用的 CANN 环境加载脚本。项目没有自带入口时，加载目标安装包的环境脚本，再核对
-命令和版本目录：
+命令和版本目录。将 `<CANN-install-dir>` 替换为实际安装目录。
 
 ```bash
-source <CANN-install-dir>/cann/set_env.sh
+cann_install_dir="<CANN-install-dir>"
+source "${cann_install_dir}/cann/set_env.sh"
 command -v npu-check
 printf '%s\n' "${ASCEND_HOME_PATH}" "${ASCEND_TOOLKIT_HOME}"
 npu-check --help
