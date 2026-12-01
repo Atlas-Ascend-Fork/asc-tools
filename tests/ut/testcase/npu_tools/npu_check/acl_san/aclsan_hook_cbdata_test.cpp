@@ -98,6 +98,7 @@ std::vector<std::pair<AclsanCallbackDomain, AclsanCallbackId>> g_callbackOrder;
 std::vector<AclsanResourceData> g_resourceEvents;
 uint64_t g_binaryAddressBase = 0;
 uint64_t g_binaryAddressBytes = 0;
+uint32_t g_binaryAddressQueries = 0;
 aclError g_binaryAddressResult = ACL_SUCCESS;
 aclError g_synchronizeResult = ACL_SUCCESS;
 
@@ -127,6 +128,7 @@ void ResetCapture()
     g_resourceEvents.clear();
     g_binaryAddressBase = 0;
     g_binaryAddressBytes = 0;
+    g_binaryAddressQueries = 0;
     g_binaryAddressResult = ACL_SUCCESS;
     g_synchronizeResult = ACL_SUCCESS;
 }
@@ -1155,6 +1157,7 @@ AclsanTestBinaryGetDevAddress(aclrtBinHandle, void**, size_t*) __asm__("aclrtBin
 extern "C" __attribute__((visibility("default"))) aclError
 AclsanTestBinaryGetDevAddress(aclrtBinHandle, void** address, size_t* bytes)
 {
+    ++g_binaryAddressQueries;
     if (g_binaryAddressResult != ACL_SUCCESS) {
         return g_binaryAddressResult;
     }
@@ -1725,6 +1728,40 @@ std::vector<uint64_t> ResourceIds()
 }
 
 } // namespace
+
+TEST(AclsanLoadedImageResources, RefreshesReadOnlyRangesAfterSuccessfulLaunch)
+{
+    const aclsan_test::BoundaryGuard boundaryGuard{LoadedImageBoundary()};
+    ResetCapture();
+    aclsan::StartTraceWorkerAcceptance();
+    const auto binary = Address(0x88771000U);
+    const auto function = Address(0x12345678U);
+    const auto image = aclsan::test::MakeDeviceElf(0x1000U);
+    aclsan::RecordTraceLoadedImage(binary, image.data(), image.size());
+    aclsan::RecordTraceBinaryLoadFromData(binary, true, 24, image.data(), image.size());
+    aclsan::RecordTraceBinaryFunctionLookup(binary, function, "kernel");
+    g_binaryAddressBytes = kLoadedImageBytes;
+
+    // Cover both lazy mapping on the first launch and a change to an available mapping.
+    for (const uint64_t previousBase : {uint64_t{0}, kLoadedImageBase}) {
+        SCOPED_TRACE(previousBase);
+        g_binaryAddressBase = previousBase;
+        const uint32_t previousQueries = g_binaryAddressQueries;
+        aclsan::PreparedTraceLaunch prepared;
+        ASSERT_EQ(
+            aclsan::PrepareTraceLaunch(
+                function, 1, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::ARGS_ARRAY, prepared),
+            ACL_SUCCESS);
+        EXPECT_TRUE(prepared.instrumented);
+        EXPECT_EQ(g_binaryAddressQueries, previousQueries + 1U);
+
+        g_binaryAddressBase += kLoadedImageBase;
+        aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_SUCCESS);
+        EXPECT_EQ(g_binaryAddressQueries, previousQueries + 2U);
+    }
+    (void)aclsan::CollectTraceStream(nullptr);
+    aclsan::ResetTraceRuntimeState();
+}
 
 TEST(AclsanLoadedImageResources, AllocationPrecedesLaunchEvents)
 {

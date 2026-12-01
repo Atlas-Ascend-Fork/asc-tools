@@ -483,37 +483,40 @@ bool QueryBinaryAddress(uintptr_t binary, uintptr_t& base, uint64_t& runtimeByte
     return true;
 }
 
-std::vector<InternalMemoryRange> ResolveReadOnlyBinaryRanges(aclrtFuncHandle function)
+void RefreshReadOnlyBinaryRanges(aclrtFuncHandle function, uint32_t deviceId, std::vector<InternalMemoryRange>& ranges)
 {
     uintptr_t binary = 0;
     std::vector<BinarySectionRange> sections;
     if (!DeviceBinaries().GetFunctionReadOnlySections(
-            reinterpret_cast<uintptr_t>(function), binary, sections, CurrentTraceDeviceId()) ||
+            reinterpret_cast<uintptr_t>(function), binary, sections, static_cast<int32_t>(deviceId)) ||
         sections.empty()) {
-        return {};
+        ranges.clear();
+        return;
     }
     // This read-only query is not hooked and needs no public callback/API-table entry.
     uintptr_t base = 0;
     uint64_t bytes = 0;
     if (!QueryBinaryAddress(binary, base, bytes)) {
-        return {};
+        // Keep a resolved pre-launch snapshot if Runtime cannot provide a new mapping.
+        return;
     }
-    std::vector<InternalMemoryRange> ranges;
+    std::vector<InternalMemoryRange> refreshed;
     for (const auto& section : sections) {
         if (section.offset > bytes || section.bytes > bytes - section.offset) {
             ASCTOOL_WARNING(
                 "acl_san read-only section exceeds binary mapping: offset=%llu section_bytes=%llu mapping_bytes=%llu",
                 static_cast<unsigned long long>(section.offset), static_cast<unsigned long long>(section.bytes),
                 static_cast<unsigned long long>(bytes));
-            return {};
+            ranges.clear();
+            return;
         }
-        ranges.push_back({reinterpret_cast<void*>(base + section.offset), static_cast<size_t>(section.bytes)});
+        refreshed.push_back({reinterpret_cast<void*>(base + section.offset), static_cast<size_t>(section.bytes)});
         ASCTOOL_DEBUG(
             "acl_san read-only section: binary=%p base=%p offset=%llu bytes=%llu", reinterpret_cast<void*>(binary),
             reinterpret_cast<void*>(base), static_cast<unsigned long long>(section.offset),
             static_cast<unsigned long long>(section.bytes));
     }
-    return ranges;
+    ranges = std::move(refreshed);
 }
 
 constexpr bool StrictModeEnabled() { return true; }
@@ -2789,7 +2792,7 @@ aclError PrepareTraceLaunch(
         if (contextStatus != ACL_SUCCESS) {
             return contextStatus;
         }
-        prepared.readOnlyBinaryRanges = ResolveReadOnlyBinaryRanges(function);
+        RefreshReadOnlyBinaryRanges(function, prepared.deviceId, prepared.readOnlyBinaryRanges);
         prepared.hibitHandle = DeviceBinaries().GetFunctionHibitHandle(
             reinterpret_cast<uintptr_t>(function), static_cast<int32_t>(prepared.deviceId));
 
@@ -3021,6 +3024,13 @@ void CompleteTraceLaunch(
         ReleaseHostInputs(prepared.hostInputs);
         StopTraceWorkerIfIdle();
         return;
+    }
+    try {
+        // The runtime may map the device image during the first successful launch.
+        RefreshReadOnlyBinaryRanges(function, prepared.deviceId, prepared.readOnlyBinaryRanges);
+    } catch (...) {
+        std::lock_guard<std::mutex> lock(pending->mutex);
+        FailTrace(*pending, "cannot resolve read-only binary ranges");
     }
     {
         std::lock_guard<std::mutex> lock(pending->mutex);
