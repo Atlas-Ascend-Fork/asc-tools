@@ -45,7 +45,8 @@ struct DynamicIndex<T, std::void_t<decltype(std::declval<T>().instruction_execut
         return static_cast<uint64_t>(range.instruction_execution_number);
     }
 };
-constexpr size_t MAX_VF_EVENTS = 100000;
+// Limit the dynamic events returned by one VF query to what the uint32_t event counters can represent.
+constexpr size_t MAX_VF_EVENT_COUNT_PER_QUERY = std::numeric_limits<uint32_t>::max();
 
 std::optional<std::pair<uint32_t, uint32_t>> LocalMemBarrierTypes(NpubitUbAccessType type) noexcept
 {
@@ -123,7 +124,7 @@ void LogNpubitRanges(int status, const NpubitUbAddressRange* ranges, size_t coun
     ASCTOOL_DEBUG(
         "acl_san NpubitGetUbAddressRanges result status=%d count=%zu data=%p", status, count,
         static_cast<const void*>(ranges));
-    if (ranges != nullptr && count <= MAX_VF_EVENTS) {
+    if (ranges != nullptr && count <= MAX_VF_EVENT_COUNT_PER_QUERY) {
         for (size_t index = 0; index < count; ++index) {
             const auto& range = ranges[index];
             ASCTOOL_DEBUG(
@@ -277,7 +278,8 @@ std::vector<VfCallbackData> NpubitUbHandle::Query(
         // including a valid empty expansion. Conversion and delivery are checked below.
         const auto status = NpubitGetUbAddressRanges(impl_->handle, &input, &output.data, &count);
         LogNpubitRanges(static_cast<int>(status), output.data, count);
-        if (static_cast<int>(status) != 0 || (count != 0 && output.data == nullptr) || count > MAX_VF_EVENTS) {
+        if (static_cast<int>(status) != 0 || (count != 0 && output.data == nullptr) ||
+            count > MAX_VF_EVENT_COUNT_PER_QUERY) {
             ASCTOOL_ERROR(
                 "acl_san NpubitGetUbAddressRanges failed, pc=0x%llx status=%d",
                 static_cast<unsigned long long>(vf.record.pc), static_cast<int>(status));
