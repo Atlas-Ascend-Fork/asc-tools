@@ -485,6 +485,23 @@ TEST(NpuComputeBinaryInstrumenter, ConfirmsOnlyDecodedKernelsWithoutSimt)
     EXPECT_FALSE(aclpti::profiling::IsKernelWithoutSimt(undecoded.image, undecoded.disassembly));
 }
 
+TEST(NpuComputeBinaryInstrumenter, KeepsInstructionDataWhenObjdumpCannotDecodeAnInstruction)
+{
+    const auto input = ScalarInstructions(0, {"MOV X0, X1", "<unknown>", "END"});
+    aclpti::profiling::PmSamplingInstructionMap table;
+    std::string error;
+    ASSERT_TRUE(aclpti::profiling::BuildPmSamplingOriginalInstructionMap(input.image, input.disassembly, table, error))
+        << error;
+    EXPECT_EQ(table.business.at(4), 4U);
+    EXPECT_TRUE(error.empty());
+
+    aclpti::profiling::SourceCounterInstructions instructions;
+    ASSERT_TRUE(aclpti::profiling::BuildSourceCounterInstructions(
+        input.image, input.disassembly, "kernel", 0, instructions, error))
+        << error;
+    EXPECT_TRUE(error.empty());
+}
+
 TEST(NpuComputeBinaryInstrumenter, RejectsIncompleteOrMismatchedOriginalDisassembly)
 {
     const auto input = ScalarInstructions(0, {"MOV X0, X1", "END"});

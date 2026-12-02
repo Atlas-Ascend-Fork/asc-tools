@@ -1179,16 +1179,21 @@ bool ReadOriginalDisassembly(
 bool BuildOriginalPmSamplingInstructionMap(const void* data, std::size_t size, PmSamplingInstructionMap& output)
 {
     output = {};
-    std::string text;
-    if (!ReadOriginalDisassembly(data, size, text, output.error)) {
+    if (data == nullptr || size == 0) {
+        output.error = "empty device ELF";
         return false;
     }
     std::vector<char> image(static_cast<const char*>(data), static_cast<const char*>(data) + size);
+    std::string text;
     std::string diagnostic;
-    if (!BuildPmSamplingOriginalInstructionMap(image, text, output, diagnostic)) {
-        output.error = diagnostic;
-        return false;
+    if (ReadOriginalDisassembly(data, size, text, diagnostic) &&
+        BuildPmSamplingOriginalInstructionMap(image, text, output, diagnostic)) {
+        return true;
     }
-    return true;
+    // ELF symbols still identify kernel entries when the disassembly is unusable.
+    std::string entryDiagnostic;
+    (void)BuildPmSamplingFunctionMap(image, image, output, entryDiagnostic);
+    output.error = std::move(diagnostic);
+    return false;
 }
 } // namespace aclpti::profiling
