@@ -10,22 +10,19 @@
 #include "npubit_collector.h"
 #include "common/runtime_device_id.h"
 #include "injection/injection_hook.h"
+#include "kernel_instrumenter.h"
 #include "npu_compute_log.h"
 #include "npubit_device.h"
 #include <acl/acl_platform.h>
-#include <array>
-#include <boost/filesystem.hpp>
 #include <cmath>
-#include <cstdio>
 #include <dlfcn.h>
-#include <fcntl.h>
 #include <limits>
 #include <map>
 #include <memory>
 #include <regex>
+#include <sstream>
 #include <string>
 #include <utility>
-#include <unistd.h>
 
 #include <driver/ascend_hal_base.h>
 #include <npubit.h>
@@ -40,7 +37,6 @@ constexpr std::uint32_t kB32BitWidth = 32U;
 constexpr std::uint64_t kSingleInstructionCount = 1U;
 constexpr double kFmaOperations = 2.0;
 constexpr double kBitsPerByte = 8.0;
-constexpr std::size_t kObjdumpLineBufferSize = 4096U;
 bool ReadNpubitTopology(std::int32_t deviceId, AiCoreTopology& topology)
 {
     const auto close = [](void* library) { (void)dlclose(library); };
@@ -648,76 +644,27 @@ void DecodeRoofline(
     }
 }
 
-// Resolve llvm-objdump from the CANN toolchain (same location as bisheng-tune).
-bool FindObjdump(boost::filesystem::path& objdump)
-{
-    const char* cann = std::getenv("ASCEND_HOME_PATH");
-    if (cann == nullptr || cann[0] == '\0') {
-        return false;
-    }
-    const auto directory = boost::filesystem::path(cann) / "tools/bisheng_compiler/bin";
-    const auto candidate = directory / "llvm-objdump";
-    if (!boost::filesystem::is_regular_file(candidate)) {
-        return false;
-    }
-    objdump = candidate;
-    return true;
-}
-
 // Statically classify the original kernel ELF by disassembling it: presence of plain
 // "VF" (SIMD vecotr-function) vs "VF_SIMT" (warp) instructions decides which npubit
 // passes to run. A pure-SIMT kernel must not run PUSH_PB, which faults on the device.
 bool ClassifyKernel(const std::vector<char>& elf, bool& hasSimd, bool& hasSimt)
 {
-    boost::filesystem::path objdump;
-    if (!FindObjdump(objdump)) {
+    std::string disassembly;
+    std::string diagnostic;
+    if (!ReadOriginalDisassembly(elf.data(), elf.size(), disassembly, diagnostic)) {
         return false;
     }
-    char tmpl[] = "/tmp/npu-compute-npubit-XXXXXX";
-    const int fd = ::mkstemp(tmpl);
-    if (fd < 0) {
-        return false;
-    }
-    bool written = true;
-    const char* bytes = elf.data();
-    std::size_t remaining = elf.size();
-    while (remaining > 0) {
-        const ssize_t n = ::write(fd, bytes, remaining);
-        if (n <= 0) {
-            written = false;
-            break;
-        }
-        bytes += n;
-        remaining -= static_cast<std::size_t>(n);
-    }
-    ::close(fd);
-    if (!written) {
-        ::unlink(tmpl);
-        return false;
-    }
-
+    static const std::regex simdLine(R"(^\s*[0-9a-fA-F]+:\s+[0-9a-fA-F]+\s+VF(\s|$))");
+    static const std::regex simtLine(R"(^\s*[0-9a-fA-F]+:\s+[0-9a-fA-F]+\s+VF_SIMT(\s|$))");
+    std::istringstream lines(disassembly);
+    std::string line;
     hasSimd = false;
     hasSimt = false;
-    const std::string command = "\"" + objdump.string() + "\" -d \"" + std::string(tmpl) + "\"";
-    FILE* pipe = ::popen(command.c_str(), "r");
-    bool classified = false;
-    if (pipe != nullptr) {
-        // A bare "VF" denotes an SIMD vector-function instruction; "VF_SIMT a warp op.
-        const std::regex simdLine(R"(^\s*[0-9a-fA-F]+:\s+[0-9a-fA-F]+\s+VF\s)");
-        const std::regex simtLine(R"(^\s*[0-9a-fA-F]+:\s+[0-9a-fA-F]+\s+VF_SIMT\s)");
-        std::array<char, kObjdumpLineBufferSize> buffer{};
-        while (std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) != nullptr) {
-            if (!hasSimd && std::regex_search(buffer.data(), simdLine)) {
-                hasSimd = true;
-            }
-            if (!hasSimt && std::regex_search(buffer.data(), simtLine)) {
-                hasSimt = true;
-            }
-        }
-        classified = ::pclose(pipe) == 0;
+    while ((!hasSimd || !hasSimt) && std::getline(lines, line)) {
+        hasSimd = hasSimd || std::regex_search(line, simdLine);
+        hasSimt = hasSimt || std::regex_search(line, simtLine);
     }
-    ::unlink(tmpl);
-    return classified;
+    return true;
 }
 
 aclptiResult CollectPass(

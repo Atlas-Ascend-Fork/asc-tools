@@ -188,6 +188,7 @@ __aicore__ inline void WriteSimtCallContext(__gm__ uint8_t* memInfo, int64_t pc)
 #if defined(NPU_CHECK_SIMT_PROBE) && defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510 && defined(__DAV_VEC__)
 constexpr uint32_t SIMT_FIFO_LANE_ACTIVE = 1U;
 constexpr uint32_t SIMT_FIFO_LANE_COLLIDED = 2U;
+constexpr uint32_t SIMT_FIFO_LANE_SUPPRESSED = 3U;
 
 __simt_callee__ __aicore__ inline uint32_t LoadSimtControl(const __gm__ uint32_t* value)
 {
@@ -196,11 +197,61 @@ __simt_callee__ __aicore__ inline uint32_t LoadSimtControl(const __gm__ uint32_t
         static_cast<uint32_t>(LD_L2CacheType::L2_CACHE_HINT_NOTALLOC_KEEP)));
 }
 
+// A hot lane must give the independent host copy stream a chance to ACK.
+// Bound the wait: a missing consumer must still become an incomplete trace,
+// rather than hang the application or silently overwrite unread records.
+__simt_callee__ __aicore__ inline bool WaitForSimtFifoSpace(
+    const __gm__ uint32_t* read, uint32_t sequence, uint32_t& ack)
+{
+    ack = LoadSimtControl(read);
+    if (sequence == UINT32_MAX || ack > sequence) {
+        return false;
+    }
+    if (sequence - ack < ASCSAN_SIMT_FIFO_CAPACITY) {
+        return true;
+    }
+    for (uint32_t round = 0; round <= ASCSAN_TRACE_WAIT_ROUNDS; ++round) {
+        const uint64_t start = static_cast<uint64_t>(__cce_simt_get_CLOCK64());
+        do {
+            ack = LoadSimtControl(read);
+            if (ack > sequence) {
+                return false;
+            }
+            if (sequence - ack < ASCSAN_SIMT_FIFO_CAPACITY) {
+                return true;
+            }
+        } while (static_cast<uint64_t>(__cce_simt_get_CLOCK64()) - start < ASCSAN_TRACE_WAIT_CYCLES);
+    }
+    return false;
+}
+
 __simt_callee__ __aicore__ inline void StoreSimtControl(__gm__ uint32_t* value, uint32_t data)
 {
     __builtin_cce_stg_uncache_b32(
         reinterpret_cast<__gm__ int32_t*>(value), static_cast<int32_t>(data),
         static_cast<uint32_t>(ST_L2CacheType::L2_CACHE_HINT_WTS_FV));
+}
+
+__simt_callee__ __aicore__ inline void MarkSimtFifoLoss(
+    __gm__ AclsanSimtFifoWriteControl* write, __gm__ SimtFifoFirstLoss* firstLoss, SimtFifoLoss reason, uint32_t core,
+    uint32_t slot, uint32_t sequence, uint32_t ack)
+{
+    constexpr auto shared = ST_L2CacheType::L2_CACHE_HINT_WTS_FV;
+    const auto flag = static_cast<uint32_t>(reason);
+    if ((LoadSimtControl(&write->lossFlags) & flag) != 0U) {
+        return;
+    }
+    if (LoadSimtControl(&firstLoss->state) == 0U &&
+        atomicCAS<shared>(&firstLoss->state, 0U, SIMT_FIFO_FIRST_LOSS_WRITING) == 0U) {
+        StoreSimtControl(&firstLoss->reason, flag);
+        StoreSimtControl(&firstLoss->core, core);
+        StoreSimtControl(&firstLoss->slot, slot);
+        StoreSimtControl(&firstLoss->writeSequence, sequence);
+        StoreSimtControl(&firstLoss->ack, ack);
+        __threadfence();
+        StoreSimtControl(&firstLoss->state, SIMT_FIFO_FIRST_LOSS_READY);
+    }
+    atomicOr<shared>(&write->lossFlags, flag);
 }
 
 __simt_callee__ __aicore__ inline void StoreSimtFifoPayload(
@@ -225,7 +276,8 @@ __simt_callee__ __aicore__ inline void StoreSimtFifoPayload(
 }
 
 __simt_callee__ __aicore__ inline void WriteSimtFifoRecord(
-    __gm__ uint8_t* coreAddress, AclsanSimtRawTraceRecord payload, uint32_t elementBytes)
+    __gm__ uint8_t* coreAddress, __gm__ SimtFifoFirstLoss* firstLoss, uint32_t core, AclsanSimtRawTraceRecord payload,
+    uint32_t elementBytes)
 {
     const uint32_t lanes = static_cast<uint32_t>(payload.blockDimX) * payload.blockDimY * payload.blockDimZ;
     const uint32_t linear =
@@ -242,30 +294,54 @@ __simt_callee__ __aicore__ inline void WriteSimtFifoRecord(
         if (atomicCAS<shared>(&lane->owner, 0U, SIMT_FIFO_LANE_ACTIVE) != 0U) {
             // Without an unambiguous owner, discard later records from this slot.
             atomicExch<shared>(&lane->owner, SIMT_FIFO_LANE_COLLIDED);
-            StoreSimtControl(&write->droppedCount, 1U);
+            MarkSimtFifoLoss(
+                write, firstLoss, SimtFifoLoss::OwnerConflict, core, slot, LoadSimtControl(&write->writeSequence),
+                LoadSimtControl(read));
             return;
         }
-        auto* core = reinterpret_cast<__gm__ const volatile AclsanSimtCoreHeader*>(coreAddress);
-        const uint64_t invocation = core->invocationId;
-        lane->scalarPc = core->scalarPc;
+        auto* context = reinterpret_cast<__gm__ const volatile AclsanSimtCoreHeader*>(coreAddress);
+        const uint64_t invocation = context->invocationId;
+        lane->scalarPc = context->scalarPc;
         lane->invocationId = invocation == 0U ? 1U : invocation;
         lane->blockId = payload.blockId;
-        if (core->flags != 0U || core->invocationId != invocation) {
+        if (context->flags != 0U || context->invocationId != invocation) {
             atomicExch<shared>(&lane->owner, SIMT_FIFO_LANE_COLLIDED);
-            StoreSimtControl(&write->droppedCount, 1U);
+            MarkSimtFifoLoss(
+                write, firstLoss, SimtFifoLoss::InvalidContext, core, slot, LoadSimtControl(&write->writeSequence),
+                LoadSimtControl(read));
             return;
         }
-    } else if (
-        LoadSimtControl(&lane->owner) != SIMT_FIFO_LANE_ACTIVE || lane->blockId != payload.blockId ||
-        (!end && elementBytes == 0U)) {
-        StoreSimtControl(&write->droppedCount, 1U);
-        return;
+    } else {
+        const uint32_t owner = LoadSimtControl(&lane->owner);
+        if (owner == SIMT_FIFO_LANE_SUPPRESSED && lane->blockId == payload.blockId) {
+            if (end) {
+                __threadfence();
+                atomicCAS<shared>(&lane->owner, SIMT_FIFO_LANE_SUPPRESSED, 0U);
+            }
+            return;
+        }
+        if (owner != SIMT_FIFO_LANE_ACTIVE || lane->blockId != payload.blockId || (!end && elementBytes == 0U)) {
+            MarkSimtFifoLoss(
+                write, firstLoss, SimtFifoLoss::InvalidContext, core, slot, LoadSimtControl(&write->writeSequence),
+                LoadSimtControl(read));
+            return;
+        }
     }
 
     const uint32_t sequence = LoadSimtControl(&write->writeSequence);
-    const uint32_t ack = LoadSimtControl(read);
-    if (sequence == UINT32_MAX || ack > sequence || sequence - ack >= ASCSAN_SIMT_FIFO_CAPACITY) {
-        StoreSimtControl(&write->droppedCount, 1U);
+    uint32_t ack = 0U;
+    if (!WaitForSimtFifoSpace(read, sequence, ack)) {
+        if (begin) {
+            // Keep the slot reserved until END. Host dispatch requires a published BEGIN.
+            __threadfence();
+            atomicCAS<shared>(&lane->owner, SIMT_FIFO_LANE_ACTIVE, SIMT_FIFO_LANE_SUPPRESSED);
+        }
+        auto reason =
+            begin ? SimtFifoLoss::BeginTimeout : (end ? SimtFifoLoss::EndTimeout : SimtFifoLoss::MemoryTimeout);
+        if (sequence == UINT32_MAX || ack > sequence) {
+            reason = SimtFifoLoss::InvalidCursor;
+        }
+        MarkSimtFifoLoss(write, firstLoss, reason, core, slot, sequence, ack);
     } else {
         payload.invocationId = lane->invocationId;
         payload.scalarPc = lane->scalarPc;
@@ -307,7 +383,7 @@ __simt_callee__ __aicore__ inline void WriteSimtTraceRecord(
         trace->simtSegmentBytes != ASCSAN_SIMT_SEGMENT_BYTES || trace->segmentBytes != ASCSAN_TRACE_END_WITH_SIMT) {
         return;
     }
-    auto* sidecar = reinterpret_cast<__gm__ const AclsanSimtTraceHeader*>(memInfo + ASCSAN_SIMT_SEGMENT_OFFSET);
+    auto* sidecar = reinterpret_cast<__gm__ AclsanSimtTraceHeader*>(memInfo + ASCSAN_SIMT_SEGMENT_OFFSET);
     const bool fifo = sidecar->version == ASCSAN_SIMT_FIFO_VERSION;
     if (sidecar->magic != ASCSAN_SIMT_TRACE_MAGIC || (!fifo && sidecar->version != ASCSAN_SIMT_TRACE_VERSION) ||
         sidecar->bytes != ASCSAN_SIMT_SEGMENT_BYTES || sidecar->physicalCoreCount != ASCSAN_PHYSICAL_CORE_SLOT_COUNT ||
@@ -328,7 +404,10 @@ __simt_callee__ __aicore__ inline void WriteSimtTraceRecord(
         if (dimX == 0U || dimY == 0U || dimZ == 0U || x >= dimX || y >= dimY || z >= dimZ ||
             static_cast<uint64_t>(dimX) * dimY * dimZ > ASCSAN_SIMT_THREADS_PER_CORE) {
             auto* control = reinterpret_cast<__gm__ AclsanSimtFifoWriteControl*>(coreAddress + SimtFifoWriteOffset);
-            StoreSimtControl(&control->droppedCount, 1U);
+            auto* read = reinterpret_cast<__gm__ const uint32_t*>(coreAddress + SimtFifoReadOffset);
+            MarkSimtFifoLoss(
+                control, &sidecar->firstLoss, SimtFifoLoss::InvalidContext, coreId, 0U,
+                LoadSimtControl(&control->writeSequence), LoadSimtControl(read));
             return;
         }
         AclsanSimtRawTraceRecord payload{
@@ -346,7 +425,10 @@ __simt_callee__ __aicore__ inline void WriteSimtTraceRecord(
             static_cast<uint16_t>(dimY),
             static_cast<uint16_t>(dimZ),
             0U};
-        WriteSimtFifoRecord(coreAddress, payload, elementBytes);
+        if (instructionId == ASCSAN_SIMT_START_INSTRUCTION_ID) {
+            payload.base = static_cast<uint64_t>(__cce_simt_get_para_base_imp());
+        }
+        WriteSimtFifoRecord(coreAddress, &sidecar->firstLoss, coreId, payload, elementBytes);
         return;
     }
     if (instructionId == ASCSAN_SIMT_START_INSTRUCTION_ID) {

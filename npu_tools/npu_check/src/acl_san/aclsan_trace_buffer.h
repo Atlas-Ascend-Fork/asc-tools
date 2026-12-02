@@ -59,7 +59,9 @@ struct SimtTraceParseResult {
 
 class SimtFifoBoundaries {
 public:
-    bool Observe(const AclsanSimtRawTraceRecord& record, uint32_t core, uint32_t slot, uint32_t blocks);
+    bool Observe(
+        const AclsanSimtRawTraceRecord& record, uint32_t core, uint32_t slot, uint32_t blocks,
+        bool* missingBegin = nullptr);
     bool Complete(uint32_t expectedBlocks = 0U) const;
 
 private:

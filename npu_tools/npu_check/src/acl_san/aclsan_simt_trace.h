@@ -13,9 +13,21 @@
 
 #include "aclsan_trace_buffer.h"
 
+#include <cstdint>
 #include <optional>
 
 namespace aclsan {
+
+constexpr bool IsGridSyncCounterAccess(uint64_t parameterBase, uint64_t address, uint64_t bytes) noexcept
+{
+    constexpr uint64_t offset = 32U;
+    constexpr uint64_t counterBytes = sizeof(uint64_t);
+    if (parameterBase < offset || parameterBase % counterBytes != 0U || bytes == 0U) {
+        return false;
+    }
+    const uint64_t counter = parameterBase - offset;
+    return address >= counter && address - counter < counterBytes && bytes <= counterBytes - (address - counter);
+}
 
 std::optional<AclsanDeviceMemoryAccessData> TranslateSimtTraceRecord(const ParsedSimtTraceRecord& parsed) noexcept;
 

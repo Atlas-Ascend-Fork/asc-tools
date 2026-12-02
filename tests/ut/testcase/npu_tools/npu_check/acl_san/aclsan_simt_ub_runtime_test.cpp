@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "aclsan_trace_runtime.h"
+#include "aclsan_simt_trace.h"
 #include "aclsan_trace_buffer.h"
 #include "aclsan_ub_layout_builder.h"
 #include "aclsan_simt_ub_access.h"
@@ -16,11 +17,17 @@
 #include "acl_san/aclsan_cbdata_device.h"
 #include "injection/injection_hook.h"
 #include "injection/runtime_stub_api.h"
+#include "securec.h"
 #include <gtest/gtest.h>
+#include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <set>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -28,12 +35,17 @@ std::vector<uint64_t> dropped;
 std::vector<AclsanSimtUbMemoryAccessData> writes;
 std::vector<AclsanSimtUbMemoryAccessData> failures;
 size_t ordinaryWrites = 0;
+std::vector<AclsanDeviceMemoryAccessData> gmAccesses;
 std::atomic<bool> failCopy{false};
+std::atomic<size_t> failedCopies{0};
 void Callback(void*, AclsanCallbackDomain, AclsanCallbackId cbid, const void* raw)
 {
     const auto& h = *static_cast<const AclsanDeviceEventHeader*>(raw);
     if (cbid == ACLSAN_CBID_DEVICE_MEMORY_ACCESS)
         ++ordinaryWrites;
+    if (cbid == ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS && h.size == sizeof(AclsanDeviceMemoryAccessData)) {
+        gmAccesses.push_back(*static_cast<const AclsanDeviceMemoryAccessData*>(raw));
+    }
     if (IsSimtUbMemcheckCallback(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, cbid, raw)) {
         auto& events = (h.flags & ACLSAN_DEVICE_EVENT_FLAG_ESTIMATED) != 0 ? failures : writes;
         events.push_back(*static_cast<const AclsanSimtUbMemoryAccessData*>(raw));
@@ -43,9 +55,16 @@ void Callback(void*, AclsanCallbackDomain, AclsanCallbackId cbid, const void* ra
 }
 aclError Copy(void* dst, size_t maximum, const void* src, size_t size, aclrtMemcpyKind)
 {
-    if (failCopy || size > maximum)
+    if (failCopy || size > maximum) {
+        ++failedCopies;
         return ACL_ERROR_FAILURE;
-    std::memcpy(dst, src, size);
+    }
+    if (size != 0U) {
+        if (memcpy_s(dst, maximum, src, size) != EOK) {
+            ++failedCopies;
+            return ACL_ERROR_FAILURE;
+        }
+    }
     return ACL_SUCCESS;
 }
 aclError Free(void* pointer)
@@ -71,7 +90,9 @@ protected:
         writes.clear();
         failures.clear();
         ordinaryWrites = 0;
+        gmAccesses.clear();
         failCopy = false;
+        failedCopies = 0;
         ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtMemcpy", &Copy), ACL_SUCCESS);
         ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtFree", &Free), ACL_SUCCESS);
         ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtMalloc", &Allocate), ACL_SUCCESS);
@@ -93,7 +114,7 @@ protected:
     }
     void Launch(
         uint64_t id, uint64_t dynamic = 0x10001, uint32_t vfType = 3, bool metadataValid = true, bool ubRecord = false,
-        uint32_t blockCount = 1)
+        uint32_t blockCount = 1, bool failAfterUpload = false)
     {
         aclsan::PreparedTraceLaunch prepared{};
         const auto binary = reinterpret_cast<aclrtBinHandle>(0x100);
@@ -143,9 +164,355 @@ protected:
         lastBuffer = prepared.deviceBuffer;
         ASSERT_NE(prepared.deviceBuffer, nullptr);
         std::memcpy(prepared.deviceBuffer, prepared.hostBuffer.data(), prepared.hostBuffer.size());
+        failCopy = failAfterUpload;
         aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_SUCCESS);
     }
 };
+// Exercise the real FIFO dispatch, including BEGIN-derived parameter context.
+class GridCounterRuntimeTest : public SimtUbRuntimeTest, public testing::WithParamInterface<uint64_t> {};
+TEST_P(GridCounterRuntimeTest, OnlyFullyContainedCurrentCounterAccessesAreInternal)
+{
+    aclsan::PreparedTraceLaunch prepared{};
+    const auto binary = reinterpret_cast<aclrtBinHandle>(0x100);
+    const auto function = reinterpret_cast<aclrtFuncHandle>(0x200);
+    aclsan::RecordTraceBinaryLoadFromData(binary, true, sizeof(void*), nullptr, 0);
+    aclsan::RecordTraceBinaryFunctionLookup(binary, function, "GridCounterTest");
+    ASSERT_EQ(
+        aclsan::PrepareTraceLaunch(
+            function, 1, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::HOST_ARGS, prepared, nullptr, true),
+        ACL_SUCCESS);
+    prepared.ubMetadata = {0x5000, 0x3000, 0, 3, ACLSAN_UB_METADATA_COMPILER | ACLSAN_UB_METADATA_STATIC};
+    ASSERT_TRUE(aclsan::BuildSimtUbLayout(aclsan::SocVersion::DAV_3510, prepared.ubMetadata, prepared.ubLayout));
+    auto* bytes = prepared.hostBuffer.data();
+    const auto& header = *reinterpret_cast<const aclsan::AclsanTraceBufferHeader*>(bytes);
+    auto* core = bytes + header.simtSegmentOffset + sizeof(aclsan::AclsanSimtTraceHeader) +
+                 aclsan::ASCSAN_AIC_CORES_PER_DIE * aclsan::ASCSAN_SIMT_CORE_BYTES;
+    constexpr uint64_t parameter = 0x120000200020ULL;
+    constexpr uint64_t counter = parameter - 32U;
+    const uint64_t addresses[] = {GetParam(),  counter,     counter + 4, counter, counter - 4,
+                                  counter + 8, counter + 4, counter,     0};
+    for (uint32_t i = 0; i < 9; ++i) {
+        auto* record = reinterpret_cast<aclsan::AclsanSimtRawTraceRecord*>(core + aclsan::SimtFifoRecordOffset(0, i));
+        *record = {};
+        record->pc = 0x100 + 8 * i;
+        record->base = addresses[i];
+        record->invocationId = 1;
+        record->blockDimX = record->blockDimY = record->blockDimZ = 1;
+        record->instructionId = static_cast<uint32_t>(InstrType::SIMT_LD_B32);
+        record->reserved = static_cast<uint32_t>(aclsan::AclsanSimtRecordKind::Memory);
+        if (i == 0 || i == 8) {
+            record->instructionId =
+                i == 0 ? aclsan::ASCSAN_SIMT_START_INSTRUCTION_ID : aclsan::ASCSAN_SIMT_END_INSTRUCTION_ID;
+            record->reserved =
+                static_cast<uint32_t>(i == 0 ? aclsan::AclsanSimtRecordKind::Begin : aclsan::AclsanSimtRecordKind::End);
+        } else if (i == 3) {
+            record->instructionId = static_cast<uint32_t>(InstrType::ATOM_ADD_G_U64);
+        } else if (i == 6 || i == 7) {
+            record->instructionId = static_cast<uint32_t>(i == 6 ? InstrType::SIMT_LDG_B64 : InstrType::SIMT_LDG_B128);
+        }
+    }
+    auto* control = reinterpret_cast<aclsan::AclsanSimtFifoWriteControl*>(core + aclsan::SimtFifoWriteOffset);
+    control->writeSequence = 9;
+    ASSERT_NE(prepared.deviceBuffer, nullptr);
+    // PrepareTraceLaunch allocates deviceBuffer with hostBuffer.size() bytes.
+    ASSERT_EQ(memcpy_s(prepared.deviceBuffer, prepared.hostBuffer.size(), bytes, prepared.hostBuffer.size()), EOK);
+    aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_SUCCESS);
+    EXPECT_TRUE(aclsan::CollectTraceStream(nullptr).Complete());
+    const size_t firstUser = GetParam() == parameter ? 0U : 3U;
+    ASSERT_EQ(gmAccesses.size(), firstUser + 4U);
+    EXPECT_EQ(gmAccesses[firstUser].address, counter - 4);
+    EXPECT_EQ(gmAccesses[firstUser + 1].address, counter + 8);
+    EXPECT_EQ(gmAccesses[firstUser + 2].address, counter + 4);
+    EXPECT_EQ(gmAccesses[firstUser + 3].layout.range.bytes, 16U);
+}
+INSTANTIATE_TEST_SUITE_P(
+    ParameterBases, GridCounterRuntimeTest,
+    testing::Values(0x120000200020ULL, 0ULL, 16ULL, 0x120000200021ULL, 0x120000204020ULL));
+
+constexpr uint32_t fifoCapacity = aclsan::ASCSAN_SIMT_FIFO_CAPACITY;
+constexpr uint32_t firstAck = fifoCapacity - 1U;
+constexpr uint32_t fifoLanes = 3U;
+constexpr size_t fifoRecordBytes = sizeof(aclsan::AclsanSimtRawTraceRecord);
+constexpr uint32_t fifoBatchLanes = 256U; // Runtime staging batch width.
+constexpr size_t fifoStagingBytes = fifoBatchLanes * fifoCapacity * fifoRecordBytes;
+constexpr size_t fifoAckBytes = aclsan::ASCSAN_SIMT_THREADS_PER_CORE * sizeof(uint32_t);
+constexpr std::array<uint32_t, fifoLanes> fifoFinalSequences{
+    firstAck + fifoCapacity, firstAck + fifoCapacity, firstAck + 3U};
+
+uint64_t FifoAccessAddress(uint32_t lane, uint32_t sequence)
+{
+    return 0x20000U + (lane * 2U * fifoCapacity + sequence) * sizeof(uint32_t);
+}
+
+bool PublishFifoRecords(uint8_t* core, size_t coreBytes, uint32_t first, bool final, uint32_t lossFlags = 0U)
+{
+    for (uint32_t lane = 0; lane < fifoLanes; ++lane) {
+        const uint32_t end = final ? fifoFinalSequences[lane] : firstAck;
+        for (uint32_t sequence = first; sequence < end; ++sequence) {
+            aclsan::AclsanSimtRawTraceRecord record{};
+            record.pc = 0x100U + sequence * 8U;
+            record.base = FifoAccessAddress(lane, sequence);
+            record.invocationId = 1;
+            record.blockDimX = fifoLanes;
+            record.blockDimY = record.blockDimZ = 1;
+            record.threadX = lane;
+            record.instructionId = static_cast<uint32_t>(InstrType::SIMT_LD_B32);
+            if (sequence == 0U) {
+                record.instructionId = aclsan::ASCSAN_SIMT_START_INSTRUCTION_ID;
+                record.reserved = static_cast<uint32_t>(aclsan::AclsanSimtRecordKind::Begin);
+            } else if (final && sequence + 1U == end) {
+                record.instructionId = aclsan::ASCSAN_SIMT_END_INSTRUCTION_ID;
+                record.reserved = static_cast<uint32_t>(aclsan::AclsanSimtRecordKind::End);
+            }
+            const size_t offset = aclsan::SimtFifoRecordOffset(lane, sequence);
+            if (offset > coreBytes || sizeof(record) > coreBytes - offset) {
+                return false;
+            }
+            if (memcpy_s(core + offset, coreBytes - offset, &record, sizeof(record)) != EOK) {
+                return false;
+            }
+        }
+        const aclsan::AclsanSimtFifoWriteControl control{end, lane == 0U ? lossFlags : 0U};
+        const size_t offset = aclsan::SimtFifoWriteOffset + lane * sizeof(control);
+        if (offset > coreBytes || sizeof(control) > coreBytes - offset) {
+            return false;
+        }
+        if (memcpy_s(core + offset, coreBytes - offset, &control, sizeof(control)) != EOK) {
+            return false;
+        }
+    }
+    return true;
+}
+
+enum class FifoTransfer { Payload, RejectedPayload, Sync, Ack, OtherCopyBeforePayloadSync };
+using FifoCopyEvent = std::tuple<FifoTransfer, size_t, size_t, size_t>;
+struct FifoCopyState {
+    uint8_t* core = nullptr;
+    bool rejectWrappedCopy = false;
+    bool payloadEnqueued = false;
+    uint32_t lossFlags = 0U;
+    std::vector<FifoCopyEvent> events;
+    std::vector<std::array<uint32_t, fifoLanes>> acks;
+};
+std::mutex fifoCopyMutex;
+std::condition_variable fifoAcked;
+FifoCopyState fifoCopy;
+
+aclError CopyFifo(void* dst, size_t maximum, const void* src, size_t size, aclrtMemcpyKind kind)
+{
+    std::lock_guard<std::mutex> lock(fifoCopyMutex);
+    const auto core = reinterpret_cast<uintptr_t>(fifoCopy.core);
+    const auto source = reinterpret_cast<uintptr_t>(src);
+    if (fifoCopy.core != nullptr && !fifoCopy.acks.empty() && kind == ACL_MEMCPY_DEVICE_TO_HOST &&
+        source >= core + aclsan::SimtFifoRecordsOffset && source < core + aclsan::ASCSAN_SIMT_CORE_BYTES) {
+        const size_t offset = source - core;
+        if (fifoCopy.rejectWrappedCopy && offset == aclsan::SimtFifoRecordOffset(2U, firstAck)) {
+            fifoCopy.rejectWrappedCopy = false;
+            fifoCopy.events.emplace_back(FifoTransfer::RejectedPayload, offset, size, maximum);
+            return ACL_ERROR_FAILURE;
+        }
+        fifoCopy.events.emplace_back(FifoTransfer::Payload, offset, size, maximum);
+        fifoCopy.payloadEnqueued = true;
+    } else if (fifoCopy.payloadEnqueued && kind == ACL_MEMCPY_DEVICE_TO_HOST) {
+        // A synchronization from the next control read cannot complete the failed payload round in time.
+        fifoCopy.events.emplace_back(FifoTransfer::OtherCopyBeforePayloadSync, 0U, size, maximum);
+    }
+    const auto status = Copy(dst, maximum, src, size, kind);
+    if (status == ACL_SUCCESS && fifoCopy.core != nullptr && kind == ACL_MEMCPY_HOST_TO_DEVICE &&
+        reinterpret_cast<uintptr_t>(dst) == core + aclsan::SimtFifoReadOffset && size == fifoAckBytes) {
+        std::array<uint32_t, fifoLanes> sequences{};
+        const size_t sequenceBytes = sequences.size() * sizeof(uint32_t);
+        if (memcpy_s(sequences.data(), sequenceBytes, dst, sequenceBytes) != EOK) {
+            return ACL_ERROR_FAILURE;
+        }
+        const bool firstWindow = fifoCopy.acks.empty();
+        // Simulate the producer reusing the ring only after the host acknowledges the first records.
+        if (firstWindow) {
+            if (!PublishFifoRecords(
+                    fifoCopy.core, aclsan::ASCSAN_SIMT_CORE_BYTES, firstAck, true, fifoCopy.lossFlags)) {
+                return ACL_ERROR_FAILURE;
+            }
+        }
+        fifoCopy.acks.push_back(sequences);
+        if (firstWindow) {
+            fifoAcked.notify_all();
+        } else {
+            fifoCopy.events.emplace_back(FifoTransfer::Ack, aclsan::SimtFifoReadOffset, size, maximum);
+        }
+    }
+    return status;
+}
+
+aclError SynchronizeFifoCopy(aclrtStream, int32_t)
+{
+    std::lock_guard<std::mutex> lock(fifoCopyMutex);
+    if (fifoCopy.payloadEnqueued) {
+        fifoCopy.payloadEnqueued = false;
+        fifoCopy.events.emplace_back(FifoTransfer::Sync, 0U, 0U, 0U);
+    }
+    return ACL_SUCCESS;
+}
+
+class SimtFifoRuntimeTest : public SimtUbRuntimeTest {
+protected:
+    aclrtSynchronizeStreamWithTimeoutFunc originalSync = nullptr;
+    void SetUp() override
+    {
+        SimtUbRuntimeTest::SetUp();
+        ASSERT_FALSE(HasFatalFailure());
+        originalSync = reinterpret_cast<aclrtSynchronizeStreamWithTimeoutFunc>(
+            acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtSynchronizeStreamWithTimeout));
+        ASSERT_NE(originalSync, nullptr);
+        ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtSynchronizeStreamWithTimeout", &SynchronizeFifoCopy), ACL_SUCCESS);
+        ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtMemcpy", &CopyFifo), ACL_SUCCESS);
+    }
+    void TearDown() override
+    {
+        SimtUbRuntimeTest::TearDown();
+        {
+            std::lock_guard<std::mutex> lock(fifoCopyMutex);
+            fifoCopy = {};
+        }
+        EXPECT_EQ(RuntimeStubSetOriginFunction("aclrtMemcpy", &Copy), ACL_SUCCESS);
+        if (originalSync != nullptr) {
+            EXPECT_EQ(RuntimeStubSetOriginFunction("aclrtSynchronizeStreamWithTimeout", originalSync), ACL_SUCCESS);
+        }
+    }
+    void StartWrappedFifo(bool rejectWrappedCopy, uint32_t lossFlags = 0U)
+    {
+        aclsan::PreparedTraceLaunch prepared{};
+        const auto binary = reinterpret_cast<aclrtBinHandle>(0x100);
+        const auto function = reinterpret_cast<aclrtFuncHandle>(0x200);
+        aclsan::RecordTraceBinaryLoadFromData(binary, true, sizeof(void*), nullptr, 0);
+        aclsan::RecordTraceBinaryFunctionLookup(binary, function, "SimtFifoTest");
+        ASSERT_EQ(
+            aclsan::PrepareTraceLaunch(
+                function, 1, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::HOST_ARGS, prepared, nullptr, true),
+            ACL_SUCCESS);
+        prepared.ubMetadata = {0x5000, 0x3000, 0, 3, ACLSAN_UB_METADATA_COMPILER | ACLSAN_UB_METADATA_STATIC};
+        ASSERT_TRUE(aclsan::BuildSimtUbLayout(aclsan::SocVersion::DAV_3510, prepared.ubMetadata, prepared.ubLayout));
+        auto* bytes = prepared.hostBuffer.data();
+        aclsan::AclsanTraceBufferHeader header{};
+        ASSERT_GE(prepared.hostBuffer.size(), sizeof(header));
+        ASSERT_EQ(memcpy_s(&header, sizeof(header), bytes, sizeof(header)), EOK);
+        constexpr size_t coreBytes = aclsan::ASCSAN_SIMT_CORE_BYTES;
+        constexpr size_t coreOffsetInSegment =
+            sizeof(aclsan::AclsanSimtTraceHeader) + aclsan::ASCSAN_AIC_CORES_PER_DIE * coreBytes;
+        ASSERT_LE(header.simtSegmentOffset, prepared.hostBuffer.size());
+        ASSERT_LE(coreOffsetInSegment + coreBytes, prepared.hostBuffer.size() - header.simtSegmentOffset);
+        const size_t coreOffset = header.simtSegmentOffset + coreOffsetInSegment;
+        ASSERT_TRUE(PublishFifoRecords(bytes + coreOffset, coreBytes, 0U, false));
+        ASSERT_NE(prepared.deviceBuffer, nullptr);
+        ASSERT_EQ(memcpy_s(prepared.deviceBuffer, prepared.hostBuffer.size(), bytes, prepared.hostBuffer.size()), EOK);
+        {
+            std::lock_guard<std::mutex> lock(fifoCopyMutex);
+            fifoCopy.core = static_cast<uint8_t*>(prepared.deviceBuffer) + coreOffset;
+            fifoCopy.rejectWrappedCopy = rejectWrappedCopy;
+            fifoCopy.lossFlags = lossFlags;
+        }
+        aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_SUCCESS);
+    }
+    void CollectWrappedFifo(bool rejectWrappedCopy)
+    {
+        ASSERT_NO_FATAL_FAILURE(StartWrappedFifo(rejectWrappedCopy));
+        bool firstWindowAcked = false;
+        {
+            std::unique_lock<std::mutex> lock(fifoCopyMutex);
+            firstWindowAcked = fifoAcked.wait_for(lock, std::chrono::seconds(5), [] { return !fifoCopy.acks.empty(); });
+        }
+        const auto result = aclsan::CollectTraceStream(nullptr);
+        EXPECT_TRUE(firstWindowAcked);
+        ASSERT_TRUE(result.Complete());
+        {
+            std::lock_guard<std::mutex> lock(fifoCopyMutex);
+            const std::vector<std::array<uint32_t, fifoLanes>> expectedAcks{
+                {firstAck, firstAck, firstAck}, fifoFinalSequences};
+            EXPECT_EQ(fifoCopy.acks, expectedAcks);
+        }
+        std::array<std::vector<uint64_t>, fifoLanes> addresses;
+        for (const auto& access : gmAccesses) {
+            ASSERT_GE(access.address, FifoAccessAddress(0U, 0U));
+            const auto lane =
+                (access.address - FifoAccessAddress(0U, 0U)) / (FifoAccessAddress(1U, 0U) - FifoAccessAddress(0U, 0U));
+            ASSERT_LT(lane, fifoLanes);
+            addresses[lane].push_back(access.address);
+        }
+        for (uint32_t lane = 0; lane < fifoLanes; ++lane) {
+            std::vector<uint64_t> expected;
+            for (uint32_t sequence = 1U; sequence + 1U < fifoFinalSequences[lane]; ++sequence) {
+                expected.push_back(FifoAccessAddress(lane, sequence));
+            }
+            EXPECT_EQ(addresses[lane], expected) << "lane " << lane;
+        }
+    }
+};
+
+TEST_F(SimtFifoRuntimeTest, CoalescesAdjacentFullLanesAndDispatchesWrappedRecordsInOrder)
+{
+    ASSERT_NO_FATAL_FAILURE(CollectWrappedFifo(false));
+    const std::vector<FifoCopyEvent> expected{
+        {FifoTransfer::Payload, aclsan::SimtFifoRecordOffset(0U, 0U), 2U * fifoCapacity * fifoRecordBytes,
+         fifoStagingBytes},
+        {FifoTransfer::Payload, aclsan::SimtFifoRecordOffset(2U, firstAck), fifoRecordBytes, 3U * fifoRecordBytes},
+        {FifoTransfer::Payload, aclsan::SimtFifoRecordOffset(2U, 0U), 2U * fifoRecordBytes, 2U * fifoRecordBytes},
+        {FifoTransfer::Sync, 0U, 0U, 0U},
+        {FifoTransfer::Ack, aclsan::SimtFifoReadOffset, fifoAckBytes, fifoAckBytes},
+    };
+    std::lock_guard<std::mutex> lock(fifoCopyMutex);
+    EXPECT_EQ(fifoCopy.events, expected);
+}
+
+TEST_F(SimtFifoRuntimeTest, SynchronizesPartialEnqueueBeforeRetryAndAck)
+{
+    ASSERT_NO_FATAL_FAILURE(CollectWrappedFifo(true));
+    const std::vector<FifoCopyEvent> expected{
+        {FifoTransfer::Payload, aclsan::SimtFifoRecordOffset(0U, 0U), 2U * fifoCapacity * fifoRecordBytes,
+         fifoStagingBytes},
+        {FifoTransfer::RejectedPayload, aclsan::SimtFifoRecordOffset(2U, firstAck), fifoRecordBytes,
+         3U * fifoRecordBytes},
+        {FifoTransfer::Sync, 0U, 0U, 0U},
+        {FifoTransfer::Payload, aclsan::SimtFifoRecordOffset(0U, 0U), 2U * fifoCapacity * fifoRecordBytes,
+         fifoStagingBytes},
+        {FifoTransfer::Payload, aclsan::SimtFifoRecordOffset(2U, firstAck), fifoRecordBytes, 3U * fifoRecordBytes},
+        {FifoTransfer::Payload, aclsan::SimtFifoRecordOffset(2U, 0U), 2U * fifoRecordBytes, 2U * fifoRecordBytes},
+        {FifoTransfer::Sync, 0U, 0U, 0U},
+        {FifoTransfer::Ack, aclsan::SimtFifoReadOffset, fifoAckBytes, fifoAckBytes},
+    };
+    std::lock_guard<std::mutex> lock(fifoCopyMutex);
+    EXPECT_EQ(fifoCopy.events, expected);
+}
+
+TEST_F(SimtFifoRuntimeTest, CountsOneLostSlotWhenItReportsMultipleReasons)
+{
+    const uint32_t flags = static_cast<uint32_t>(aclsan::SimtFifoLoss::BeginTimeout) |
+                           static_cast<uint32_t>(aclsan::SimtFifoLoss::EndTimeout);
+    ASSERT_NO_FATAL_FAILURE(StartWrappedFifo(false, flags));
+    bool firstWindowAcked = false;
+    {
+        std::unique_lock<std::mutex> lock(fifoCopyMutex);
+        firstWindowAcked = fifoAcked.wait_for(lock, std::chrono::seconds(5), [] { return !fifoCopy.acks.empty(); });
+    }
+    const auto result = aclsan::CollectTraceStream(nullptr);
+    EXPECT_TRUE(firstWindowAcked);
+    EXPECT_FALSE(result.Complete());
+    EXPECT_EQ(result.droppedRecordCount, 1U);
+    std::lock_guard<std::mutex> lock(fifoCopyMutex);
+    const std::vector<std::array<uint32_t, fifoLanes>> expectedAcks{{firstAck, firstAck, firstAck}, fifoFinalSequences};
+    EXPECT_EQ(fifoCopy.acks, expectedAcks);
+}
+
+TEST(SimtTraceTest, GridSyncCounterRangeIsStrictlyBounded)
+{
+    constexpr uint64_t parameter = 0x120000200020ULL;
+    constexpr uint64_t counter = parameter - 32U;
+    EXPECT_TRUE(aclsan::IsGridSyncCounterAccess(parameter, counter, 8U));
+    EXPECT_TRUE(aclsan::IsGridSyncCounterAccess(parameter, counter + 4U, 4U));
+    EXPECT_FALSE(aclsan::IsGridSyncCounterAccess(parameter, counter - 4U, 4U));
+    EXPECT_FALSE(aclsan::IsGridSyncCounterAccess(parameter, counter + 4U, 8U));
+    EXPECT_FALSE(aclsan::IsGridSyncCounterAccess(parameter + 1U, counter, 8U));
+    EXPECT_FALSE(aclsan::IsGridSyncCounterAccess(0U, counter, 8U));
+}
+
 TEST_F(SimtUbRuntimeTest, MissingMetadataOnSimtLaunchMarksIncompleteWithoutUbRecords)
 {
     Launch(1, 0x10001, 3, false);
@@ -250,12 +617,12 @@ TEST_F(SimtUbRuntimeTest, UbWritesRetainLayoutsAcrossInterleavedLaunches)
     EXPECT_EQ(writes[0].layout.range.bytes, 16U);
     EXPECT_TRUE(dropped.empty());
 }
-TEST_F(SimtUbRuntimeTest, FailedDeviceCopyEmitsIncompleteMarker)
+TEST_F(SimtUbRuntimeTest, FailedDeviceCopyMarksCollectionIncomplete)
 {
-    Launch(1);
-    failCopy = true;
+    // Inject before the worker can drain the launch. A failed scalar-header
+    // transfer stops collection before any UB-specific marker can be emitted.
+    Launch(1, 0x10001, 3, true, false, 1, true);
     EXPECT_FALSE(aclsan::CollectTraceStream(nullptr).Complete());
-    ASSERT_EQ(dropped.size(), 1U);
-    EXPECT_EQ(dropped[0], LaunchId(1));
+    EXPECT_GT(failedCopies.load(), 0U);
 }
 } // namespace

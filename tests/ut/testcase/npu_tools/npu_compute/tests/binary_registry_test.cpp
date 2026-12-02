@@ -228,6 +228,13 @@ bool BuildOriginalPmSamplingInstructionMap(const void*, std::size_t, PmSamplingI
     }
     return true;
 }
+
+// Keep disassembly local so the static library's instrumentation stubs are not linked into this test.
+bool ReadOriginalDisassembly(const void*, std::size_t, std::string&, std::string& diagnostic, DisassemblyDetail)
+{
+    diagnostic = "original disassembly unavailable in the binary registry test";
+    return false;
+}
 } // namespace aclpti::profiling
 
 TEST(NpuComputeBinaryRegistry, RegistersCompanionsAndPreservesOriginalsOnFailure)
