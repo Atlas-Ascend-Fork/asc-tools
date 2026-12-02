@@ -497,6 +497,16 @@ uint64_t L1PaddingReadAlignment(const AclsanDeviceMemoryAccessData& read)
         case InstructionId::CopyCbufToBtF32:
         case InstructionId::CopyCbufToBtS32:
             return L1PaddingLayout::kBiasAlignmentBytes;
+        case InstructionId::Img2ColCbufToCaB8:
+        case InstructionId::Img2ColCbufToCaB16:
+        case InstructionId::Img2ColCbufToCaB32:
+        case InstructionId::Img2ColCbufToCbB8:
+        case InstructionId::Img2ColCbufToCbB16:
+        case InstructionId::Img2ColCbufToCbB32:
+            return read.l1PaddingRowAlignment == kFractalRowAlignment ||
+                           read.l1PaddingRowAlignment == kTransposeB8RowAlignment ?
+                       read.l1PaddingRowAlignment :
+                       0;
         case InstructionId::LoadCbufToCbTransposeB8:
             return kTransposeB8RowAlignment; // Two adjacent 16-row fractals.
         case InstructionId::LoadCbufToCbTransposeB4:
@@ -551,6 +561,12 @@ void AppendSingleL1Padding(
     }
     const auto& nz = write.layout.ndAffine;
     if (!IsSingleL1PaddingLayout(nz)) {
+        return;
+    }
+    if (read.data.l1PaddingRowAlignment != 0 &&
+        (write.address != read.data.l1PaddingSourceBase ||
+         nz.strides[L1PaddingLayout::kColumnBlockAxis] !=
+             int64_t{read.data.l1PaddingSourceRows} * static_cast<int64_t>(kL1PaddingBlockBytes))) {
         return;
     }
 
@@ -1426,9 +1442,14 @@ RegisterDescription DescribeRegister(uint32_t id)
         {"dma_loop1_stride_gm_to_cbuf", "set_loop1_stride_outtol1"},
         {"dma_loop2_stride_gm_to_cbuf", "set_loop2_stride_outtol1"},
         {"set_padding", "set_padding"},
+        {"set_padding_b", "set_padding_b"},
         {"ctrl", "set_ctrl"},
         {"channel_para", "set_channel_para"},
         {"fpc", "set_fpc"},
+        {"fmatrix", "set_fmatrix"},
+        {"fmatrix_b", "set_fmatrix_b"},
+        {"l3d_rpt", "set_l3d_rpt"},
+        {"l3d_rpt_b", "set_l3d_rpt_b"},
     };
     static_assert(std::size(descriptions) == ACLSAN_DEVICE_REGISTER_COUNT);
     return id < std::size(descriptions) ? descriptions[id] : RegisterDescription{"unknown", "unknown"};
@@ -1442,6 +1463,12 @@ const char* ConsumerInstructionName(uint32_t id)
         const char* name;
     };
     static constexpr InstructionName names[] = {
+        {InstructionId::Img2ColCbufToCaB8, "load_l1_to_l0a_3dv2"},
+        {InstructionId::Img2ColCbufToCaB16, "load_l1_to_l0a_3dv2"},
+        {InstructionId::Img2ColCbufToCaB32, "load_l1_to_l0a_3dv2"},
+        {InstructionId::Img2ColCbufToCbB8, "load_l1_to_l0b_3dv2"},
+        {InstructionId::Img2ColCbufToCbB16, "load_l1_to_l0b_3dv2"},
+        {InstructionId::Img2ColCbufToCbB32, "load_l1_to_l0b_3dv2"},
         {InstructionId::LoadGmToCbuf2DV2, "load_gm_to_cbuf_2dv2"},
         {InstructionId::CopyGmToCbufV2, "copy_gm_to_cbuf_v2"},
         {InstructionId::CopyGmToCbufAlignV2B8, "copy_gm_to_cbuf_align_v2"},

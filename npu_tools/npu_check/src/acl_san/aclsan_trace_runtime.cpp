@@ -2730,8 +2730,7 @@ bool UpdateTraceRegisterState(
     } else if (const auto* value = std::get_if<Mte2NzParamField>(&params)) {
         registerState.Update(key, *value);
     } else if (const auto* value = std::get_if<FpcParamField>(&params)) {
-        // FPC is published as a state event; it does not change address reconstruction.
-        (void)value;
+        registerState.Update(key, *value);
     } else if (const auto* value = std::get_if<ChannelParaParamField>(&params)) {
         registerState.Update(key, *value);
     } else if (const auto* value = std::get_if<Loop3ParamField>(&params)) {

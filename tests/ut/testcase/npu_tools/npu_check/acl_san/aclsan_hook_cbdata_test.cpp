@@ -489,6 +489,57 @@ void TestSetPaddingRecordsUpdateLaunchStateAndCallback()
                   "value=0xfedcba9876543210") != std::string::npos);
 }
 
+void TestImg2ColSetterRecordsProduceStateBeforeLoad()
+{
+    ResetCapture();
+    const auto* decoder = aclsan::FindDeviceInstructionDecoder(aclsan::SocVersion::DAV_3510);
+    assert(decoder != nullptr);
+    aclsan::ParsedTraceRecord record{};
+    record.record.category = aclsan::DeviceInstructionCategory::RegisterState;
+    record.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE;
+    record.launchId = 27;
+    record.instrExecId = 1;
+    record.record.instrId = 387;
+    record.record.args[0] = 1 | (1ULL << 16);
+    auto rpt = record;
+    rpt.instrExecId = 2;
+    rpt.record.instrId = 391;
+    rpt.record.args[0] = (1ULL << 16) | (1ULL << 32);
+    auto pad = record;
+    pad.instrExecId = 3;
+    pad.record.instrId = 393;
+    pad.record.args[0] = 0;
+    auto load = record;
+    load.instrExecId = 4;
+    load.record.category = aclsan::DeviceInstructionCategory::MemoryAccess;
+    load.record.pipeline = ACLSAN_DEVICE_PIPE_MTE1;
+    load.record.instrId = 154;
+    load.record.args[0] = 0;
+    load.record.args[2] = 16 | (1ULL << 16);
+    load.record.args[3] =
+        1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (1ULL << 47) | (16ULL << 48);
+
+    aclsan::DispatchTraceRecords({record, rpt, pad, load}, *decoder);
+
+    assert(g_deviceStateCallbackCount == 3);
+    assert(g_deviceStateCallbacks[0].regId == ACLSAN_DEVICE_REGISTER_FMATRIX_B);
+    assert(g_deviceStateCallbacks[1].regId == ACLSAN_DEVICE_REGISTER_L3D_RPT_B);
+    assert(g_deviceStateCallbacks[2].regId == ACLSAN_DEVICE_REGISTER_SET_PADDING_B);
+    assert(g_deviceStateCallbacks[2].value == 0);
+    assert(g_deviceMemoryCallbackCount == 2);
+    const uint64_t dependencies = (UINT64_C(1) << ACLSAN_DEVICE_REGISTER_FMATRIX_B) |
+                                  (UINT64_C(1) << ACLSAN_DEVICE_REGISTER_L3D_RPT_B) |
+                                  (UINT64_C(1) << ACLSAN_DEVICE_REGISTER_SET_PADDING_B);
+    assert(g_deviceMemoryCallbacks[0].regDependencyMask0 == dependencies);
+    assert(g_deviceMemoryCallbacks[1].regDependencyMask0 == dependencies);
+
+    ResetCapture();
+    rpt.record.args[0] = 0;
+    aclsan::DispatchTraceRecords({rpt, load}, *decoder);
+    assert(g_deviceStateCallbackCount == 1);
+    assert(g_deviceMemoryCallbackCount == 0);
+}
+
 void TestRegisterStateCallbackPreservesPackedValue()
 {
     ResetCapture();
@@ -1495,6 +1546,7 @@ TEST(AclsanHookCbdata, Main)
     TestSynchronizeStreamCallbackData();
     TestSynchronizeStreamWithTimeoutCallbackData();
     TestSetPaddingRecordsUpdateLaunchStateAndCallback();
+    TestImg2ColSetterRecordsProduceStateBeforeLoad();
     TestRegisterStateCallbackPreservesPackedValue();
     TestSetL12DDoesNotPublishPersistentRegisterState();
     TestRegisterStatePersistsAcrossTraceSnapshots();
@@ -1575,6 +1627,55 @@ TEST(AclsanHookCbdata, L1ToBtAndFbDispatchSourceReads)
         EXPECT_EQ(access.address, 0x7ff00u);
         EXPECT_EQ(access.layout.range.bytes, id == 167 ? 128u : 64u);
     }
+}
+
+TEST(AclsanHookCbdata, RetainsPaddingBanksAndFpcAcrossTraceBatches)
+{
+    aclsan_test::Boundary boundary;
+    boundary.invokeCallback = &aclsan::CaptureInvokeCallback;
+    const aclsan_test::BoundaryGuard boundaryGuard{boundary};
+    ResetCapture();
+    const auto& decoder = aclsan::dav3510::GetDeviceInstructionDecoder();
+    aclsan::dav3510::Dav3510RegisterStateManager state(99);
+    aclsan::ParsedTraceRecord padding{};
+    padding.launchId = 99;
+    padding.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE;
+    padding.record.instrId = static_cast<uint32_t>(aclsan::InstructionId::SetPadding);
+    padding.record.args[0] = 0x1111;
+
+    auto paddingB = padding;
+    paddingB.record.instrId = static_cast<uint32_t>(aclsan::InstructionId::SetPaddingB);
+    paddingB.record.args[0] = 0x2222;
+    auto fpc = padding;
+    fpc.record.instrId = static_cast<uint32_t>(aclsan::InstructionId::SetFpc);
+    fpc.record.args[0] = UINT64_C(1) << 63;
+
+    aclsan::DispatchTraceRecords({padding}, decoder, nullptr, &state);
+    aclsan::DispatchTraceRecords({paddingB, fpc}, decoder, nullptr, &state);
+    const aclsan::dav3510::Dav3510CoreKey key{padding.blockType, padding.blockId, padding.phyCoreId, padding.deviceId};
+    const auto snapshot = state.Get(key);
+    ASSERT_TRUE(snapshot);
+    ASSERT_TRUE(snapshot->setPadding);
+    ASSERT_TRUE(snapshot->setPaddingB);
+    ASSERT_TRUE(snapshot->fpc);
+    EXPECT_EQ(snapshot->setPadding->value, 0x1111U);
+    EXPECT_EQ(snapshot->setPaddingB->value, 0x2222U);
+    EXPECT_EQ(snapshot->fpc->value, UINT64_C(1) << 63);
+
+    paddingB.record.args[0] = 0;
+    fpc.record.args[0] = 0;
+    aclsan::DispatchTraceRecords({paddingB, fpc}, decoder, nullptr, &state);
+    const auto updated = state.Get(key);
+    ASSERT_TRUE(updated);
+    ASSERT_TRUE(updated->setPadding);
+    ASSERT_TRUE(updated->setPaddingB);
+    ASSERT_TRUE(updated->fpc);
+    EXPECT_EQ(updated->setPadding->value, 0x1111U);
+    EXPECT_EQ(updated->setPaddingB->value, 0U);
+    EXPECT_EQ(updated->fpc->value, 0U);
+
+    state.Reset();
+    EXPECT_FALSE(state.Get(key));
 }
 
 TEST(AclsanHookCbdata, AtomicCtrlReplayPersistsAcrossSnapshotsAndRestoresMode)

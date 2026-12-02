@@ -12,6 +12,7 @@
 
 #include "device_instr/common/device_instr_struct_register.h"
 #include "device_instr/arch/dav_3510/dma_layout.h"
+#include "device_instr/common/instruction_id.h"
 
 #include <array>
 #include <type_traits>
@@ -81,8 +82,16 @@ std::optional<AclsanDeviceRegisterId> RegisterId(const DecodedInstruction& decod
                 return static_cast<AclsanDeviceRegisterId>(
                     static_cast<uint32_t>(ACLSAN_DEVICE_REGISTER_DMA_LOOP1_STRIDE_UBUF_TO_GM) +
                     direction * DMA_STRIDE_LOOP_COUNT + value.loopIndex);
+            } else if constexpr (std::is_same_v<Field, FmatrixParamField>) {
+                return value.instrId == static_cast<uint32_t>(InstructionId::SetFmatrixB) ?
+                           ACLSAN_DEVICE_REGISTER_FMATRIX_B :
+                           ACLSAN_DEVICE_REGISTER_FMATRIX;
+            } else if constexpr (std::is_same_v<Field, L3dRptParamField>) {
+                return value.instrId == static_cast<uint32_t>(InstructionId::SetL3dRptB) ?
+                           ACLSAN_DEVICE_REGISTER_L3D_RPT_B :
+                           ACLSAN_DEVICE_REGISTER_L3D_RPT;
             } else if constexpr (std::is_same_v<Field, SetPaddingParamField>) {
-                return ACLSAN_DEVICE_REGISTER_SET_PADDING;
+                return value.isPaddingB ? ACLSAN_DEVICE_REGISTER_SET_PADDING_B : ACLSAN_DEVICE_REGISTER_SET_PADDING;
             }
             return std::nullopt;
         },
@@ -127,6 +136,17 @@ struct RegisterDependencyVisitor {
                        value.kStep != NO_TRANSFER_COUNT ?
                    RegisterDependencyMask{RegisterBit(ACLSAN_DEVICE_REGISTER_MTE2_SOURCE), 0} :
                    RegisterDependencyMask{};
+    }
+
+    RegisterDependencyMask operator()(const Img2ColParamField& value) const noexcept
+    {
+        return {
+            value.fMatrixControl ?
+                RegisterBit(ACLSAN_DEVICE_REGISTER_FMATRIX_B) | RegisterBit(ACLSAN_DEVICE_REGISTER_L3D_RPT_B) |
+                    RegisterBit(ACLSAN_DEVICE_REGISTER_SET_PADDING_B) :
+                RegisterBit(ACLSAN_DEVICE_REGISTER_FMATRIX) | RegisterBit(ACLSAN_DEVICE_REGISTER_L3D_RPT) |
+                    RegisterBit(ACLSAN_DEVICE_REGISTER_SET_PADDING),
+            0};
     }
 
     template <typename Field>

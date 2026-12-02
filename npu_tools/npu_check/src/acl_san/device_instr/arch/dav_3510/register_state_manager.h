@@ -48,6 +48,8 @@ struct Dav3510CoreRegisterState {
     std::array<std::array<std::optional<DmaLoopStrideParamField>, DMA_STRIDE_LOOP_COUNT>, DMA_DIRECTION_COUNT>
         dmaLoopStrides{};
     std::optional<SetPaddingParamField> setPadding;
+    std::optional<SetPaddingParamField> setPaddingB;
+    std::optional<FpcParamField> fpc; // Latest write operand, including the UnitFlag clear bit.
 };
 
 class Dav3510RegisterStateManager final {
@@ -70,6 +72,7 @@ public:
     void Update(const Dav3510CoreKey& key, const DmaLoopSizeParamField& params) noexcept;
     void Update(const Dav3510CoreKey& key, const DmaLoopStrideParamField& params) noexcept;
     void Update(const Dav3510CoreKey& key, const SetPaddingParamField& params) noexcept;
+    void Update(const Dav3510CoreKey& key, const FpcParamField& params) noexcept;
     std::optional<Dav3510CoreRegisterState> Get(const Dav3510CoreKey& key) const noexcept;
     uint64_t GetLaunchId() const noexcept;
     void Reset() noexcept;

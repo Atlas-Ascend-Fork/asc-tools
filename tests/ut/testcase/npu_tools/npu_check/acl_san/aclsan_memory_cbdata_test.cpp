@@ -1610,6 +1610,8 @@ TEST(AclsanMemoryCbdata, LocalConversionPreservesMissingRegisterCause)
     field.instrId = RawInstructionId(InstructionId::Img2ColCbufToCaB16);
     field.mExtension = 16;
     field.kExtension = 16;
+    field.channelSize = 16;
+    field.filterWidth = field.filterHeight = 1;
     aclsan::MemoryRegisterState state{};
     auto result = aclsan::MemoryFieldToCbdataConverter{{}, state}.Convert(field);
     EXPECT_EQ(result.status, aclsan::MemoryCbdataStatus::MISSING_REGISTER_STATE);
@@ -1653,7 +1655,12 @@ TEST(AclsanMemoryCbdata, Img2ColB8HalfC0UsesCompactDilatedSourceAndFullDestinati
     EXPECT_EQ(write.accessMode, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE);
     EXPECT_EQ(write.layout.range.bytes, 1024U);
     field.kExtension = 48;
-    EXPECT_EQ(converter.Convert(field).status, aclsan::MemoryCbdataStatus::PARTIAL_COVERAGE);
+    const auto tail = converter.Convert(field);
+    ASSERT_EQ(tail.status, aclsan::MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(tail.data.size(), 49U);
+    EXPECT_EQ(tail.data[2].address, 256U);
+    EXPECT_EQ(tail.data[3].address, 16U);
+    EXPECT_EQ(tail.data.back().layout.range.bytes, 1024U);
 }
 
 TEST(AclsanMemoryCbdata, Img2ColB16RoundedMTileReadsValidTailPixels)

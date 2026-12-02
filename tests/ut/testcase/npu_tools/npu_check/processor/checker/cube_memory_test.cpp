@@ -26,7 +26,7 @@ using namespace aclsan;
 
 void EmitCubeTrace(
     npucheck::Initcheck& checker, npucheck::CheckerReportList& reports, uint64_t launchId, uint64_t instruction,
-    uint32_t id, const std::array<uint64_t, 4>& args, uint32_t pipe)
+    uint32_t id, const std::array<uint64_t, 4>& args, uint32_t pipe, const MemoryRegisterState& registers = {})
 {
     ParsedTraceRecord parsed{};
     parsed.record.instrId = id;
@@ -38,7 +38,12 @@ void EmitCubeTrace(
     parsed.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE;
     const auto decoded = dav3510::GetDeviceInstructionDecoder().decode(parsed.record);
     ASSERT_TRUE(decoded);
-    const auto callback = TranslateDecodedTraceToCallbackData(parsed, *decoded);
+    if (const auto state = MakeRegisterStateData(parsed, *decoded)) {
+        ASSERT_TRUE(
+            checker.OnCallback(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_STATE, &*state, reports));
+        return;
+    }
+    const auto callback = TranslateDecodedTraceToCallbackData(parsed, *decoded, registers);
     ASSERT_TRUE(callback);
     if (const auto* accesses = std::get_if<DeviceMemoryAccessDataList>(&*callback)) {
         for (const auto& access : *accesses)
@@ -612,6 +617,9 @@ TEST(CubeMemoryInitcheck, Mte1WarnsForL1PaddingAndErrorsForReadsBeyondThePaddedL
         bool reuse = false;
     };
     using npucheck::ReportSeverity;
+    constexpr uint64_t matrixWindow = 1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36);
+    constexpr uint64_t transpose = 1ULL << 46;
+    constexpr auto id = [](InstructionId instruction) { return static_cast<uint32_t>(instruction); };
     for (bool managed : {false, true}) {
         for (const auto& c : {
                  Case{
@@ -646,6 +654,25 @@ TEST(CubeMemoryInitcheck, Mte1WarnsForL1PaddingAndErrorsForReadsBeyondThePaddedL
                  Case{
                      77, 143, 30, 70, 32, 1, 0, (2ULL << 32) | (4ULL << 40), 2 | (2ULL << 16), 1216,
                      ReportSeverity::ERROR},
+                 Case{
+                     77, id(InstructionId::Img2ColCbufToCaB8), 30, 40, 32, 1, 0, (32ULL << 16) | 64,
+                     matrixWindow | (64ULL << 48), 128, ReportSeverity::WARNING},
+                 Case{
+                     77, id(InstructionId::Img2ColCbufToCaB8), 40, 30, 64, 1, 0, (64ULL << 16) | 32,
+                     matrixWindow | transpose | (32ULL << 48), 768, ReportSeverity::WARNING},
+                 Case{
+                     77, id(InstructionId::Img2ColCbufToCbB8), 40, 70, 64, 1, 0, (64ULL << 16) | 96,
+                     matrixWindow | (96ULL << 48), 2304, ReportSeverity::WARNING},
+                 Case{
+                     78, id(InstructionId::Img2ColCbufToCbB16), 40, 70, 48, 2, 0, (48ULL << 16) | 80,
+                     matrixWindow | (80ULL << 48), 1280, ReportSeverity::WARNING},
+                 Case{
+                     79, id(InstructionId::Img2ColCbufToCbB32), 40, 70, 48, 4, 0, (48ULL << 16) | 72,
+                     matrixWindow | (72ULL << 48), 2304, ReportSeverity::WARNING},
+                 // The second C0 has no producer. Its bytes must still report an error.
+                 Case{
+                     77, id(InstructionId::Img2ColCbufToCaB8), 30, 32, 32, 1, 0, (32ULL << 16) | 64,
+                     matrixWindow | (64ULL << 48), 1088, ReportSeverity::ERROR},
              }) {
             SCOPED_TRACE(c.readId);
             SCOPED_TRACE(managed);
@@ -703,6 +730,10 @@ TEST(CubeMemoryInitcheck, Mte1WarnsForL1PaddingAndErrorsForReadsBeyondThePaddedL
                 parsed.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE;
                 const auto decoded = dav3510::GetDeviceInstructionDecoder().decode(parsed.record);
                 ASSERT_TRUE(decoded);
+                if (const auto reg = MakeRegisterStateData(parsed, *decoded)) {
+                    ASSERT_TRUE(send(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_STATE, &*reg, reports));
+                    return;
+                }
                 const auto callback = TranslateDecodedTraceToCallbackData(parsed, *decoded, state);
                 ASSERT_TRUE(callback);
                 if (const auto* accesses = std::get_if<DeviceMemoryAccessDataList>(&*callback)) {
@@ -722,6 +753,21 @@ TEST(CubeMemoryInitcheck, Mte1WarnsForL1PaddingAndErrorsForReadsBeyondThePaddedL
             }
             emit(440, ACLSAN_DEVICE_PIPE_SCALAR, {ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_PIPE_MTE1, 0, 0});
             emit(442, ACLSAN_DEVICE_PIPE_SCALAR, {ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_PIPE_MTE1, 0, 0});
+            if (const auto readId = static_cast<InstructionId>(c.readId);
+                IsImg2ColToL0A(readId) || readId == InstructionId::Img2ColCbufToCbB8 ||
+                readId == InstructionId::Img2ColCbufToCbB16 || readId == InstructionId::Img2ColCbufToCbB32) {
+                constexpr auto fmatrix = InstructionId::SetFmatrix;
+                constexpr auto repeat = InstructionId::SetL3dRpt;
+                const uint16_t dstStride =
+                    (c.config1 & transpose) != 0 || !IsImg2ColToL0A(static_cast<InstructionId>(c.readId)) ?
+                        (c.config0 & 0xffff) / 16 :
+                        c.paddedRows / 16;
+                state.fmatrix[0] = FmatrixParamField{id(fmatrix), static_cast<uint16_t>(c.paddedRows), 1};
+                state.l3dRpt[0] = L3dRptParamField{id(repeat), 0, 1, false, dstStride, 0};
+                emit(id(fmatrix), ACLSAN_DEVICE_PIPE_SCALAR, {c.paddedRows | (1ULL << 16), 0, 0, 0});
+                emit(id(repeat), ACLSAN_DEVICE_PIPE_SCALAR, {(1ULL << 16) | (uint64_t{dstStride} << 32), 0, 0, 0});
+                emit(id(InstructionId::SetPadding), ACLSAN_DEVICE_PIPE_SCALAR, {0, 0, 0, 0});
+            }
             emit(c.readId, ACLSAN_DEVICE_PIPE_MTE1, {0, c.readOffset, c.config0, c.config1});
             AclsanOperatorExecutionData completion{};
             completion.common = {ACLSAN_API_VERSION, sizeof(completion), nullptr, 0, launch.launchId};
@@ -1294,7 +1340,226 @@ TEST(CubeMemory, Img2ColPaddingIsSynthesizedAndDestinationOffsetIsChecked)
     EXPECT_EQ(r.requiredRegisterInstructionId, 391u);
 }
 
-TEST(CubeMemory, Img2ColRejectsUnverifiedChannelPackingAndRepeatedWindows)
+TEST(CubeMemory, Img2ColRptKeepsHighBitsInDestinationAddresses)
+{
+    for (size_t bank : {0U, 1U}) {
+        AclsanRawTraceRecord raw{};
+        raw.instrId = 390 + bank;
+        raw.args[0] = (1ULL << 16) | (0x102ULL << 32) | (0x1234ULL << 48);
+        const auto decoded = dav3510::GetDeviceInstructionDecoder().decode(raw);
+        ASSERT_TRUE(decoded);
+        MemoryRegisterState registers{};
+        registers.fmatrix[bank] = FmatrixParamField{386, 4, 4};
+        registers.l3dRpt[bank] = std::get<L3dRptParamField>(decoded->params);
+        const uint64_t config = 1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) |
+                                (uint64_t(bank) << 47) | (32ULL << 48);
+        const auto result = ConvertRaw(154, {0, 0, 32 | (16ULL << 16), config}, registers);
+        ASSERT_EQ(result.status, MemoryCbdataStatus::SUCCESS);
+        const auto& write = result.data.back();
+        EXPECT_EQ(write.address, 0x1234ULL * 512);
+        ASSERT_EQ(write.layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+        EXPECT_EQ(write.layout.blockRepeat.repeatStride, 0x102 * 512);
+    }
+}
+
+TEST(CubeMemory, Img2ColL0ADocumentedNoOpsSkipMemoryAccesses)
+{
+    const uint64_t config = 1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (16ULL << 48);
+    const uint64_t length = 16 | (16ULL << 16);
+    for (const auto& [extents, fields] : std::array<std::pair<uint64_t, uint64_t>, 5>{{
+             {16, config},
+             {16ULL << 16, config},
+             {length, config & ~(0xffffULL << 48)},
+             {length, config & ~(1ULL << 12)},
+             {length, config & ~(1ULL << 20)},
+         }}) {
+        const auto result = ConvertRaw(154, {0, 0, extents, fields});
+        EXPECT_EQ(result.status, MemoryCbdataStatus::NO_ACCESS);
+        EXPECT_TRUE(result.data.empty());
+    }
+
+    MemoryRegisterState registers{};
+    registers.l3dRpt[0] = L3dRptParamField{390, 0, 1};
+    registers.l3dRpt[1] = L3dRptParamField{391};
+    const auto zeroRepeat = ConvertRaw(154, {0, 0, length, config | (1ULL << 47)}, registers);
+    EXPECT_EQ(zeroRepeat.status, MemoryCbdataStatus::NO_ACCESS);
+    EXPECT_TRUE(zeroRepeat.data.empty());
+    registers.fmatrix[0] = FmatrixParamField{386, 256, 256};
+    for (const auto& [field, size] : {std::pair{12, 44}, std::pair{20, 45}}) {
+        const auto extendedFilter = (config & ~(1ULL << field)) | (1ULL << size);
+        EXPECT_EQ(ConvertRaw(154, {0, 0, length, extendedFilter}, registers).status, MemoryCbdataStatus::SUCCESS);
+    }
+}
+
+TEST(CubeMemoryInitcheck, Img2ColL0ARequiresAllRegistersInSelectedBank)
+{
+    for (uint32_t bank : {0U, 1U}) {
+        SCOPED_TRACE(bank);
+        npucheck::Initcheck checker;
+        npucheck::CheckerReportList reports;
+        uint64_t instruction = 0;
+        const uint64_t config = 1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) |
+                                (uint64_t(bank) << 47) | (16ULL << 48);
+        const uint64_t matrix = 4 | (4ULL << 16);
+        const uint64_t repeat = (1ULL << 16) | (1ULL << 32);
+        const auto writeRegister = [&](uint32_t id, uint64_t value) {
+            EmitCubeTrace(checker, reports, 1, ++instruction, id, {value}, ACLSAN_DEVICE_PIPE_SCALAR);
+        };
+        const auto load = [&](const MemoryRegisterState& registers) {
+            EmitCubeTrace(
+                checker, reports, 1, ++instruction, 154, {0, 0, 16 | (16ULL << 16), config}, ACLSAN_DEVICE_PIPE_MTE1,
+                registers);
+        };
+        writeRegister(386 + (1 - bank), matrix);
+        writeRegister(390 + (1 - bank), repeat);
+        writeRegister(392 + (1 - bank), 0);
+        load({});
+        ASSERT_EQ(reports.size(), 3U);
+        std::set<std::string> names;
+        for (const auto& entry : reports) {
+            const auto& report = std::get<npucheck::NpuCheckInitcheckReport>(entry);
+            names.insert(report.registerName);
+            EXPECT_EQ(report.consumerInstruction, "load_l1_to_l0a_3dv2");
+        }
+        const std::set<std::string> expected = bank == 0 ?
+                                                   std::set<std::string>{"fmatrix", "l3d_rpt", "set_padding"} :
+                                                   std::set<std::string>{"fmatrix_b", "l3d_rpt_b", "set_padding_b"};
+        EXPECT_EQ(names, expected);
+
+        reports.clear();
+        writeRegister(386 + bank, matrix);
+        writeRegister(390 + bank, repeat);
+        MemoryRegisterState registers{};
+        registers.fmatrix[bank] = FmatrixParamField{386 + bank, 4, 4};
+        registers.l3dRpt[bank] = L3dRptParamField{390 + bank, 0, 1, false, 1};
+        load(registers);
+        ASSERT_EQ(reports.size(), 1U);
+        EXPECT_EQ(
+            std::get<npucheck::NpuCheckInitcheckReport>(reports.front()).registerName,
+            bank == 0 ? "set_padding" : "set_padding_b");
+        reports.clear();
+        writeRegister(392 + bank, 0);
+        load(registers);
+        EXPECT_TRUE(reports.empty());
+    }
+}
+
+TEST(CubeMemory, Img2ColL0AReadsC1PlanesInKernelOrder)
+{
+    MemoryRegisterState state{};
+    state.fmatrix[0] = FmatrixParamField{386, 5, 4};
+    state.l3dRpt[0] = L3dRptParamField{390, 0, 1, false, 3, 1};
+    // K starts at the second filter tap in C1=0 and continues at the first tap in C1=1.
+    const uint64_t config = 1 | (1ULL << 6) | (2ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (32ULL << 48);
+    const auto result = ConvertRaw(154, {0x200, 0x100, 32 | (16ULL << 16) | (16ULL << 32), config}, state);
+    ASSERT_EQ(result.status, MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(result.data.size(), 33U);
+    EXPECT_EQ(result.data[0].address, 0x120U);
+    EXPECT_EQ(result.data[1].address, 0x380U);
+    EXPECT_EQ(result.data[30].address, 0x360U);
+    EXPECT_EQ(result.data[31].address, 0x5c0U);
+    const auto& write = result.data.back();
+    EXPECT_EQ(write.memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_L0A);
+    EXPECT_EQ(write.address, 0x400U);
+    ASSERT_EQ(write.layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+    EXPECT_EQ(write.layout.blockRepeat.blockSize, 512U);
+    EXPECT_EQ(write.layout.blockRepeat.repeatTimes, 2U);
+    EXPECT_EQ(write.layout.blockRepeat.repeatStride, 1536);
+}
+
+TEST(CubeMemory, Img2ColL0ATailWritesWholeFractals)
+{
+    MemoryRegisterState state{};
+    state.fmatrix[0] = FmatrixParamField{386, 5, 5, 0, 0, 0, 1};
+    state.l3dRpt[0] = L3dRptParamField{390, 0, 1, false, 3, 0};
+    const uint64_t config = 1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (32ULL << 48);
+    const auto result = ConvertRaw(154, {0, 0, 23 | (25ULL << 16), config}, state);
+    ASSERT_EQ(result.status, MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(result.data.size(), 51U);
+    EXPECT_EQ(result.data[48].address, 768U);
+    EXPECT_EQ(result.data[49].address, 1568U);
+    EXPECT_EQ(result.data[49].layout.range.bytes, 14U);
+    const auto& write = result.data.back();
+    ASSERT_EQ(write.layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+    EXPECT_EQ(write.layout.blockRepeat.blockSize, 1024U);
+    EXPECT_EQ(write.layout.blockRepeat.repeatTimes, 2U);
+    EXPECT_EQ(write.layout.blockRepeat.repeatStride, 1536);
+}
+
+TEST(CubeMemory, Img2ColL0ARoundsTailFromUnalignedMStart)
+{
+    MemoryRegisterState state{};
+    state.fmatrix[0] = FmatrixParamField{386, 8, 6};
+    state.l3dRpt[0] = L3dRptParamField{390, 0, 1, false, 3, 1};
+    const uint64_t config = 1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (8ULL << 48);
+    const auto result = ConvertRaw(422, {0, 0, 8 | (8ULL << 16) | (39ULL << 48), config}, state);
+    ASSERT_EQ(result.status, MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(result.data.size(), 10U);
+    EXPECT_EQ(result.data[0].address, 1248U);
+    EXPECT_EQ(result.data[8].address, 1504U);
+    EXPECT_EQ(result.data[9].address, 512U);
+    EXPECT_EQ(result.data[9].layout.range.bytes, 512U);
+}
+
+TEST(CubeMemory, Img2ColL0AUsesCompactChannelsInLastC1Plane)
+{
+    MemoryRegisterState state{};
+    state.fmatrix[0] = FmatrixParamField{386, 5, 5};
+    state.l3dRpt[0] = L3dRptParamField{390, 0, 1, false, 1, 0};
+    const uint64_t config = 1 | (1ULL << 6) | (2ULL << 12) | (2ULL << 20) | (1ULL << 28) | (1ULL << 36) | (20ULL << 48);
+    const auto result = ConvertRaw(154, {0, 0, 16 | (16ULL << 16) | (64ULL << 32), config}, state);
+    ASSERT_EQ(result.status, MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(result.data.size(), 65U);
+    EXPECT_EQ(result.data[0].address, 800U);
+    EXPECT_EQ(result.data[1].address, 808U);
+    EXPECT_EQ(result.data[2].address, 840U);
+    EXPECT_EQ(result.data[3].address, 848U);
+    EXPECT_EQ(result.data[63].address, 992U);
+    EXPECT_EQ(result.data[63].layout.range.bytes, 8U);
+    EXPECT_EQ(result.data.back().layout.range.bytes, 512U);
+}
+
+TEST(CubeMemory, Img2ColL0ATransposePreservesUnwrittenBytes)
+{
+    MemoryRegisterState state{};
+    state.fmatrix[0] = FmatrixParamField{386, 4, 4};
+    state.l3dRpt[0] = L3dRptParamField{390, 0, 1, false, 3, 0};
+    const uint64_t config = 1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (1ULL << 46);
+    const auto b8 = ConvertRaw(153, {0, 0, 27 | (15ULL << 16), config | (32ULL << 48)}, state);
+    ASSERT_EQ(b8.status, MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(b8.data.size(), 17U);
+    ASSERT_EQ(b8.data.back().layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+    EXPECT_EQ(b8.data.back().layout.blockRepeat.blockSize, 16U);
+    EXPECT_EQ(b8.data.back().layout.blockRepeat.repeatTimes, 32U);
+    EXPECT_EQ(b8.data.back().layout.blockRepeat.repeatStride, 32);
+
+    state.fmatrix[0] = FmatrixParamField{386, 8, 6};
+    state.l3dRpt[0]->dstOffset = 1;
+    const auto b8WithFullColumn = ConvertRaw(153, {0, 0, 27 | (47ULL << 16), config | (32ULL << 48)}, state);
+    ASSERT_EQ(b8WithFullColumn.status, MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(b8WithFullColumn.data.size(), 50U);
+    const auto& fullColumn = b8WithFullColumn.data[48];
+    ASSERT_EQ(fullColumn.layoutKind, ACLSAN_MEM_LAYOUT_RANGE);
+    EXPECT_EQ(fullColumn.address, 512U);
+    EXPECT_EQ(fullColumn.layout.range.bytes, 1024U);
+    const auto& tailColumn = b8WithFullColumn.data[49];
+    ASSERT_EQ(tailColumn.layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+    EXPECT_EQ(tailColumn.address, 2048U);
+    EXPECT_EQ(tailColumn.layout.blockRepeat.blockSize, 16U);
+    EXPECT_EQ(tailColumn.layout.blockRepeat.repeatTimes, 32U);
+    EXPECT_EQ(tailColumn.layout.blockRepeat.repeatStride, 32);
+
+    const auto b32 = ConvertRaw(422, {0, 0, 7 | (15ULL << 16), config | (8ULL << 48)}, state);
+    ASSERT_EQ(b32.status, MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(b32.data.size(), 17U);
+    ASSERT_EQ(b32.data.back().layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+    EXPECT_EQ(b32.data.back().address, 512U);
+    EXPECT_EQ(b32.data.back().layout.blockRepeat.blockSize, 256U);
+    EXPECT_EQ(b32.data.back().layout.blockRepeat.repeatTimes, 2U);
+    EXPECT_EQ(b32.data.back().layout.blockRepeat.repeatStride, 1536);
+}
+
+TEST(CubeMemory, Img2ColL0BReadsMultipleChannelPlanesAndAlwaysTransposes)
 {
     MemoryRegisterState state{};
     auto& fmatrix = state.fmatrix[0].emplace();
@@ -1302,13 +1567,134 @@ TEST(CubeMemory, Img2ColRejectsUnverifiedChannelPackingAndRepeatedWindows)
     fmatrix.height = 4;
     auto& repeat = state.l3dRpt[0].emplace();
     repeat.repeatTimes = 1;
-    repeat.dstStride = 1;
+    repeat.dstStride = 3;
     const uint64_t config = 1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (32ULL << 48);
-    auto r = ConvertRaw(154, {0, 0, 16 | (16ULL << 16), config}, state);
-    EXPECT_EQ(r.status, MemoryCbdataStatus::PARTIAL_COVERAGE);
-    state.l3dRpt[0]->repeatTimes = 2;
-    r = ConvertRaw(153, {0, 0, 32 | (16ULL << 16), config}, state);
-    EXPECT_EQ(r.status, MemoryCbdataStatus::PARTIAL_COVERAGE);
+    for (uint64_t transpose : {0ULL, 1ULL}) {
+        const auto result = ConvertRaw(155, {0, 0, 32 | (16ULL << 16), config | (transpose << 46)}, state);
+        ASSERT_EQ(result.status, MemoryCbdataStatus::SUCCESS);
+        ASSERT_EQ(result.data.size(), 33U);
+        EXPECT_EQ(result.data[1].address, 512U);
+        EXPECT_EQ(result.data.back().memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_L0B);
+        ASSERT_EQ(result.data.back().layoutKind, ACLSAN_MEM_LAYOUT_RANGE);
+        EXPECT_EQ(result.data.back().layout.range.bytes, 1024U);
+    }
+}
+
+TEST(CubeMemory, Img2ColL0ARepeatsMWindows)
+{
+    MemoryRegisterState state{};
+    state.fmatrix[0] = FmatrixParamField{386, 16, 8};
+    state.l3dRpt[0] = L3dRptParamField{390, 2, 3, false, 4, 1};
+    const uint64_t config = 1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (32ULL << 48);
+    for (bool transpose : {false, true}) {
+        SCOPED_TRACE(transpose);
+        const auto result = ConvertRaw(154, {0, 0, 32 | (16ULL << 16), config | (uint64_t(transpose) << 46)}, state);
+        ASSERT_EQ(result.status, MemoryCbdataStatus::SUCCESS);
+        ASSERT_EQ(result.data.size(), 97U);
+        for (size_t rep = 0; rep < 3; ++rep) {
+            EXPECT_EQ(result.data[rep * 32].address, rep * 1024U);
+            EXPECT_EQ(result.data[rep * 32 + 31].address, 4576U + rep * 1024U);
+        }
+        const auto& write = result.data.back();
+        EXPECT_EQ(write.memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_L0A);
+        EXPECT_EQ(write.address, 512U);
+        ASSERT_EQ(write.layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+        EXPECT_EQ(write.layout.blockRepeat.blockSize, transpose ? 1024U : 1536U);
+        EXPECT_EQ(write.layout.blockRepeat.repeatTimes, transpose ? 3U : 2U);
+        EXPECT_EQ(write.layout.blockRepeat.repeatStride, 2048);
+    }
+}
+
+TEST(CubeMemory, Img2ColL0ARepeatsKWindowsFromSelectedBank)
+{
+    MemoryRegisterState state{};
+    state.fmatrix[1] = FmatrixParamField{387, 16, 8};
+    state.l3dRpt[1] = L3dRptParamField{391, 2, 2, true, 4, 1};
+    const uint64_t config =
+        1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (1ULL << 47) | (64ULL << 48);
+    const auto result = ConvertRaw(154, {0, 0, 16 | (32ULL << 16), config}, state);
+    ASSERT_EQ(result.status, MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(result.data.size(), 65U);
+    EXPECT_EQ(result.data[0].address, 0U);
+    EXPECT_EQ(result.data[31].address, 992U);
+    EXPECT_EQ(result.data[32].address, 8192U);
+    EXPECT_EQ(result.data[63].address, 9184U);
+    const auto& write = result.data.back();
+    EXPECT_EQ(write.memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_L0A);
+    EXPECT_EQ(write.address, 512U);
+    ASSERT_EQ(write.layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+    EXPECT_EQ(write.layout.blockRepeat.blockSize, 1024U);
+    EXPECT_EQ(write.layout.blockRepeat.repeatTimes, 2U);
+    EXPECT_EQ(write.layout.blockRepeat.repeatStride, 2048);
+}
+
+TEST(CubeMemory, Img2ColL0ATransposePacksB8MRepeatsBeforeWritingTail)
+{
+    MemoryRegisterState state{};
+    state.fmatrix[0] = FmatrixParamField{386, 16, 8};
+    state.l3dRpt[0] = L3dRptParamField{390, 2, 3, false, 4, 1};
+    const uint64_t config =
+        1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (1ULL << 46) | (32ULL << 48);
+    const auto result = ConvertRaw(153, {0, 0, 32 | (16ULL << 16), config}, state);
+    ASSERT_EQ(result.status, MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(result.data.size(), 50U);
+    EXPECT_EQ(result.data[0].address, 0U);
+    EXPECT_EQ(result.data[16].address, 1024U);
+    EXPECT_EQ(result.data[32].address, 2048U);
+    const auto& fullColumn = result.data[48];
+    EXPECT_EQ(fullColumn.address, 512U);
+    ASSERT_EQ(fullColumn.layoutKind, ACLSAN_MEM_LAYOUT_RANGE);
+    EXPECT_EQ(fullColumn.layout.range.bytes, 1024U);
+    const auto& tailColumn = result.data[49];
+    EXPECT_EQ(tailColumn.address, 2560U);
+    ASSERT_EQ(tailColumn.layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+    EXPECT_EQ(tailColumn.layout.blockRepeat.blockSize, 16U);
+    EXPECT_EQ(tailColumn.layout.blockRepeat.repeatTimes, 32U);
+    EXPECT_EQ(tailColumn.layout.blockRepeat.repeatStride, 32);
+}
+
+TEST(CubeMemory, Img2ColL0ATransposePacksB32KRepeatsBeforeWritingTail)
+{
+    MemoryRegisterState state{};
+    state.fmatrix[0] = FmatrixParamField{386, 16, 8};
+    state.l3dRpt[0] = L3dRptParamField{390, 1, 3, true, 4, 1};
+    const uint64_t config =
+        1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (1ULL << 46) | (32ULL << 48);
+    const auto result = ConvertRaw(422, {0, 0, 8 | (16ULL << 16), config}, state);
+    ASSERT_EQ(result.status, MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(result.data.size(), 49U);
+    EXPECT_EQ(result.data[0].address, 0U);
+    EXPECT_EQ(result.data[16].address, 4096U);
+    EXPECT_EQ(result.data[32].address, 8192U);
+    const auto& write = result.data.back();
+    EXPECT_EQ(write.memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_L0A);
+    EXPECT_EQ(write.address, 512U);
+    ASSERT_EQ(write.layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+    EXPECT_EQ(write.layout.blockRepeat.blockSize, 768U);
+    EXPECT_EQ(write.layout.blockRepeat.repeatTimes, 2U);
+    EXPECT_EQ(write.layout.blockRepeat.repeatStride, 2048);
+}
+
+TEST(CubeMemoryRegression, Img2ColL0APreservesReadsAndWritesBeyond4096Descriptors)
+{
+    MemoryRegisterState state{};
+    state.fmatrix[0] = FmatrixParamField{386, 19, 19};
+    state.l3dRpt[0] = L3dRptParamField{390, 0, 1, false, 16, 0};
+    const uint64_t config = 1 | (1ULL << 6) | (4ULL << 12) | (4ULL << 20) | (1ULL << 28) | (1ULL << 36) | (4ULL << 48);
+    const auto result = ConvertRaw(153, {0, 0, 64 | (256ULL << 16), config}, state);
+    ASSERT_EQ(result.status, MemoryCbdataStatus::SUCCESS);
+    ASSERT_EQ(result.data.size(), 4097U);
+    const auto& lastRead = result.data[4095];
+    EXPECT_EQ(lastRead.memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_L1);
+    EXPECT_EQ(lastRead.address, 1440U);
+    EXPECT_EQ(lastRead.layout.range.bytes, 4U);
+    const auto& write = result.data.back();
+    EXPECT_EQ(write.memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_L0A);
+    EXPECT_EQ(write.address, 0U);
+    ASSERT_EQ(write.layoutKind, ACLSAN_MEM_LAYOUT_RANGE);
+    EXPECT_EQ(write.layout.range.bytes, 16384U);
+    EXPECT_EQ(write.accessCount, 4097U);
+    EXPECT_EQ(write.accessIndex, 4096U);
 }
 
 TEST(CubeMemory, Img2ColDilationAndTransposePreserveSourceSetButChangeDestinationLayout)
@@ -1472,7 +1858,7 @@ TEST(CubeMemoryRegression, MissingAtomicConfigurationStillChecksGmAccesses)
     }
 }
 
-TEST(CubeMemoryRegression, Img2ColZeroRepeatCannotClaimExactCoverage)
+TEST(CubeMemoryRegression, Img2ColL0AZeroRepeatIsNoAccess)
 {
     aclsan::MemoryRegisterState state{};
     auto& fmatrix = state.fmatrix[0].emplace();
@@ -1483,7 +1869,8 @@ TEST(CubeMemoryRegression, Img2ColZeroRepeatCannotClaimExactCoverage)
     repeat.dstStride = 1;
     const uint64_t config = 1 | (1ULL << 6) | (1ULL << 12) | (1ULL << 20) | (1ULL << 28) | (1ULL << 36) | (16ULL << 48);
     auto result = ConvertRaw(154, {0, 0, 16 | (16ULL << 16), config}, state);
-    EXPECT_EQ(result.status, aclsan::MemoryCbdataStatus::PARTIAL_COVERAGE);
+    EXPECT_EQ(result.status, aclsan::MemoryCbdataStatus::NO_ACCESS);
+    EXPECT_TRUE(result.data.empty());
 }
 
 TEST(CubeMemory, Img2ColRegisterFieldsDecodeExplicitly)
@@ -1515,8 +1902,8 @@ TEST(CubeMemory, Img2ColRegisterFieldsDecodeExplicitly)
         EXPECT_EQ(fields.repeatStride, 0x5678u);
         EXPECT_EQ(fields.repeatTimes, 0x34u);
         EXPECT_TRUE(fields.repeatAlongK);
-        EXPECT_EQ(fields.dstStride, 0x12u);
-        EXPECT_EQ(fields.dstOffset, 0xABu);
+        EXPECT_EQ(fields.dstStride, 0xCD12u);
+        EXPECT_EQ(fields.dstOffset, 0xEFABu);
     }
 }
 
