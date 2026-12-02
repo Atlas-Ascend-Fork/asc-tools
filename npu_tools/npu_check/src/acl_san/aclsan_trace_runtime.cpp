@@ -67,7 +67,7 @@ namespace {
 constexpr size_t TRACE_GLOBAL_BUDGET = SIZE_MAX;
 constexpr size_t SIMT_TRACE_GLOBAL_BUDGET = SIZE_MAX;
 constexpr size_t SIMT_TRACE_LAUNCH_BUDGET = SIZE_MAX;
-constexpr size_t SIMT_TRACE_BATCH_LIMIT = 256U;
+constexpr uint32_t SIMT_TRACE_SLOTS_PER_BATCH = 256U;
 constexpr size_t TRACE_SLOT_RECORD_LIMIT = SIZE_MAX;
 constexpr uint32_t TRACE_ENQUEUE_FAILURE_LIMIT = 3U;
 constexpr int32_t TRACE_SYNC_ATTEMPT_LIMIT = 3;
@@ -96,10 +96,12 @@ struct SimtFifoBatch {
 struct SimtFifoCore {
     std::array<AclsanSimtFifoWriteControl, ASCSAN_SIMT_THREADS_PER_CORE> controls{};
     std::array<uint32_t, ASCSAN_SIMT_THREADS_PER_CORE> lastWrite{};
-    std::array<uint32_t, ASCSAN_SIMT_THREADS_PER_CORE> lastDropped{};
+    std::array<uint32_t, ASCSAN_SIMT_THREADS_PER_CORE> lastLossFlags{};
     std::array<uint32_t, ASCSAN_SIMT_THREADS_PER_CORE> copied{};
     std::array<uint32_t, ASCSAN_SIMT_THREADS_PER_CORE> acked{};
     std::array<uint32_t, ASCSAN_SIMT_THREADS_PER_CORE> dispatched{};
+    // Filled by each lane BEGIN, never inferred from a user access address.
+    std::array<uint64_t, ASCSAN_SIMT_THREADS_PER_CORE> parameterBases{};
 };
 
 struct SimtFifo {
@@ -113,10 +115,21 @@ struct SimtFifo {
     uint64_t writes = 0;
     uint64_t copied = 0;
     uint64_t dropped = 0;
+    uint64_t deviceLossSlots = 0;
+    std::array<uint64_t, SIMT_FIFO_LOSS_FLAG_COUNT> lossSlotsByReason{};
+    uint64_t missingBegin = 0;
+    uint64_t malformed = 0;
+    uint64_t gmTranslationLoss = 0;
+    uint64_t ubTranslationLoss = 0;
+    bool incompleteBoundaries = false;
+    bool missingUbLayout = false;
+    bool lossLogged = false;
     bool sawGmLoss = false;
     bool sawUbLoss = false;
     bool sawMemory = false;
-    uint32_t nextSlot = 0;
+    // D2H may still own this storage while the copy stream is quarantined.
+    std::vector<AclsanSimtRawTraceRecord> staging;
+    uint32_t nextCore = 0;
     bool headerValidated = false;
 };
 
@@ -1198,24 +1211,8 @@ bool EnsureCopyStream(PendingTrace& pending) noexcept
     return true;
 }
 
-bool CopyTraceBytes(
-    PendingTrace& pending, void* destination, size_t destinationBytes, const void* source, size_t bytes,
-    aclrtMemcpyKind kind) noexcept
+bool FinishTraceCopy(PendingTrace& pending, aclrtSynchronizeStreamWithTimeoutFunc sync) noexcept
 {
-    const auto sync = reinterpret_cast<aclrtSynchronizeStreamWithTimeoutFunc>(
-        acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtSynchronizeStreamWithTimeout));
-    const AsyncCopy copy = ResolveAsyncCopy();
-    if (sync == nullptr || copy == nullptr || !EnsureCopyStream(pending)) {
-        FailTrace(pending, "copy API unavailable");
-        return false;
-    }
-    if (copy(destination, destinationBytes, source, bytes, kind, pending.copyStream) != ACL_SUCCESS) {
-        ++pending.enqueueFailures;
-        if (pending.enqueueFailures >= TRACE_ENQUEUE_FAILURE_LIMIT) {
-            FailTrace(pending, "asynchronous copy enqueue failed for three rounds");
-        }
-        return false;
-    }
     aclError status = ACL_ERROR_FAILURE;
     for (int32_t multiplier = 1; multiplier <= TRACE_SYNC_ATTEMPT_LIMIT; ++multiplier) {
         status = sync(pending.copyStream, TRACE_COPY_TIMEOUT_MS * multiplier);
@@ -1229,6 +1226,30 @@ bool CopyTraceBytes(
     pending.quarantined = true;
     FailTrace(pending, "copy completion not established; stream quarantined");
     return false;
+}
+
+bool CopyTraceBytes(
+    PendingTrace& pending, void* destination, size_t destinationBytes, const void* source, size_t bytes,
+    aclrtMemcpyKind kind) noexcept
+{
+    const auto sync = reinterpret_cast<aclrtSynchronizeStreamWithTimeoutFunc>(
+        acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtSynchronizeStreamWithTimeout));
+    const AsyncCopy copy = ResolveAsyncCopy();
+    if (sync == nullptr || copy == nullptr) {
+        FailTrace(pending, "copy API unavailable");
+        return false;
+    }
+    if (!EnsureCopyStream(pending)) {
+        return false;
+    }
+    if (copy(destination, destinationBytes, source, bytes, kind, pending.copyStream) != ACL_SUCCESS) {
+        ++pending.enqueueFailures;
+        if (pending.enqueueFailures >= TRACE_ENQUEUE_FAILURE_LIMIT) {
+            FailTrace(pending, "asynchronous copy enqueue failed for three rounds");
+        }
+        return false;
+    }
+    return FinishTraceCopy(pending, sync);
 }
 
 const uint8_t* DeviceBytes(const PendingTrace& pending, size_t offset) noexcept
@@ -1319,82 +1340,232 @@ bool ReadSimtFifoControls(PendingTrace& pending)
         }
         for (uint32_t slot = 0; slot < ASCSAN_SIMT_THREADS_PER_CORE; ++slot) {
             const auto& control = cursors.controls[slot];
+            const uint32_t previousFlags = cursors.lastLossFlags[slot];
             if (control.writeSequence < cursors.lastWrite[slot] ||
                 control.writeSequence - cursors.acked[slot] > ASCSAN_SIMT_FIFO_CAPACITY ||
-                control.droppedCount < cursors.lastDropped[slot]) {
+                (control.lossFlags & previousFlags) != previousFlags ||
+                (control.lossFlags & ~SIMT_FIFO_LOSS_FLAGS) != 0U) {
                 FailTrace(pending, "invalid SIMT FIFO write control");
                 return false;
             }
-            const auto dropped = control.droppedCount - cursors.lastDropped[slot];
-            pending.dropped += dropped;
-            if (dropped != 0U) {
-                fifo.dropped += dropped;
+            if (control.lossFlags != 0U && previousFlags == 0U) {
+                ++pending.dropped;
+                ++fifo.dropped;
+                ++fifo.deviceLossSlots;
                 fifo.sawGmLoss = true;
                 fifo.sawUbLoss = true;
-                TraceIntegrityMark(pending.launchId, dropped, false);
+                TraceIntegrityMark(pending.launchId, 1U, false);
+            }
+            const uint32_t newFlags = control.lossFlags & ~previousFlags;
+            if (newFlags != 0U) {
+                for (uint32_t bit = 0; bit < SIMT_FIFO_LOSS_FLAG_COUNT; ++bit) {
+                    fifo.lossSlotsByReason[bit] += (newFlags >> bit) & 1U;
+                }
             }
             fifo.writes += control.writeSequence - cursors.lastWrite[slot];
             cursors.lastWrite[slot] = control.writeSequence;
-            cursors.lastDropped[slot] = control.droppedCount;
+            cursors.lastLossFlags[slot] = control.lossFlags;
         }
     }
     return true;
 }
 
-bool CopySimtFifoBatch(PendingTrace& pending, uint32_t core, uint32_t slot, uint32_t count)
+void DiscardUnreadySimtBatches(SimtFifo& fifo) noexcept
 {
-    auto& fifo = *pending.simtFifo;
-    auto& cursors = fifo.cores[core];
-    const size_t bytes = count * sizeof(AclsanSimtRawTraceRecord);
-    if (!ReserveSimtTraceBytes(fifo, bytes)) {
+    while (!fifo.batches.empty() && !fifo.batches.back().ready) {
+        const size_t bytes = fifo.batches.back().records.size() * sizeof(AclsanSimtRawTraceRecord);
+        fifo.batches.pop_back();
+        ReleaseSimtTraceBytes(fifo, bytes);
+    }
+}
+
+using SimtFifoBatchSlots = std::array<SimtFifoBatch*, SIMT_TRACE_SLOTS_PER_BATCH>;
+
+bool PrepareSimtFifoBatches(
+    SimtFifo& fifo, uint32_t core, uint32_t firstSlot, uint32_t endSlot, SimtFifoBatchSlots& batches)
+{
+    const auto& cursors = fifo.cores[core];
+    bool haveBatch = false;
+    bool haveFullSlots = false;
+    for (uint32_t slot = firstSlot; slot < endSlot; ++slot) {
+        const uint32_t first = cursors.copied[slot];
+        const uint32_t count = cursors.lastWrite[slot] - first;
+        if (count == 0U) {
+            continue;
+        }
+        const size_t bytes = count * sizeof(AclsanSimtRawTraceRecord);
+        if (!ReserveSimtTraceBytes(fifo, bytes)) {
+            break;
+        }
+        try {
+            fifo.batches.push_back({core, slot, first, std::vector<AclsanSimtRawTraceRecord>(count)});
+        } catch (...) {
+            ReleaseSimtTraceBytes(fifo, bytes);
+            throw;
+        }
+        batches[slot - firstSlot] = &fifo.batches.back();
+        haveBatch = true;
+        haveFullSlots = haveFullSlots || count == ASCSAN_SIMT_FIFO_CAPACITY;
+    }
+    if (haveFullSlots && fifo.staging.empty()) {
+        fifo.staging.resize(batches.size() * ASCSAN_SIMT_FIFO_CAPACITY);
+    }
+    return haveBatch;
+}
+
+struct SimtFifoCopy {
+    AsyncCopy copy;
+    aclrtStream stream;
+    bool submitted = false;
+
+    bool Enqueue(void* destination, size_t destinationBytes, const uint8_t* source, size_t bytes) noexcept
+    {
+        if (bytes > destinationBytes) {
+            return false;
+        }
+        if (copy(destination, destinationBytes, source, bytes, ACL_MEMCPY_DEVICE_TO_HOST, stream) != ACL_SUCCESS) {
+            return false;
+        }
+        submitted = true;
         return true;
     }
-    const uint32_t first = cursors.copied[slot];
+};
+
+bool EnqueuePartialSimtFifoLane(SimtFifoCopy& transfer, SimtFifoBatch& batch, const uint8_t* deviceCore) noexcept
+{
+    constexpr size_t recordBytes = sizeof(AclsanSimtRawTraceRecord);
+    const size_t count = batch.records.size();
+    const size_t tail = ASCSAN_SIMT_FIFO_CAPACITY - batch.first % ASCSAN_SIMT_FIFO_CAPACITY;
+    const size_t firstCount = std::min(count, tail);
+    auto* destination = batch.records.data();
+    const auto* source = deviceCore + SimtFifoRecordOffset(batch.slot, batch.first);
+    if (!transfer.Enqueue(destination, count * recordBytes, source, firstCount * recordBytes)) {
+        return false;
+    }
+    if (firstCount == count) {
+        return true;
+    }
+    constexpr uint32_t laneStart = 0U;
+    const size_t remainingBytes = (count - firstCount) * recordBytes;
+    source = deviceCore + SimtFifoRecordOffset(batch.slot, laneStart);
+    return transfer.Enqueue(destination + firstCount, remainingBytes, source, remainingBytes);
+}
+
+bool EnqueueSimtFifoBatches(
+    SimtFifoCopy& transfer, const SimtFifoBatchSlots& batches, SimtFifo& fifo, const uint8_t* deviceCore) noexcept
+{
+    constexpr size_t capacity = ASCSAN_SIMT_FIFO_CAPACITY;
+    constexpr size_t recordBytes = sizeof(AclsanSimtRawTraceRecord);
+    constexpr uint32_t laneStart = 0U;
+    for (size_t index = 0; index < batches.size();) {
+        auto* batch = batches[index];
+        if (batch == nullptr) {
+            ++index;
+            continue;
+        }
+        if (batch->records.size() != capacity) {
+            if (!EnqueuePartialSimtFifoLane(transfer, *batch, deviceCore)) {
+                return false;
+            }
+            ++index;
+            continue;
+        }
+        size_t next = index + 1U;
+        while (next < batches.size() && batches[next] != nullptr && batches[next]->records.size() == capacity) {
+            ++next;
+        }
+        // All entries in these full lanes are published and stay stable until their ACK.
+        const size_t stagingOffset = index * capacity;
+        const size_t destinationBytes = (fifo.staging.size() - stagingOffset) * recordBytes;
+        const size_t bytes = (next - index) * capacity * recordBytes;
+        const auto* source = deviceCore + SimtFifoRecordOffset(batch->slot, laneStart);
+        if (!transfer.Enqueue(fifo.staging.data() + stagingOffset, destinationBytes, source, bytes)) {
+            return false;
+        }
+        index = next;
+    }
+    return true;
+}
+
+void PublishSimtFifoBatches(SimtFifo& fifo, uint32_t core, const SimtFifoBatchSlots& batches) noexcept
+{
+    constexpr uint32_t capacity = ASCSAN_SIMT_FIFO_CAPACITY;
+    auto& cursors = fifo.cores[core];
+    for (size_t index = 0; index < batches.size(); ++index) {
+        auto* batch = batches[index];
+        if (batch == nullptr) {
+            continue;
+        }
+        const auto count = static_cast<uint32_t>(batch->records.size());
+        if (count == capacity) {
+            const auto* lane = fifo.staging.data() + index * capacity;
+            const uint32_t offset = batch->first % capacity;
+            const auto tailEnd = std::copy(lane + offset, lane + capacity, batch->records.begin());
+            std::copy(lane, lane + offset, tailEnd);
+        }
+        batch->ready = true;
+        cursors.copied[batch->slot] += count;
+        fifo.copied += count;
+    }
+}
+
+bool CopySimtFifoBatch(PendingTrace& pending, uint32_t core, uint32_t firstSlot, uint32_t endSlot)
+{
+    auto& fifo = *pending.simtFifo;
+    SimtFifoBatchSlots batches{};
     try {
-        fifo.batches.push_back({core, slot, first, std::vector<AclsanSimtRawTraceRecord>(count)});
+        if (!PrepareSimtFifoBatches(fifo, core, firstSlot, endSlot, batches)) {
+            return true;
+        }
     } catch (...) {
-        ReleaseSimtTraceBytes(fifo, bytes);
+        DiscardUnreadySimtBatches(fifo);
         throw;
     }
-    auto& batch = fifo.batches.back();
-    const size_t coreOffset = SimtFifoCoreOffset(core);
-    const uint32_t firstCount = std::min(count, ASCSAN_SIMT_FIFO_CAPACITY - first % ASCSAN_SIMT_FIFO_CAPACITY);
-    const size_t firstBytes = firstCount * sizeof(AclsanSimtRawTraceRecord);
-    if (!CopyTraceBytes(
-            pending, batch.records.data(), firstBytes,
-            DeviceBytes(pending, coreOffset + SimtFifoRecordOffset(slot, first)), firstBytes,
-            ACL_MEMCPY_DEVICE_TO_HOST) ||
-        (count != firstCount && !CopyTraceBytes(
-                                    pending, batch.records.data() + firstCount, bytes - firstBytes,
-                                    DeviceBytes(pending, coreOffset + SimtFifoRecordOffset(slot, first + firstCount)),
-                                    bytes - firstBytes, ACL_MEMCPY_DEVICE_TO_HOST))) {
-        if (!pending.quarantined) {
-            fifo.batches.pop_back();
-            ReleaseSimtTraceBytes(fifo, bytes);
+    const auto sync = reinterpret_cast<aclrtSynchronizeStreamWithTimeoutFunc>(
+        acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtSynchronizeStreamWithTimeout));
+    const AsyncCopy copy = ResolveAsyncCopy();
+    if (sync == nullptr || copy == nullptr) {
+        FailTrace(pending, "SIMT batch copy API unavailable");
+        DiscardUnreadySimtBatches(fifo);
+        return false;
+    }
+    if (!EnsureCopyStream(pending)) {
+        DiscardUnreadySimtBatches(fifo);
+        return false;
+    }
+    SimtFifoCopy transfer{copy, pending.copyStream};
+    const bool enqueued =
+        EnqueueSimtFifoBatches(transfer, batches, fifo, DeviceBytes(pending, SimtFifoCoreOffset(core)));
+    // Synchronize earlier submissions even when a later enqueue failed.
+    if (transfer.submitted) {
+        if (!FinishTraceCopy(pending, sync)) {
+            return false;
+        }
+    }
+    if (!enqueued) {
+        DiscardUnreadySimtBatches(fifo);
+        if (++pending.enqueueFailures >= TRACE_ENQUEUE_FAILURE_LIMIT) {
+            FailTrace(pending, "SIMT batch copy enqueue failed for three rounds");
         }
         return false;
     }
-    batch.ready = true;
-    cursors.copied[slot] += count;
-    fifo.copied += count;
+    PublishSimtFifoBatches(fifo, core, batches);
     return true;
 }
 
-bool AckSimtFifo(PendingTrace& pending)
+bool AckSimtFifoCore(PendingTrace& pending, uint32_t core)
 {
     auto& fifo = *pending.simtFifo;
-    for (uint32_t core = 0; core < static_cast<uint32_t>(fifo.cores.size()); ++core) {
-        auto& cursors = fifo.cores[core];
-        if (cursors.acked == cursors.copied) {
-            continue;
-        }
-        const size_t bytes = sizeof(cursors.copied);
-        void* dest = static_cast<uint8_t*>(pending.deviceBuffer) + SimtFifoCoreOffset(core) + SimtFifoReadOffset;
-        if (!CopyTraceBytes(pending, dest, bytes, cursors.copied.data(), bytes, ACL_MEMCPY_HOST_TO_DEVICE)) {
-            return false;
-        }
-        cursors.acked = cursors.copied;
+    auto& cursors = fifo.cores[core];
+    if (cursors.acked == cursors.copied) {
+        return true;
     }
+    const size_t bytes = sizeof(cursors.copied);
+    void* dest = static_cast<uint8_t*>(pending.deviceBuffer) + SimtFifoCoreOffset(core) + SimtFifoReadOffset;
+    if (!CopyTraceBytes(pending, dest, bytes, cursors.copied.data(), bytes, ACL_MEMCPY_HOST_TO_DEVICE)) {
+        return false;
+    }
+    cursors.acked = cursors.copied;
     return true;
 }
 
@@ -1404,33 +1575,37 @@ bool PollSimtFifo(PendingTrace& pending)
         return true;
     }
     auto& fifo = *pending.simtFifo;
-    if (!AckSimtFifo(pending) || !ReadSimtFifoControls(pending)) {
-        return false;
-    }
-    const uint32_t slots = static_cast<uint32_t>(fifo.cores.size()) * ASCSAN_SIMT_THREADS_PER_CORE;
-    size_t copiedBatches = 0;
-    uint32_t visited = 0;
-    for (; visited < slots && copiedBatches < SIMT_TRACE_BATCH_LIMIT; ++visited) {
-        const uint32_t index = (fifo.nextSlot + visited) % slots;
-        const uint32_t core = index / ASCSAN_SIMT_THREADS_PER_CORE;
-        const uint32_t slot = index % ASCSAN_SIMT_THREADS_PER_CORE;
-        const auto& cursors = fifo.cores[core];
-        const uint32_t count = cursors.lastWrite[slot] - cursors.copied[slot];
-        if (count == 0U) {
-            continue;
-        }
-        const auto before = fifo.copied;
-        if (!CopySimtFifoBatch(pending, core, slot, count)) {
+    for (uint32_t core = 0; core < TRACE_SLOTS; ++core) {
+        if (!AckSimtFifoCore(pending, core)) {
             return false;
         }
-        if (fifo.copied == before) {
-            ++visited;
-            break;
-        }
-        ++copiedBatches;
     }
-    fifo.nextSlot = (fifo.nextSlot + visited) % slots;
-    return AckSimtFifo(pending);
+    if (!ReadSimtFifoControls(pending)) {
+        return false;
+    }
+    constexpr uint32_t coresPerPoll = 16U;
+    const uint32_t startCore = fifo.nextCore;
+    uint32_t visited = 0;
+    uint32_t copiedCores = 0;
+    for (; visited < TRACE_SLOTS && copiedCores < coresPerPoll; ++visited) {
+        const uint32_t core = (startCore + visited) % TRACE_SLOTS;
+        const auto& cursors = fifo.cores[core];
+        if (cursors.lastWrite == cursors.copied) {
+            continue;
+        }
+        for (uint32_t slot = 0; slot < ASCSAN_SIMT_THREADS_PER_CORE; slot += SIMT_TRACE_SLOTS_PER_BATCH) {
+            const uint32_t endSlot = std::min(slot + SIMT_TRACE_SLOTS_PER_BATCH, ASCSAN_SIMT_THREADS_PER_CORE);
+            if (!CopySimtFifoBatch(pending, core, slot, endSlot)) {
+                return false;
+            }
+        }
+        if (!AckSimtFifoCore(pending, core)) {
+            return false;
+        }
+        ++copiedCores;
+    }
+    fifo.nextCore = (startCore + (visited == TRACE_SLOTS ? 1U : visited)) % TRACE_SLOTS;
+    return true;
 }
 
 bool ReadTraceControls(PendingTrace& pending) noexcept
@@ -1593,10 +1768,18 @@ SimtTraceParseResult ReadSimtTraceSnapshot(PendingTrace& pending, bool execution
     return simt;
 }
 
-bool IsInternalSimtAccess(const PendingTrace& pending, const AclsanDeviceMemoryAccessData& access)
+bool IsInternalSimtAccess(
+    const PendingTrace& pending, const AclsanDeviceMemoryAccessData& access, uint64_t parameterBase)
 {
     if (access.memorySpace != ACLSAN_DEVICE_MEMORY_SPACE_GM) {
         return false;
+    }
+    // The pure SIMT runtime reserves an 8-byte grid barrier counter at PB-32.
+    // Do not exempt the rest of the parameter prefix (or any neighbouring GM).
+    if (pending.pureSimt && access.layoutKind == ACLSAN_MEM_LAYOUT_RANGE &&
+        (access.header.flags & ACLSAN_DEVICE_EVENT_FLAG_EXACT) != 0U &&
+        IsGridSyncCounterAccess(parameterBase, access.address, access.layout.range.bytes)) {
+        return true;
     }
     const auto contains = [&access](const auto& range) {
         const auto begin = reinterpret_cast<uintptr_t>(range.address);
@@ -1610,7 +1793,7 @@ bool IsInternalSimtAccess(const PendingTrace& pending, const AclsanDeviceMemoryA
            std::any_of(pending.readOnlyBinaryRanges.begin(), pending.readOnlyBinaryRanges.end(), contains);
 }
 
-void DispatchSimtRecord(PendingTrace& pending, const ParsedSimtTraceRecord& record)
+void DispatchSimtRecord(PendingTrace& pending, const ParsedSimtTraceRecord& record, uint64_t parameterBase = 0U)
 {
     if (IsSimtUbTraceRecord(record)) {
         const auto ub = TranslateSimtUbTraceRecord(record, pending.ubLayout);
@@ -1624,7 +1807,7 @@ void DispatchSimtRecord(PendingTrace& pending, const ParsedSimtTraceRecord& reco
     const auto converted = TranslateSimtTraceRecord(record);
     if (!converted) {
         ++pending.translatedSimtDroppedRecords;
-    } else if (!IsInternalSimtAccess(pending, *converted)) {
+    } else if (!IsInternalSimtAccess(pending, *converted, parameterBase)) {
         AclsanCallbackDispatcher::DispatchSimtMemoryAccess(*converted);
     }
 }
@@ -1640,14 +1823,23 @@ void DispatchSimtFifoBatch(PendingTrace& pending, const SimtFifoBatch& batch)
 {
     auto& fifo = *pending.simtFifo;
     uint64_t malformed = 0;
+    uint64_t missingBegin = 0;
     size_t delivered = 0;
     const uint64_t previousGmDrops = pending.translatedSimtDroppedRecords;
     const uint64_t previousUbDrops = pending.translatedUbDroppedRecords;
     for (size_t index = 0; index < batch.records.size(); ++index) {
         const auto& record = batch.records[index];
-        if (!fifo.boundaries.Observe(record, batch.core, batch.slot, pending.blockCount)) {
-            ++malformed;
+        bool missingLaneBegin = false;
+        if (!fifo.boundaries.Observe(record, batch.core, batch.slot, pending.blockCount, &missingLaneBegin)) {
+            if (missingLaneBegin) {
+                ++missingBegin;
+            } else {
+                ++malformed;
+            }
             continue;
+        }
+        if (record.reserved == static_cast<uint32_t>(AclsanSimtRecordKind::Begin)) {
+            fifo.cores[batch.core].parameterBases[batch.slot] = pending.pureSimt ? record.base : 0U;
         }
         if (record.reserved != static_cast<uint32_t>(AclsanSimtRecordKind::Memory)) {
             continue;
@@ -1655,18 +1847,25 @@ void DispatchSimtFifoBatch(PendingTrace& pending, const SimtFifoBatch& batch)
         constexpr uint32_t sequenceBits = 32U;
         const uint64_t producer = TRACE_SLOTS + batch.core * ASCSAN_SIMT_THREADS_PER_CORE + batch.slot;
         DispatchSimtRecord(
-            pending, {record, (producer << sequenceBits) + batch.first + index + 1U, pending.launchId, batch.core,
-                      pending.deviceId});
+            pending,
+            {record, (producer << sequenceBits) + batch.first + index + 1U, pending.launchId, batch.core,
+             pending.deviceId},
+            fifo.cores[batch.core].parameterBases[batch.slot]);
         ++delivered;
     }
     const uint64_t gmDrops = pending.translatedSimtDroppedRecords - previousGmDrops;
     const uint64_t ubDrops = pending.translatedUbDroppedRecords - previousUbDrops;
-    const uint64_t dropped = malformed + gmDrops + ubDrops;
+    const uint64_t boundaryLoss = malformed + missingBegin;
+    const uint64_t dropped = boundaryLoss + gmDrops + ubDrops;
     std::lock_guard<std::mutex> lock(pending.mutex);
+    fifo.missingBegin += missingBegin;
+    fifo.malformed += malformed;
+    fifo.gmTranslationLoss += gmDrops;
+    fifo.ubTranslationLoss += ubDrops;
     fifo.cores[batch.core].dispatched[batch.slot] += static_cast<uint32_t>(batch.records.size());
     fifo.sawMemory = fifo.sawMemory || delivered != 0U;
-    fifo.sawGmLoss = fifo.sawGmLoss || gmDrops != 0U || malformed != 0U;
-    fifo.sawUbLoss = fifo.sawUbLoss || ubDrops != 0U || malformed != 0U;
+    fifo.sawGmLoss = fifo.sawGmLoss || gmDrops != 0U || boundaryLoss != 0U;
+    fifo.sawUbLoss = fifo.sawUbLoss || ubDrops != 0U || boundaryLoss != 0U;
     pending.delivered += delivered;
     pending.dropped += dropped;
     if (dropped != 0U) {
@@ -1801,7 +2000,8 @@ void FinishSimtFifo(PendingTrace& pending)
         return;
     }
     auto& fifo = *pending.simtFifo;
-    if (!fifo.boundaries.Complete(pending.pureSimt ? pending.blockCount : 0U) && fifo.dropped == 0U) {
+    fifo.incompleteBoundaries = !fifo.boundaries.Complete(pending.pureSimt ? pending.blockCount : 0U);
+    if (fifo.incompleteBoundaries && fifo.dropped == 0U) {
         ++pending.dropped;
         ++fifo.dropped;
         fifo.sawGmLoss = true;
@@ -1812,6 +2012,7 @@ void FinishSimtFifo(PendingTrace& pending)
                         pending.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF;
     const bool unknownVf = (pending.ubMetadata.flags & ACLSAN_UB_METADATA_UNAVAILABLE) != 0U && fifo.sawMemory;
     if (pending.ubLayout.valid == ACLSAN_UB_LAYOUT_INVALID && (simtVf || unknownVf)) {
+        fifo.missingUbLayout = true;
         ++pending.dropped;
         ++fifo.dropped;
         fifo.sawUbLoss = true;
@@ -3281,11 +3482,8 @@ bool RetryTraceQuarantine(PendingTrace& pending) noexcept
         return false;
     }
     pending.quarantined = false;
-    if (pending.simtFifo && !pending.simtFifo->batches.empty() && !pending.simtFifo->batches.back().ready) {
-        auto& fifo = *pending.simtFifo;
-        const size_t bytes = fifo.batches.back().records.size() * sizeof(AclsanSimtRawTraceRecord);
-        fifo.batches.pop_back();
-        ReleaseSimtTraceBytes(fifo, bytes);
+    if (pending.simtFifo) {
+        DiscardUnreadySimtBatches(*pending.simtFifo);
     }
     for (uint32_t slot = 0; slot < TRACE_SLOTS; ++slot) {
         if (!pending.batches[slot].empty() && !pending.batches[slot].back().ready) {
@@ -3398,6 +3596,63 @@ void LogTraceQueueStats(const PendingTrace& pending) noexcept
         static_cast<unsigned long long>(pending.maxDispatchBatchUs));
 }
 
+void LogSimtFifoLoss(PendingTrace& pending, bool canReadDevice) noexcept
+{
+    if (!pending.simtFifo || pending.simtFifo->dropped == 0U || pending.simtFifo->lossLogged) {
+        return;
+    }
+    auto& fifo = *pending.simtFifo;
+    fifo.lossLogged = true;
+    SimtFifoFirstLoss first{};
+    if (canReadDevice && fifo.deviceLossSlots != 0U) {
+        const auto copy = reinterpret_cast<aclrtMemcpyFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtMemcpy));
+        const auto offset = ASCSAN_SIMT_SEGMENT_OFFSET + offsetof(AclsanSimtTraceHeader, firstLoss);
+        // The kernel and FIFO copies have ended. Keep diagnostics off the ACK path.
+        if (copy == nullptr ||
+            copy(&first, sizeof(first), DeviceBytes(pending, offset), sizeof(first), ACL_MEMCPY_DEVICE_TO_HOST) !=
+                ACL_SUCCESS) {
+            first = {};
+        }
+    }
+    constexpr std::array<const char*, SIMT_FIFO_LOSS_FLAG_COUNT> reasons{
+        "begin_timeout", "memory_timeout", "end_timeout", "owner_conflict", "invalid_context", "invalid_cursor"};
+    const char* firstReason = "unavailable";
+    if (first.state == SIMT_FIFO_FIRST_LOSS_READY) {
+        for (uint32_t bit = 0; bit < reasons.size(); ++bit) {
+            if (first.reason == (1U << bit)) {
+                firstReason = reasons[bit];
+                break;
+            }
+        }
+    }
+    const auto& slots = fifo.lossSlotsByReason;
+    constexpr size_t beginTimeoutIndex = 0U;
+    constexpr size_t memoryTimeoutIndex = 1U;
+    constexpr size_t endTimeoutIndex = 2U;
+    constexpr size_t ownerConflictIndex = 3U;
+    constexpr size_t invalidContextIndex = 4U;
+    constexpr size_t invalidCursorIndex = 5U;
+    ASCTOOL_WARNING(
+        "acl_san SIMT FIFO loss: launch=%llu written=%llu copied=%llu dropped=%llu device_loss_slots=%llu "
+        "begin_timeout_slots=%llu memory_timeout_slots=%llu end_timeout_slots=%llu owner_conflict_slots=%llu "
+        "invalid_context_slots=%llu invalid_cursor_slots=%llu host_missing_begin=%llu host_malformed=%llu "
+        "host_gm_translation_loss=%llu host_ub_translation_loss=%llu incomplete_boundaries=%u missing_ub_layout=%u "
+        "first_device_reason=%s first_core=%u first_slot=%u first_write=%u first_ack=%u",
+        static_cast<unsigned long long>(pending.launchId), static_cast<unsigned long long>(fifo.writes),
+        static_cast<unsigned long long>(fifo.copied), static_cast<unsigned long long>(fifo.dropped),
+        static_cast<unsigned long long>(fifo.deviceLossSlots),
+        static_cast<unsigned long long>(slots[beginTimeoutIndex]),
+        static_cast<unsigned long long>(slots[memoryTimeoutIndex]),
+        static_cast<unsigned long long>(slots[endTimeoutIndex]),
+        static_cast<unsigned long long>(slots[ownerConflictIndex]),
+        static_cast<unsigned long long>(slots[invalidContextIndex]),
+        static_cast<unsigned long long>(slots[invalidCursorIndex]), static_cast<unsigned long long>(fifo.missingBegin),
+        static_cast<unsigned long long>(fifo.malformed), static_cast<unsigned long long>(fifo.gmTranslationLoss),
+        static_cast<unsigned long long>(fifo.ubTranslationLoss), static_cast<unsigned>(fifo.incompleteBoundaries),
+        static_cast<unsigned>(fifo.missingUbLayout), firstReason, first.core, first.slot, first.writeSequence,
+        first.ack);
+}
+
 bool FinalizeCollectedTrace(PendingTrace& pending, TraceCollectionResult& collection, bool executionComplete)
 {
     std::lock_guard<std::mutex> lock(pending.mutex);
@@ -3413,8 +3668,10 @@ bool FinalizeCollectedTrace(PendingTrace& pending, TraceCollectionResult& collec
     const bool release = DestroyTraceCopyStream(pending);
     pending.retired = release;
     if (!release) {
+        LogSimtFifoLoss(pending, false);
         return false;
     }
+    LogSimtFifoLoss(pending, true);
     if (pending.abandoned) {
         ClearTraceBatches(pending);
         return true;
@@ -3708,6 +3965,7 @@ void StopTraceWorker() noexcept
                 pending->abandoned = true;
                 FailTrace(*pending, "trace collection stopped before final drain");
                 LogTraceQueueStats(*pending);
+                LogSimtFifoLoss(*pending, false);
             }
         }
         {

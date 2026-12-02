@@ -200,11 +200,12 @@ static_assert(TraceRecordOffset(0U, 0U) == 13888U);
 // core and linear thread owns a fixed partition; no lane shares a write cursor.
 constexpr uint64_t ASCSAN_SIMT_TRACE_MAGIC = 0x53494D5454524331ULL;
 constexpr uint32_t ASCSAN_SIMT_TRACE_VERSION = 3U;
-constexpr uint32_t ASCSAN_SIMT_FIFO_VERSION = 4U;
+// Version 6: write controls carry loss flags and the header carries the first loss.
+constexpr uint32_t ASCSAN_SIMT_FIFO_VERSION = 6U;
 constexpr uint32_t ASCSAN_SIMT_START_INSTRUCTION_ID = 476U; // TRI SIMT_START.
 constexpr uint32_t ASCSAN_SIMT_END_INSTRUCTION_ID = 477U;   // TRI SIMT_END.
 constexpr uint32_t ASCSAN_SIMT_THREADS_PER_CORE = 2048U;
-constexpr size_t ASCSAN_SIMT_CORE_BYTES = 10U * 1024U * 1024U;
+constexpr size_t ASCSAN_SIMT_CORE_BYTES = 16U * 1024U * 1024U;
 constexpr size_t ASCSAN_SIMT_THREAD_BYTES = ASCSAN_SIMT_CORE_BYTES / ASCSAN_SIMT_THREADS_PER_CORE;
 constexpr uint32_t ASCSAN_SIMT_COMPLETION_BITS = 64U;
 constexpr uint32_t ASCSAN_SIMT_COVERAGE_INCOMPLETE = 1U << 0U;
@@ -214,6 +215,29 @@ constexpr size_t SimtTraceOffset(size_t scalarBytes)
            ASCSAN_TRACE_CACHE_LINE_BYTES;
 }
 
+enum class SimtFifoLoss : uint32_t {
+    BeginTimeout = 1U << 0U,
+    MemoryTimeout = 1U << 1U,
+    EndTimeout = 1U << 2U,
+    OwnerConflict = 1U << 3U,
+    InvalidContext = 1U << 4U,
+    InvalidCursor = 1U << 5U,
+};
+constexpr uint32_t SIMT_FIFO_LOSS_FLAG_COUNT = 6U;
+constexpr uint32_t SIMT_FIFO_LOSS_FLAGS = (1U << SIMT_FIFO_LOSS_FLAG_COUNT) - 1U;
+constexpr uint32_t SIMT_FIFO_FIRST_LOSS_WRITING = 1U;
+constexpr uint32_t SIMT_FIFO_FIRST_LOSS_READY = 2U;
+
+struct SimtFifoFirstLoss {
+    uint32_t state;
+    uint32_t reason;
+    uint32_t core;
+    uint32_t slot;
+    uint32_t writeSequence;
+    uint32_t ack;
+    uint32_t reserved[2];
+};
+
 struct AclsanSimtTraceHeader {
     uint64_t magic;
     uint64_t bytes;
@@ -221,7 +245,7 @@ struct AclsanSimtTraceHeader {
     uint32_t physicalCoreCount;
     uint32_t threadsPerCore;
     uint32_t recordsPerThread;
-    uint64_t reserved[4]; // Keep each scalar context on its own cache line.
+    SimtFifoFirstLoss firstLoss;
 };
 
 struct AclsanSimtCoreHeader {
@@ -269,7 +293,7 @@ static_assert(
     offsetof(AclsanSimtRawTraceRecord, blockDimY) == 56U && offsetof(AclsanSimtRawTraceRecord, reserved) == 60U);
 
 // In every slot the lane cursor starts one cache line in. In slot zero
-// that first line holds the scalar core context, inside the 10 MiB budget.
+// that first line holds the scalar core context, inside the per-core budget.
 static_assert(
     ASCSAN_SIMT_THREAD_BYTES * ASCSAN_SIMT_THREADS_PER_CORE == ASCSAN_SIMT_CORE_BYTES &&
         ASCSAN_SIMT_THREAD_BYTES % ASCSAN_TRACE_CACHE_LINE_BYTES == 0 &&
@@ -284,7 +308,7 @@ enum class AclsanSimtRecordKind : uint32_t { Memory = 0, Begin, End };
 
 struct AclsanSimtFifoWriteControl {
     uint32_t writeSequence;
-    uint32_t droppedCount;
+    uint32_t lossFlags;
 };
 
 struct AclsanSimtFifoLane {

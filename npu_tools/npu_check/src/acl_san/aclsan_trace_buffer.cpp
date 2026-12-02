@@ -81,17 +81,23 @@ bool InitializeTraceBuffer(
     return true;
 }
 
-bool SimtFifoBoundaries::Observe(const AclsanSimtRawTraceRecord& record, uint32_t core, uint32_t slot, uint32_t blocks)
+bool SimtFifoBoundaries::Observe(
+    const AclsanSimtRawTraceRecord& record, uint32_t core, uint32_t slot, uint32_t blocks, bool* missingBegin)
 {
+    if (missingBegin != nullptr) {
+        *missingBegin = false;
+    }
     const uint64_t lanes = static_cast<uint64_t>(record.blockDimX) * record.blockDimY * record.blockDimZ;
-    const uint32_t lane =
-        record.threadX + static_cast<uint32_t>(record.blockDimX) *
-                             (record.threadY + static_cast<uint32_t>(record.blockDimY) * record.threadZ);
     if (core >= ASCSAN_PHYSICAL_CORE_SLOT_COUNT || IsAicPhysicalCore(core) ||
         !IsTraceBlockIdValid(record.blockId, false, blocks) || record.invocationId == 0U ||
         lanes > ASCSAN_SIMT_THREADS_PER_CORE || record.threadX >= record.blockDimX ||
-        record.threadY >= record.blockDimY || record.threadZ >= record.blockDimZ ||
-        slot != SimtFifoLaneSlot(record.blockId, static_cast<uint32_t>(lanes), lane)) {
+        record.threadY >= record.blockDimY || record.threadZ >= record.blockDimZ) {
+        return false;
+    }
+    const uint32_t lane =
+        record.threadX + static_cast<uint32_t>(record.blockDimX) *
+                             (record.threadY + static_cast<uint32_t>(record.blockDimY) * record.threadZ);
+    if (slot != SimtFifoLaneSlot(record.blockId, static_cast<uint32_t>(lanes), lane)) {
         return false;
     }
     const auto kind = static_cast<AclsanSimtRecordKind>(record.reserved);
@@ -116,6 +122,9 @@ bool SimtFifoBoundaries::Observe(const AclsanSimtRawTraceRecord& record, uint32_
         }
     }
     if (invocation == invocations_.end()) {
+        if (missingBegin != nullptr) {
+            *missingBegin = kind == AclsanSimtRecordKind::Memory || kind == AclsanSimtRecordKind::End;
+        }
         return false;
     }
     auto& state = invocation->second;
@@ -131,6 +140,9 @@ bool SimtFifoBoundaries::Observe(const AclsanSimtRawTraceRecord& record, uint32_
         return true;
     }
     if (!state.begun.test(lane)) {
+        if (missingBegin != nullptr) {
+            *missingBegin = kind == AclsanSimtRecordKind::Memory || kind == AclsanSimtRecordKind::End;
+        }
         return false;
     }
     if (kind == AclsanSimtRecordKind::End && record.instructionId == ASCSAN_SIMT_END_INSTRUCTION_ID) {

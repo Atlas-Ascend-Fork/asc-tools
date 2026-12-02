@@ -290,6 +290,7 @@ TEST(SimtTraceTest, FifoPairsInterleavedLaneBoundariesAndRequiresExpectedBlocks)
 {
     SimtFifoBoundaries tracker;
     constexpr auto core = ASCSAN_AIC_CORES_PER_DIE;
+    bool missingBegin = false;
     const auto observe = [&](uint32_t block, uint32_t lane, AclsanSimtRecordKind kind) {
         AclsanSimtRawTraceRecord record{};
         record.invocationId = 1;
@@ -301,15 +302,18 @@ TEST(SimtTraceTest, FifoPairsInterleavedLaneBoundariesAndRequiresExpectedBlocks)
         record.instructionId = kind == AclsanSimtRecordKind::Begin ? ASCSAN_SIMT_START_INSTRUCTION_ID :
                                kind == AclsanSimtRecordKind::End   ? ASCSAN_SIMT_END_INSTRUCTION_ID :
                                                                      static_cast<uint32_t>(InstrType::SIMT_LDG_B32);
-        return tracker.Observe(record, core, SimtFifoLaneSlot(block, 2, lane), 2);
+        return tracker.Observe(record, core, SimtFifoLaneSlot(block, 2, lane), 2, &missingBegin);
     };
     EXPECT_TRUE(tracker.Complete());
     EXPECT_FALSE(tracker.Complete(2));
     ASSERT_TRUE(observe(0, 0, AclsanSimtRecordKind::Begin));
     ASSERT_TRUE(observe(1, 1, AclsanSimtRecordKind::Begin));
     EXPECT_FALSE(observe(1, 1, AclsanSimtRecordKind::Begin));
+    EXPECT_FALSE(missingBegin);
     EXPECT_FALSE(observe(1, 0, AclsanSimtRecordKind::Memory));
+    EXPECT_TRUE(missingBegin);
     ASSERT_TRUE(observe(0, 0, AclsanSimtRecordKind::Memory));
+    EXPECT_FALSE(missingBegin);
     ASSERT_TRUE(observe(0, 0, AclsanSimtRecordKind::End));
     ASSERT_TRUE(observe(1, 1, AclsanSimtRecordKind::End));
     EXPECT_FALSE(tracker.Complete(2));
