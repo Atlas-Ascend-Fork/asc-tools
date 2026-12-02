@@ -142,7 +142,6 @@ std::string SyncLedger::Summary() const
            << " consumed_cross_tokens=" << stats.consumedCrossTokens
            << " unconsumed_sync_tokens=" << stats.unconsumedSyncTokens
            << " wait_without_sync_tokens=" << stats.waitWithoutSyncTokens
-           << " counter_overflows=" << stats.counterOverflows
            << " participant_mismatches=" << stats.participantMismatches
            << " sequence_mismatches=" << stats.sequenceMismatches << " invalid_arguments=" << stats.invalidArguments;
     return output.str();

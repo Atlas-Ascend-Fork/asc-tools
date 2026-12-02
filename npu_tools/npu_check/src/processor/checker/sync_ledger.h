@@ -61,7 +61,6 @@ struct SynccheckStats {
     uint64_t unconsumedSyncTokens = 0;
     uint64_t unconsumedSyncTokenReports = 0;
     uint64_t waitWithoutSyncTokens = 0;
-    uint64_t counterOverflows = 0;
     uint64_t participantMismatches = 0;
     uint64_t sequenceMismatches = 0;
     uint64_t invalidArguments = 0;
