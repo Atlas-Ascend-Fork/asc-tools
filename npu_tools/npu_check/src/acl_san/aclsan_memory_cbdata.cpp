@@ -2394,14 +2394,11 @@ public:
         if (!compact && f.burstNum > SINGLE_ACCESS_COUNT && f.srcStride % CUBE_L1_BLOCK_BYTES != 0) {
             return {MemoryCbdataStatus::PARTIAL_COVERAGE, {}};
         }
-        // The hardware reads the UB alignment tail, then discards it before
-        // writing GM. Compact mode rounds the complete burst group once.
+        // Only the payload reaches GM; exclude the discarded alignment tail from the UB read.
         const uint64_t bytes = compact ? uint64_t(f.burstLen) * f.burstNum : f.burstLen;
         return Dma(
             *profile, DmaLoopDirection::UBUF_TO_GM, f.srcAddr, ACLSAN_DEVICE_MEMORY_ACCESS_READ,
-            compact ? SINGLE_ACCESS_COUNT : f.burstNum,
-            (bytes + CUBE_L1_BLOCK_BYTES - SINGLE_ACCESS_COUNT) / CUBE_L1_BLOCK_BYTES * CUBE_L1_BLOCK_BYTES,
-            f.srcStride);
+            compact ? SINGLE_ACCESS_COUNT : f.burstNum, bytes, f.srcStride);
     }
 
     MemoryCbdataResult operator()(const NdDmaOutToUbufParamField& f) const noexcept

@@ -99,7 +99,8 @@ TEST(UbMemory, UbToGmReadsSourceStrideAndAtomicAppliesOnlyToGmWrite)
     const auto& ub = r.data[1];
     EXPECT_EQ(ub.memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_UB);
     EXPECT_EQ(ub.accessMode, ACLSAN_DEVICE_MEMORY_ACCESS_READ);
-    EXPECT_EQ(ub.layout.blockRepeat.blockSize, 32u);
+    ASSERT_EQ(ub.layoutKind, ACLSAN_MEM_LAYOUT_BLOCK_REPEAT);
+    EXPECT_EQ(ub.layout.blockRepeat.blockSize, 20u);
     EXPECT_EQ(ub.layout.blockRepeat.repeatStride, 96);
 }
 
@@ -530,7 +531,7 @@ TEST(UbMemory, CompactGmToUbPadsWholeBurstGroupOnce)
     EXPECT_EQ(r.data[1].layout.range.bytes, 160u);
 }
 
-TEST(UbMemory, CompactUbToGmReadsAlignmentTailButWritesOnlyValidBytes)
+TEST(UbMemory, CompactUbToGmReadsAndWritesOnlyValidBytes)
 {
     const auto r = ConvertUbRaw(
         83, {0x100000, 0x100, (3ULL << 4) | (48ULL << 25), 48 | (48ULL << 40)},
@@ -540,7 +541,7 @@ TEST(UbMemory, CompactUbToGmReadsAlignmentTailButWritesOnlyValidBytes)
     EXPECT_EQ(r.data[0].layoutKind, ACLSAN_MEM_LAYOUT_RANGE);
     EXPECT_EQ(r.data[0].layout.range.bytes, 144u);
     EXPECT_EQ(r.data[1].layoutKind, ACLSAN_MEM_LAYOUT_RANGE);
-    EXPECT_EQ(r.data[1].layout.range.bytes, 160u);
+    EXPECT_EQ(r.data[1].layout.range.bytes, 144u);
 }
 
 TEST(UbMemory, DmaOuterLoopsUseUbSideOfEachStrideRegister)
