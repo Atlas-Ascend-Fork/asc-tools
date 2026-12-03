@@ -57,7 +57,9 @@ bool InitializeTraceBuffer(
         header.segmentBytes = header.simtSegmentOffset + header.simtSegmentBytes;
     }
     buffer.assign(static_cast<size_t>(header.segmentBytes), 0U);
-    if (memcpy_s(buffer.data(), buffer.size(), &header, sizeof(header)) != EOK) {
+    constexpr size_t secureCopyLimit = SECUREC_MEM_MAX_LEN;
+    if (buffer.size() < sizeof(header) ||
+        memcpy_s(buffer.data(), std::min(buffer.size(), secureCopyLimit), &header, sizeof(header)) != EOK) {
         buffer.clear();
         error = "cannot initialize trace buffer header";
         return false;
@@ -71,7 +73,11 @@ bool InitializeTraceBuffer(
             ASCSAN_SIMT_THREADS_PER_CORE,
             onlineSimt ? ASCSAN_SIMT_FIFO_CAPACITY : ASCSAN_SIMT_RECORDS_PER_THREAD,
             {}};
-        if (memcpy_s(buffer.data() + header.simtSegmentOffset, header.simtSegmentBytes, &simt, sizeof(simt)) != EOK) {
+        if (header.simtSegmentOffset > buffer.size() || sizeof(simt) > buffer.size() - header.simtSegmentOffset ||
+            memcpy_s(
+                buffer.data() + header.simtSegmentOffset,
+                std::min(buffer.size() - static_cast<size_t>(header.simtSegmentOffset), secureCopyLimit), &simt,
+                sizeof(simt)) != EOK) {
             buffer.clear();
             error = "cannot initialize SIMT trace header";
             return false;

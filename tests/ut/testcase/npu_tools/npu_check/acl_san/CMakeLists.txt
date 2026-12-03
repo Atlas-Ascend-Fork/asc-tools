@@ -87,13 +87,13 @@ if(ENABLE_TEST)
     target_compile_options(aclsan_multi_entry PRIVATE -UNDEBUG)
     target_include_directories(aclsan_multi_entry PRIVATE ${SANITIZER_API_TEST_DIR}/dbi)
     target_link_libraries(aclsan_multi_entry PRIVATE
-      acl_san_test acl_tool_injection_test acl_runtime_stub acl_prof_api_stub Threads::Threads)
+      acl_san_test acl_tool_injection_test acl_runtime_stub acl_prof_api_stub Threads::Threads c_sec_static)
 
     add_executable(aclsan_aclnn_runtime_hooks ${SANITIZER_API_TEST_DIR}/aclsan_aclnn_runtime_hooks.cpp)
     target_compile_features(aclsan_aclnn_runtime_hooks PRIVATE cxx_std_17)
     target_include_directories(aclsan_aclnn_runtime_hooks PRIVATE ${SANITIZER_API_TEST_DIR}/dbi)
     target_link_libraries(aclsan_aclnn_runtime_hooks PRIVATE
-      acl_san_test acl_tool_injection_test acl_runtime_stub)
+      acl_san_test acl_tool_injection_test acl_runtime_stub c_sec_static)
 
     add_executable(aclsan_trace_d2h_hook ${SANITIZER_API_TEST_DIR}/aclsan_trace_d2h_hook.cpp)
     target_compile_features(aclsan_trace_d2h_hook PRIVATE cxx_std_17)
@@ -124,7 +124,8 @@ if(ENABLE_TEST)
       ${SANITIZER_API_SOURCE_DIR}/../../include
       ${SANITIZER_API_SOURCE_DIR}
     )
-    target_link_libraries(aclsan_full_flow_host_sample PRIVATE acl_san_test acl_tool_injection_test acl_runtime_stub)
+    target_link_libraries(aclsan_full_flow_host_sample PRIVATE
+      acl_san_test acl_tool_injection_test acl_runtime_stub c_sec_static)
     target_link_options(aclsan_full_flow_host_sample PRIVATE -Wl,--disable-new-dtags)
 
     add_executable(aclsan_full_flow_fake_dbi_tool
@@ -144,7 +145,7 @@ if(ENABLE_TEST)
       ${SANITIZER_API_TEST_DIR}/dbi
     )
     target_link_libraries(aclsan_symbolizer_api_test PRIVATE
-      acl_san_test acl_tool_injection_test acl_runtime_stub Boost::filesystem)
+      acl_san_test acl_tool_injection_test acl_runtime_stub Boost::filesystem c_sec_static)
 
     foreach(target IN ITEMS aclsan_symbolizer_api_test
         aclsan_multi_entry
