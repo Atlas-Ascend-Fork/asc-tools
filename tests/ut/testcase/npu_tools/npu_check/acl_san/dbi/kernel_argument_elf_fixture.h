@@ -10,17 +10,21 @@
 
 #pragma once
 
+#include "securec.h"
+
 #include <elf.h>
 
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace aclsan::test {
 
-inline std::vector<uint8_t> MakeKernelArgumentSizeElf(uint32_t argumentSize)
+inline std::vector<uint8_t> MakeKernelArgumentSizeElf(
+    uint32_t argumentSize, std::optional<uint32_t> vfType = std::nullopt)
 {
     constexpr char kSectionNames[] =
         "\0.shstrtab\0__CCE_KernelArgSize\0.ascend.meta.FullFlowKernel\0.strtab\0.symtab\0.text";
@@ -29,11 +33,12 @@ inline std::vector<uint8_t> MakeKernelArgumentSizeElf(uint32_t argumentSize)
     // One valid dav-3510 instruction for the real HiBit decoder.
     constexpr std::array<uint8_t, 4> text{0x0d, 0x81, 0x00, 0xc4};
     constexpr size_t sectionCount = 7;
+    constexpr size_t metadataBytes = 16U;
     const size_t sectionHeadersOffset = sizeof(Elf64_Ehdr);
     const size_t sectionNamesOffset = sectionHeadersOffset + sectionCount * sizeof(Elf64_Shdr);
     const size_t argumentSizeOffset = sectionNamesOffset + sectionNames.size();
     const size_t metadataOffset = argumentSizeOffset + sizeof(argumentSize);
-    const size_t symbolNamesOffset = metadataOffset + 16;
+    const size_t symbolNamesOffset = metadataOffset + metadataBytes;
     const size_t symbolsOffset = (symbolNamesOffset + sizeof(kSymbolNames) + 7U) & ~size_t{7};
     const size_t textOffset = symbolsOffset + 2 * sizeof(Elf64_Sym);
     std::vector<uint8_t> image(textOffset + text.size() + 1, 0);
@@ -43,7 +48,7 @@ inline std::vector<uint8_t> MakeKernelArgumentSizeElf(uint32_t argumentSize)
     header.e_ident[EI_CLASS] = ELFCLASS64;
     header.e_ident[EI_DATA] = ELFDATA2LSB;
     header.e_ident[EI_VERSION] = EV_CURRENT;
-    header.e_type = ET_REL;
+    header.e_type = vfType.has_value() ? ET_EXEC : ET_REL;
     header.e_machine = 0x1029;
     header.e_version = EV_CURRENT;
     header.e_ehsize = sizeof(Elf64_Ehdr);
@@ -74,7 +79,7 @@ inline std::vector<uint8_t> MakeKernelArgumentSizeElf(uint32_t argumentSize)
     metadataHeader.sh_name = 31;
     metadataHeader.sh_type = SHT_NOTE;
     metadataHeader.sh_offset = metadataOffset;
-    metadataHeader.sh_size = 16;
+    metadataHeader.sh_size = metadataBytes;
     std::memcpy(image.data() + sectionHeadersOffset + 3 * sizeof(Elf64_Shdr), &metadataHeader, sizeof(metadataHeader));
     std::array<Elf64_Shdr, 3> deviceSections{};
     deviceSections[0].sh_name = sectionNames.find(".strtab");
@@ -106,9 +111,24 @@ inline std::vector<uint8_t> MakeKernelArgumentSizeElf(uint32_t argumentSize)
     std::memcpy(image.data() + symbolNamesOffset, kSymbolNames, sizeof(kSymbolNames));
     std::memcpy(image.data() + symbolsOffset + sizeof(Elf64_Sym), &symbol, sizeof(symbol));
     std::memcpy(image.data() + textOffset, text.data(), text.size());
-    // 零参数 ParamSummary；fake DBI 保留该节，生产元数据修正负责追加隐藏指针。
-    image[metadataOffset] = 16;
-    image[metadataOffset + 2] = 12;
+    if (vfType.has_value()) {
+        constexpr uint32_t metadataLengthShift = 16U;
+        constexpr uint32_t metadataValueBytes = sizeof(uint32_t);
+        constexpr uint32_t kernelVfTypeTag = 12U;
+        constexpr uint32_t compilerUbAllocationTag = 7U;
+        constexpr uint32_t compilerUbBytes = 0x5000U;
+        const uint32_t metadata[] = {
+            (metadataValueBytes << metadataLengthShift) | kernelVfTypeTag, *vfType,
+            (metadataValueBytes << metadataLengthShift) | compilerUbAllocationTag, compilerUbBytes};
+        static_assert(sizeof(metadata) == metadataBytes);
+        if (memcpy_s(image.data() + metadataOffset, metadataBytes, metadata, sizeof(metadata)) != EOK) {
+            return {};
+        }
+    } else {
+        // 零参数 ParamSummary；fake DBI 保留该节，生产元数据修正负责追加隐藏指针。
+        image[metadataOffset] = 16;
+        image[metadataOffset + 2] = 12;
+    }
     return image;
 }
 

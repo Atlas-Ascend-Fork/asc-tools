@@ -13,18 +13,19 @@
 #include "aclsan_ub_layout_builder.h"
 #include "aclsan_simt_ub_access.h"
 #include "dbi/ctrlbin/ctrlbin_bindings.h"
+#include "dbi/kernel_argument_elf_fixture.h"
 #include "acl_san/aclsan_api.h"
 #include "acl_san/aclsan_cbdata_device.h"
 #include "injection/injection_hook.h"
 #include "injection/runtime_stub_api.h"
 #include "securec.h"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
-#include <cstring>
 #include <mutex>
 #include <set>
 #include <tuple>
@@ -55,15 +56,22 @@ void Callback(void*, AclsanCallbackDomain, AclsanCallbackId cbid, const void* ra
 }
 aclError Copy(void* dst, size_t maximum, const void* src, size_t size, aclrtMemcpyKind)
 {
-    if (failCopy || size > maximum) {
+    if (failCopy || size > maximum || (size != 0U && (dst == nullptr || src == nullptr))) {
         ++failedCopies;
         return ACL_ERROR_FAILURE;
     }
-    if (size != 0U) {
-        if (memcpy_s(dst, maximum, src, size) != EOK) {
+    // The runtime stub copies trace buffers larger than the per-call Secure C limit.
+    constexpr size_t secureCopyLimit = SECUREC_MEM_MAX_LEN;
+    auto* destination = static_cast<uint8_t*>(dst);
+    const auto* source = static_cast<const uint8_t*>(src);
+    for (size_t offset = 0; offset < size;) {
+        const size_t capacity = std::min(maximum - offset, secureCopyLimit);
+        const size_t count = std::min(size - offset, capacity);
+        if (memcpy_s(destination + offset, capacity, source + offset, count) != EOK) {
             ++failedCopies;
             return ACL_ERROR_FAILURE;
         }
+        offset += count;
     }
     return ACL_SUCCESS;
 }
@@ -134,21 +142,20 @@ protected:
         if (!metadataValid)
             prepared.ubMetadata.flags = 0;
         (void)aclsan::BuildSimtUbLayout(aclsan::SocVersion::DAV_3510, prepared.ubMetadata, prepared.ubLayout);
+        ASSERT_NE(prepared.deviceBuffer, nullptr);
+        auto* bytes = static_cast<uint8_t*>(prepared.deviceBuffer);
         // One ordinary scalar record, no UB records: missing layout still matters.
-        auto* control = reinterpret_cast<aclsan::AclsanTraceControl*>(
-            prepared.hostBuffer.data() + aclsan::TraceWriteControlOffset(0));
+        auto* control = reinterpret_cast<aclsan::AclsanTraceControl*>(bytes + aclsan::TraceWriteControlOffset(0));
         control->write.writeSequence = 1;
-        auto* record = reinterpret_cast<aclsan::AclsanRawTraceRecord*>(
-            prepared.hostBuffer.data() + aclsan::TraceRecordOffset(0, 0));
+        auto* record = reinterpret_cast<aclsan::AclsanRawTraceRecord*>(bytes + aclsan::TraceRecordOffset(0, 0));
         record->category = aclsan::DeviceInstructionCategory::Synchronization;
         record->instrId = 440;
         record->blockId = 0;
         if (ubRecord) {
-            const auto& header = *reinterpret_cast<const aclsan::AclsanTraceBufferHeader*>(prepared.hostBuffer.data());
-            const uint32_t coreId = aclsan::ASCSAN_AIC_CORES_PER_DIE;
-            auto* core = reinterpret_cast<aclsan::AclsanSimtCoreHeader*>(
-                prepared.hostBuffer.data() + header.simtSegmentOffset + sizeof(aclsan::AclsanSimtTraceHeader) +
-                coreId * aclsan::ASCSAN_SIMT_CORE_BYTES);
+            constexpr size_t coreOffset = aclsan::ASCSAN_SIMT_SEGMENT_OFFSET + sizeof(aclsan::AclsanSimtTraceHeader) +
+                                          aclsan::ASCSAN_AIC_CORES_PER_DIE * aclsan::ASCSAN_SIMT_CORE_BYTES;
+            ASSERT_GE(prepared.hostBuffer.size(), coreOffset + aclsan::ASCSAN_SIMT_CORE_BYTES);
+            auto* core = reinterpret_cast<aclsan::AclsanSimtCoreHeader*>(bytes + coreOffset);
             core->invocationId = 1;
             auto* lane = reinterpret_cast<aclsan::AclsanSimtThreadHeader*>(core + 1);
             lane->recordCount = 1;
@@ -162,8 +169,6 @@ protected:
             raw->blockDimX = raw->blockDimY = raw->blockDimZ = 1;
         }
         lastBuffer = prepared.deviceBuffer;
-        ASSERT_NE(prepared.deviceBuffer, nullptr);
-        std::memcpy(prepared.deviceBuffer, prepared.hostBuffer.data(), prepared.hostBuffer.size());
         failCopy = failAfterUpload;
         aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_SUCCESS);
     }
@@ -183,10 +188,11 @@ TEST_P(GridCounterRuntimeTest, OnlyFullyContainedCurrentCounterAccessesAreIntern
         ACL_SUCCESS);
     prepared.ubMetadata = {0x5000, 0x3000, 0, 3, ACLSAN_UB_METADATA_COMPILER | ACLSAN_UB_METADATA_STATIC};
     ASSERT_TRUE(aclsan::BuildSimtUbLayout(aclsan::SocVersion::DAV_3510, prepared.ubMetadata, prepared.ubLayout));
-    auto* bytes = prepared.hostBuffer.data();
-    const auto& header = *reinterpret_cast<const aclsan::AclsanTraceBufferHeader*>(bytes);
-    auto* core = bytes + header.simtSegmentOffset + sizeof(aclsan::AclsanSimtTraceHeader) +
-                 aclsan::ASCSAN_AIC_CORES_PER_DIE * aclsan::ASCSAN_SIMT_CORE_BYTES;
+    constexpr size_t coreOffset = aclsan::ASCSAN_SIMT_SEGMENT_OFFSET + sizeof(aclsan::AclsanSimtTraceHeader) +
+                                  aclsan::ASCSAN_AIC_CORES_PER_DIE * aclsan::ASCSAN_SIMT_CORE_BYTES;
+    ASSERT_NE(prepared.deviceBuffer, nullptr);
+    ASSERT_GE(prepared.hostBuffer.size(), coreOffset + aclsan::ASCSAN_SIMT_CORE_BYTES);
+    auto* core = static_cast<uint8_t*>(prepared.deviceBuffer) + coreOffset;
     constexpr uint64_t parameter = 0x120000200020ULL;
     constexpr uint64_t counter = parameter - 32U;
     const uint64_t addresses[] = {GetParam(),  counter,     counter + 4, counter, counter - 4,
@@ -213,9 +219,6 @@ TEST_P(GridCounterRuntimeTest, OnlyFullyContainedCurrentCounterAccessesAreIntern
     }
     auto* control = reinterpret_cast<aclsan::AclsanSimtFifoWriteControl*>(core + aclsan::SimtFifoWriteOffset);
     control->writeSequence = 9;
-    ASSERT_NE(prepared.deviceBuffer, nullptr);
-    // PrepareTraceLaunch allocates deviceBuffer with hostBuffer.size() bytes.
-    ASSERT_EQ(memcpy_s(prepared.deviceBuffer, prepared.hostBuffer.size(), bytes, prepared.hostBuffer.size()), EOK);
     aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_SUCCESS);
     EXPECT_TRUE(aclsan::CollectTraceStream(nullptr).Complete());
     const size_t firstUser = GetParam() == parameter ? 0U : 3U;
@@ -238,6 +241,19 @@ constexpr size_t fifoStagingBytes = fifoBatchLanes * fifoCapacity * fifoRecordBy
 constexpr size_t fifoAckBytes = aclsan::ASCSAN_SIMT_THREADS_PER_CORE * sizeof(uint32_t);
 constexpr std::array<uint32_t, fifoLanes> fifoFinalSequences{
     firstAck + fifoCapacity, firstAck + fifoCapacity, firstAck + 3U};
+
+bool ReadSimtHeader(
+    const std::vector<uint8_t>& buffer, aclsan::AclsanTraceBufferHeader& header, aclsan::AclsanSimtTraceHeader& simt)
+{
+    if (buffer.size() < sizeof(header) || memcpy_s(&header, sizeof(header), buffer.data(), sizeof(header)) != EOK) {
+        return false;
+    }
+    if (header.simtSegmentOffset < sizeof(header) || header.simtSegmentOffset > buffer.size() ||
+        sizeof(simt) > buffer.size() - header.simtSegmentOffset) {
+        return false;
+    }
+    return memcpy_s(&simt, sizeof(simt), buffer.data() + header.simtSegmentOffset, sizeof(simt)) == EOK;
+}
 
 uint64_t FifoAccessAddress(uint32_t lane, uint32_t sequence)
 {
@@ -378,43 +394,82 @@ protected:
             EXPECT_EQ(RuntimeStubSetOriginFunction("aclrtSynchronizeStreamWithTimeout", originalSync), ACL_SUCCESS);
         }
     }
-    void StartWrappedFifo(bool rejectWrappedCopy, uint32_t lossFlags = 0U)
+    static aclrtFuncHandle RegisterFifoFunction(uint32_t vfType)
     {
-        aclsan::PreparedTraceLaunch prepared{};
         const auto binary = reinterpret_cast<aclrtBinHandle>(0x100);
         const auto function = reinterpret_cast<aclrtFuncHandle>(0x200);
-        aclsan::RecordTraceBinaryLoadFromData(binary, true, sizeof(void*), nullptr, 0);
-        aclsan::RecordTraceBinaryFunctionLookup(binary, function, "SimtFifoTest");
+        if (vfType == ACLSAN_KERNEL_VF_TYPE_UNKNOWN) {
+            aclsan::RecordTraceBinaryLoadFromData(binary, true, sizeof(void*), nullptr, 0);
+            aclsan::RecordTraceBinaryFunctionLookup(binary, function, "SimtFifoTest");
+        } else {
+            const auto image = aclsan::test::MakeKernelArgumentSizeElf(sizeof(void*), vfType);
+            aclsan::RecordTraceBinaryLoadFromData(binary, true, sizeof(void*), image.data(), image.size());
+            aclsan::RecordTraceBinaryFunctionLookup(binary, function, "FullFlowKernel");
+        }
+        return function;
+    }
+    void StartWrappedFifo(
+        bool rejectWrappedCopy, uint32_t lossFlags = 0U, uint32_t vfType = ACLSAN_KERNEL_VF_TYPE_UNKNOWN)
+    {
+        aclsan::PreparedTraceLaunch prepared{};
+        const auto function = RegisterFifoFunction(vfType);
+        const bool pureSimt = vfType == ACLSAN_KERNEL_VF_TYPE_UNKNOWN;
         ASSERT_EQ(
             aclsan::PrepareTraceLaunch(
-                function, 1, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::HOST_ARGS, prepared, nullptr, true),
+                function, 1, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::HOST_ARGS, prepared, nullptr, pureSimt),
             ACL_SUCCESS);
-        prepared.ubMetadata = {0x5000, 0x3000, 0, 3, ACLSAN_UB_METADATA_COMPILER | ACLSAN_UB_METADATA_STATIC};
-        ASSERT_TRUE(aclsan::BuildSimtUbLayout(aclsan::SocVersion::DAV_3510, prepared.ubMetadata, prepared.ubLayout));
-        auto* bytes = prepared.hostBuffer.data();
         aclsan::AclsanTraceBufferHeader header{};
-        ASSERT_GE(prepared.hostBuffer.size(), sizeof(header));
-        ASSERT_EQ(memcpy_s(&header, sizeof(header), bytes, sizeof(header)), EOK);
+        aclsan::AclsanSimtTraceHeader simtHeader{};
+        const bool hasSimtHeader = ReadSimtHeader(prepared.hostBuffer, header, simtHeader);
+        if (!hasSimtHeader || simtHeader.version != aclsan::ASCSAN_SIMT_FIFO_VERSION) {
+            aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_ERROR_FAILURE);
+        }
+        ASSERT_TRUE(hasSimtHeader);
+        ASSERT_EQ(simtHeader.version, aclsan::ASCSAN_SIMT_FIFO_VERSION);
         constexpr size_t coreBytes = aclsan::ASCSAN_SIMT_CORE_BYTES;
-        constexpr size_t coreOffsetInSegment =
-            sizeof(aclsan::AclsanSimtTraceHeader) + aclsan::ASCSAN_AIC_CORES_PER_DIE * coreBytes;
-        ASSERT_LE(header.simtSegmentOffset, prepared.hostBuffer.size());
+        constexpr uint32_t vectorCore = aclsan::ASCSAN_AIC_CORES_PER_DIE;
+        constexpr size_t coreOffsetInSegment = sizeof(simtHeader) + vectorCore * coreBytes;
         ASSERT_LE(coreOffsetInSegment + coreBytes, prepared.hostBuffer.size() - header.simtSegmentOffset);
         const size_t coreOffset = header.simtSegmentOffset + coreOffsetInSegment;
-        ASSERT_TRUE(PublishFifoRecords(bytes + coreOffset, coreBytes, 0U, false));
         ASSERT_NE(prepared.deviceBuffer, nullptr);
-        ASSERT_EQ(memcpy_s(prepared.deviceBuffer, prepared.hostBuffer.size(), bytes, prepared.hostBuffer.size()), EOK);
+        auto* bytes = static_cast<uint8_t*>(prepared.deviceBuffer);
+        if (pureSimt) {
+            prepared.ubMetadata = {
+                0x5000, 0x3000, 0, ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY,
+                ACLSAN_UB_METADATA_COMPILER | ACLSAN_UB_METADATA_STATIC};
+        } else {
+            EXPECT_EQ(prepared.ubMetadata.kernelVfType, vfType);
+            constexpr size_t expectedCoreBytes = 24U * 1024U * 1024U;
+            constexpr uint32_t expectedRecordsPerLane = 191U;
+            EXPECT_EQ(
+                simtHeader.bytes, sizeof(simtHeader) + aclsan::ASCSAN_PHYSICAL_CORE_SLOT_COUNT * expectedCoreBytes);
+            EXPECT_EQ(simtHeader.recordsPerThread, expectedRecordsPerLane);
+            // The ordinary scalar trace still marks kernel completion in a mixed launch.
+            prepared.kernelEndExpectation = aclsan::MakeTraceKernelCoreExpectation(aclsan::TraceKernelCoreType::Aiv, 1);
+            auto* control =
+                reinterpret_cast<aclsan::AclsanTraceControl*>(bytes + aclsan::TraceWriteControlOffset(vectorCore));
+            auto* begin =
+                reinterpret_cast<aclsan::AclsanRawTraceRecord*>(bytes + aclsan::TraceRecordOffset(vectorCore, 0));
+            auto* end =
+                reinterpret_cast<aclsan::AclsanRawTraceRecord*>(bytes + aclsan::TraceRecordOffset(vectorCore, 1));
+            begin->category = end->category = aclsan::DeviceInstructionCategory::Synchronization;
+            begin->instrId = static_cast<uint32_t>(InstrType::BEFORE_KERNEL_STACK_FRAME);
+            end->instrId = static_cast<uint32_t>(InstrType::BEFORE_KERNEL_END);
+            control->write.writeSequence = 2;
+        }
+        ASSERT_TRUE(aclsan::BuildSimtUbLayout(aclsan::SocVersion::DAV_3510, prepared.ubMetadata, prepared.ubLayout));
+        ASSERT_TRUE(PublishFifoRecords(bytes + coreOffset, coreBytes, 0U, false));
         {
             std::lock_guard<std::mutex> lock(fifoCopyMutex);
-            fifoCopy.core = static_cast<uint8_t*>(prepared.deviceBuffer) + coreOffset;
+            fifoCopy.core = bytes + coreOffset;
             fifoCopy.rejectWrappedCopy = rejectWrappedCopy;
             fifoCopy.lossFlags = lossFlags;
         }
         aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_SUCCESS);
     }
-    void CollectWrappedFifo(bool rejectWrappedCopy)
+    void CollectWrappedFifo(bool rejectWrappedCopy, uint32_t vfType = ACLSAN_KERNEL_VF_TYPE_UNKNOWN)
     {
-        ASSERT_NO_FATAL_FAILURE(StartWrappedFifo(rejectWrappedCopy));
+        ASSERT_NO_FATAL_FAILURE(StartWrappedFifo(rejectWrappedCopy, 0U, vfType));
         bool firstWindowAcked = false;
         {
             std::unique_lock<std::mutex> lock(fifoCopyMutex);
@@ -447,9 +502,30 @@ protected:
     }
 };
 
-TEST_F(SimtFifoRuntimeTest, CoalescesAdjacentFullLanesAndDispatchesWrappedRecordsInOrder)
+TEST_F(SimtFifoRuntimeTest, SelectsOnlineFifoForSimtOnlyVf)
 {
-    ASSERT_NO_FATAL_FAILURE(CollectWrappedFifo(false));
+    // Only the host header is inspected, so skip the full trace buffer upload.
+    const auto skipUpload = +[](void*, size_t, const void*, size_t, aclrtMemcpyKind kind) -> aclError {
+        return kind == ACL_MEMCPY_HOST_TO_DEVICE ? ACL_SUCCESS : ACL_ERROR_FAILURE;
+    };
+    ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtMemcpy", skipUpload), ACL_SUCCESS);
+    const auto function = RegisterFifoFunction(ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY);
+    aclsan::PreparedTraceLaunch prepared{};
+    ASSERT_EQ(
+        aclsan::PrepareTraceLaunch(function, 1, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::HOST_ARGS, prepared),
+        ACL_SUCCESS);
+    EXPECT_EQ(prepared.ubMetadata.kernelVfType, ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY);
+    aclsan::AclsanTraceBufferHeader header{};
+    aclsan::AclsanSimtTraceHeader simtHeader{};
+    const bool hasSimtHeader = ReadSimtHeader(prepared.hostBuffer, header, simtHeader);
+    aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_ERROR_FAILURE);
+    ASSERT_TRUE(hasSimtHeader);
+    EXPECT_EQ(simtHeader.version, aclsan::ASCSAN_SIMT_FIFO_VERSION);
+}
+
+TEST_F(SimtFifoRuntimeTest, CoalescesMixedVfLanesAndDispatchesWrappedRecordsInOrder)
+{
+    ASSERT_NO_FATAL_FAILURE(CollectWrappedFifo(false, ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF));
     const std::vector<FifoCopyEvent> expected{
         {FifoTransfer::Payload, aclsan::SimtFifoRecordOffset(0U, 0U), 2U * fifoCapacity * fifoRecordBytes,
          fifoStagingBytes},

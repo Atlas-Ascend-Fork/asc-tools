@@ -3003,12 +3003,11 @@ aclError PrepareTraceLaunch(
         }
 
         std::string error;
-        // StrictModeEnabled is currently always true. Fail closed before enabling a non-strict path.
-        // Mixed VFs may overlap on the same logical block and lane. Until TRI
-        // provides a distinct invocation token, use the post-completion sidecar.
+        const bool onlineSimt = pureSimt || prepared.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY ||
+                                prepared.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF;
         if (!InitializeTraceBuffer(
                 prepared.hostBuffer, prepared.physicalCoreSlotCount, blockCount, prepared.launchId, error,
-                (SnapshotActiveProbePlan() & static_cast<uint32_t>(PROBE_GROUP_SIMT)) != 0U, pureSimt)) {
+                (SnapshotActiveProbePlan() & static_cast<uint32_t>(PROBE_GROUP_SIMT)) != 0U, onlineSimt)) {
             ASCTOOL_ERROR("acl_san trace: cannot initialize launch buffer: %s", error.c_str());
             StoreHiddenPointer(prepared, argumentMode);
             return StrictModeEnabled() ? ACL_ERROR_FAILURE : ACL_SUCCESS;

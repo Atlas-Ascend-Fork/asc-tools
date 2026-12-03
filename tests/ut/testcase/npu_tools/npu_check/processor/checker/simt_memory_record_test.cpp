@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 
@@ -80,8 +81,11 @@ bool ReadTraceValue(const std::vector<uint8_t>& buffer, size_t offset, T& value)
 template <typename T>
 bool WriteTraceValue(std::vector<uint8_t>& buffer, size_t offset, const T& value)
 {
-    return offset <= buffer.size() && sizeof(value) <= buffer.size() - offset &&
-           memcpy_s(buffer.data() + offset, buffer.size() - offset, &value, sizeof(value)) == EOK;
+    if (offset > buffer.size() || sizeof(value) > buffer.size() - offset) {
+        return false;
+    }
+    const size_t capacity = std::min(buffer.size() - offset, size_t{SECUREC_MEM_MAX_LEN});
+    return memcpy_s(buffer.data() + offset, capacity, &value, sizeof(value)) == EOK;
 }
 
 } // namespace
