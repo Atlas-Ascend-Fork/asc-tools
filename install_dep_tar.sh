@@ -43,8 +43,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 OBS_URL="https://cann-3rd.obs.cn-north-4.myhuaweicloud.com"
-# Source: https://gitcode.com/cann/cmake/tree/master-059/third_party
-# Tag commit: 3c4a9da4a0e81faa47dcc1c8e11db63ec7ff6231
+# Source: https://gitcode.com/cann/cmake/tree/9.3.0-001/third_party
 # Format: "URL SHA256 Path relative to third_party"
 DOWNLOAD_LIST=(
     "${OBS_URL}/boost/boost_1_87_0.tar.gz f55c340aa49763b1925ccf02b2e83f35fdcf634c9d5164a2acb87540173c741d boost_1_87_0.tar.gz"
@@ -53,7 +52,7 @@ DOWNLOAD_LIST=(
     "https://gitcode.com/cann-src-third-party/mockcpp/releases/download/v2.7-h3/mockcpp-2.7_py3-h3.patch 30f78d8173d50fa9af36efbc683aee82bcd5afc7acdc4dbef7381b92a1b4c800 patch/mockcpp-2.7_py3-h3.patch"
     "${OBS_URL}/makeself/makeself-release-2.5.0.tar.gz 705d0376db9109a8ef1d4f3876c9997ee6bed454a23619e1dbc03d25033e46ea makeself-release-2.5.0.tar.gz"
     "${OBS_URL}/makeself/fix/makeself-2.5.0.patch 0ecac3fe200221353322626900d5257a59d98347f83653b98456e08475994486 patch/makeself-2.5.0.patch"
-    "https://raw.gitcode.com/cann/cmake/archive/refs/heads/master-059.tar.gz 9e59939b5c97c9498293969df22ab2dd40e450700c51f84f117d065880f40d25 cmake-master-059.tar.gz"
+    "https://raw.gitcode.com/cann/cmake/archive/refs/heads/9.3.0-001.tar.gz c61a001ffe49ac775c2940f697ce30e5599b0ac584c7481b3c32014480641fbd cmake-9.3.0-001.tar.gz"
 )
 
 TEMP_FILE=""

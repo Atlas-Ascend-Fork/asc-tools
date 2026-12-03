@@ -227,7 +227,7 @@ source /usr/local/Ascend/cann/set_env.sh
   | googletest | 1.14.0 | [googletest-1.14.0.tar.gz](https://gitcode.com/cann-src-third-party/googletest/releases/download/v1.14.0/googletest-1.14.0.tar.gz) |
   | mockcpp | 2.7 | [mockcpp-2.7.tar.gz](https://gitcode.com/cann-src-third-party/mockcpp/releases/download/v2.7-h2/mockcpp-2.7.tar.gz) |
   | mockcpp_patch | 2.7 | [mockcpp-2.7.patch](https://gitcode.com/cann-src-third-party/mockcpp/releases/download/v2.7-h3/mockcpp-2.7_py3-h3.patch) |
-  | cann-cmake | master-059 | [cmake-master-059.tar.gz](https://raw.gitcode.com/cann/cmake/archive/refs/heads/master-059.tar.gz) |
+  | cann-cmake | 9.3.0-001 | [cmake-9.3.0-001.tar.gz](https://raw.gitcode.com/cann/cmake/archive/refs/heads/9.3.0-001.tar.gz) |
 
   其中，对于依赖的开源第三方软件，提供一键式下载脚本`install_dep_tar.sh`，用户可以通过执行如下命令，下载所有开源第三方软件依赖。
   ```bash
