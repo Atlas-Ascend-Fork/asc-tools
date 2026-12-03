@@ -6,7 +6,7 @@
 
 Specifies the **kernel\_name** of the debug-version operator to be compiled. Either this parameter or [--op\_params\_dir](op_params_dir.md) is required. It is abbreviated as **-k**.
 
-The **kernel\_name** can be obtained as follows: When an error occurs during operator execution, the **kernel\_name** of the faulty operator can be obtained from the error log (search for the **kernel\_name** keyword). For details about how to obtain the error log, see [Log Reference](https://gitcode.com/cann/runtime/blob/master/docs/zh/log_ref/README.md).
+The **kernel\_name** can be obtained as follows: When an error occurs during operator execution, the **kernel\_name** of the faulty operator can be obtained from the error log (search for the **kernel\_name** keyword). For details about how to obtain the error log, see [Log Reference](https://gitcode.com/cann/runtime/blob/9.3.0/docs/zh/log_ref/README.md).
 
 ## Related Parameters
 

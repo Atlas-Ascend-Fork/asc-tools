@@ -3,7 +3,7 @@
 <!-- md-trans-meta sourceCommit=2e0f6e7cad32f84a05321a16885c71c448cd9b6f translatedAt=2026-10-30T10:07:50.027Z pushedAt=2026-11-03T00:55:22.821Z nl=2 -->
 
 1. Prepare the dumped operator information statistics file. Currently, two methods are supported for dumping operator JSON files. Select an appropriate method based on the actual situation.
-    - **When programming with the PyTorch Python APIs**, you can dump operator JSON files through the Ascend PyTorch Profiler API. For details, see [Ascend PyTorch Profiling Tool](https://gitcode.com/ascend/pytorch/blob/master/docs/zh/developer_notes/ascend_pytorch_profiler_user_guide.md).
+    - **When programming with the PyTorch Python APIs**, you can dump operator JSON files through the Ascend PyTorch Profiler API. For details, see [Ascend PyTorch Profiling Tool](https://gitcode.com/ascend/pytorch/blob/v2.15.0-26.3.0/docs/zh/developer_notes/ascend_pytorch_profiler_user_guide.md).
         1. Use the Ascend PyTorch Profiler API to enable performance data collection during PyTorch training.
 
             Before training, enable the operator information statistics function in the extended parameter **experimental\_config**, that is, set the **record\_op\_args** parameter to **True**.
@@ -12,7 +12,7 @@
 
             After training, the dumped operator information statistics files are stored in the `{worker_name}_{timestamp}_ascend_pt_op_args/{pid}` directory by default.
 
-    - **When programming with ACL APIs**, you can dump the operator information statistics files to a specified directory through the **aclopStartDumpArgs** and **aclopStopDumpArgs** APIs. For details about the APIs, see [Runtime API](https://gitcode.com/cann/runtime/blob/master/docs/zh/api_ref/README.md).
+    - **When programming with ACL APIs**, you can dump the operator information statistics files to a specified directory through the **aclopStartDumpArgs** and **aclopStopDumpArgs** APIs. For details about the APIs, see [Runtime API](https://gitcode.com/cann/runtime/blob/9.3.0/docs/zh/api_ref/README.md).
 
 2. In any directory, run the following command as the running user (for example, **HwHiAiUser**) to compile the operator:
 

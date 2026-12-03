@@ -179,7 +179,7 @@ Ascend C Tools提供的孪生调试分为debug功能和运行时检查功能，d
 
 ### 使用示例
 
-下面以[add](https://gitcode.com/cann/asc-devkit/blob/master/examples/01_simd_cpp_api/00_introduction/01_add/add_tpipe_tque/add_tpipe_tque.asc)为示例，介绍在调用CPU调测API并使用gdb/printf对算子核函数进行调试之后，开发者可以基于生成的log文件使用日志分析脚本检查Kernel源码的实现逻辑。
+下面以[add](https://gitcode.com/cann/asc-devkit/blob/9.3.0/examples/01_simd_cpp_api/00_introduction/01_add/add_tpipe_tque/add_tpipe_tque.asc)为示例，介绍在调用CPU调测API并使用gdb/printf对算子核函数进行调试之后，开发者可以基于生成的log文件使用日志分析脚本检查Kernel源码的实现逻辑。
 
 **步骤1**:构造错误用例
 

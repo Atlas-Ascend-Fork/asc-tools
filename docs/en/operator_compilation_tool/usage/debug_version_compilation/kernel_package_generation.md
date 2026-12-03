@@ -30,7 +30,7 @@ op_compiler -k <kernel_name>  -d gm_debug.cfg -v <soc_version> -l info -j 128 -o
 
 - Either **--op\_params\_dir** or **--kernel\_name** is required. When the explicit operator **kernel\_name** can be obtained from the error log, you are advised to use the **kernel\_name** parameter.
     - **--op\_params\_dir**: abbreviated as **-p**. It specifies the path of the folder where the statistics data exported by the Dump tool is stored. Both absolute and relative paths are supported. Currently, two methods are supported for dumping operator JSON files. Select an appropriate method based on the actual situation.
-        - **When programming with the Python APIs of PyTorch**, you can dump operator JSON files through the Ascend PyTorch Profiler API. For details, see [Ascend PyTorch Profiling Tool](https://gitcode.com/ascend/pytorch/blob/master/docs/zh/developer_notes/ascend_pytorch_profiler_user_guide.md).
+        - **When programming with the Python APIs of PyTorch**, you can dump operator JSON files through the Ascend PyTorch Profiler API. For details, see [Ascend PyTorch Profiling Tool](https://gitcode.com/ascend/pytorch/blob/v2.15.0-26.3.0/docs/zh/developer_notes/ascend_pytorch_profiler_user_guide.md).
             1. Use the Ascend PyTorch Profiler API to enable performance data collection during PyTorch training.
 
                 Before training, enable the operator information statistics function in the extended parameter **experimental\_config**, that is, set the **record\_op\_args** parameter to **True**.
@@ -39,7 +39,7 @@ op_compiler -k <kernel_name>  -d gm_debug.cfg -v <soc_version> -l info -j 128 -o
 
                 After training, the dumped operator information statistics files are stored in the `{worker_name}_{timestamp}_ascend_pt_op_args/{pid}_debug` directory by default.
 
-        - **When programming with ACL APIs**, you can dump the operator information statistics files to a specified directory through the **aclopStartDumpArgs** and **aclopStopDumpArgs** APIs. For details about the APIs, see [Runtime API](https://gitcode.com/cann/runtime/blob/master/docs/zh/api_ref/README.md).
+        - **When programming with ACL APIs**, you can dump the operator information statistics files to a specified directory through the **aclopStartDumpArgs** and **aclopStopDumpArgs** APIs. For details about the APIs, see [Runtime API](https://gitcode.com/cann/runtime/blob/9.3.0/docs/zh/api_ref/README.md).
 
     - **--kernel\_name**: abbreviated as **-k**. **kernel\_name** is obtained from the operator execution error log.
 

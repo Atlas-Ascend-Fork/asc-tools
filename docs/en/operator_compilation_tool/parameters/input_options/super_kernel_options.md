@@ -18,7 +18,7 @@ The equal sign (or space) after **--super\_kernel\_options** is followed by a st
 --super_kernel_options="key1=value1:key2=value2:key3=value3"
 ```
 
-For available options, see [TorchAir User Guide*](https://gitcode.com/ascend/torchair/blob/master/docs/zh/overview.md).
+For available options, see [TorchAir User Guide*](https://gitcode.com/ascend/torchair/blob/26.3.0/docs/zh/overview.md).
 
 ## Recommended Configuration and Benefits
 

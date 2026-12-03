@@ -4,7 +4,7 @@
 
 ## Environment Setup
 
-1. Install the software packages. For details, see [CANN Software Installation](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/latest/softwareinst/instg/instg_0000.html?OS=openEuler&InstallType=netyum) to install the driver, firmware, and CANN software packages.
+1. Install the software packages. For details, see [CANN Software Installation](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/930/softwareinst/instg/instg_0000.html?OS=openEuler&InstallType=netyum) to install the driver, firmware, and CANN software packages.
 2. Configure the environment variables.
 
     CANN provides process-level environment variable setting scripts for users to reference in processes, so that environment variables are set automatically. The following shows example commands. The examples use the default installation paths for both root and non-root users. Replace them with the actual installation paths.

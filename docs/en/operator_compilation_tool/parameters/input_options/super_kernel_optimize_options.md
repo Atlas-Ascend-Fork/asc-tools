@@ -29,7 +29,7 @@ The following two formats are supported:
 --super_kernel_optimize_options="{'early_start':1,'dcci_after_kernel_end':['.*']}"
 ```
 
-For available options, see [TorchAir Usage Guide](https://gitcode.com/ascend/torchair/blob/master/docs/zh/overview.md).
+For available options, see [TorchAir Usage Guide](https://gitcode.com/ascend/torchair/blob/26.3.0/docs/zh/overview.md).
 
 ## Recommended Configuration and Benefits
 

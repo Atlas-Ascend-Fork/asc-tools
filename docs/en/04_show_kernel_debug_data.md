@@ -27,7 +27,7 @@ For a tool usage demonstration, refer to the [show_kernel_debug_data example](..
     |bin_file_path| Required | The path where kernel-side debugging information is saved. Supports bin files or directories. In directory mode, `.bin` files are recursively collected and parsed together. |
     |output_path| Optional | The path to save parsing results, e.g., `"/output_dir"`. Defaults to the current command-line working directory. The tool will automatically create the directory if it does not exist. |
 
-    `parser.log` stores the tool’s parsing logs. The default log level is ERROR. At this level, the tool creates the file only when it writes an error log. To record normal parsing logs, set [ASCEND_GLOBAL_LOG_LEVEL](https://gitcode.com/cann/runtime/blob/master/docs/en/env_vars/ASCEND_GLOBAL_LOG_LEVEL.md) to `1` (INFO) before running the tool.
+    `parser.log` stores the tool’s parsing logs. The default log level is ERROR. At this level, the tool creates the file only when it writes an error log. To record normal parsing logs, set [ASCEND_GLOBAL_LOG_LEVEL](https://gitcode.com/cann/runtime/blob/9.3.0/docs/en/env_vars/ASCEND_GLOBAL_LOG_LEVEL.md) to `1` (INFO) before running the tool.
 
 - **API Method**
 

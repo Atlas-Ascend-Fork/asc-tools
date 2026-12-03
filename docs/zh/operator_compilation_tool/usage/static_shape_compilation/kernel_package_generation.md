@@ -1,7 +1,7 @@
 # 算子编译生成Kernel包
 
 1. 准备Dump的算子信息统计文件。目前支持两种方式Dump算子json文件，请根据实际情况选择合适的方式。
-    - **使用PyTorch的Python接口编程时**，可通过Ascend PyTorch Profiler接口dump算子json文件，具体请参考《[Ascend Pytorch调优工具](https://gitcode.com/ascend/pytorch/blob/master/docs/zh/developer_notes/ascend_pytorch_profiler_user_guide.md)》。
+    - **使用PyTorch的Python接口编程时**，可通过Ascend PyTorch Profiler接口dump算子json文件，具体请参考《[Ascend Pytorch调优工具](https://gitcode.com/ascend/pytorch/blob/v2.15.0-26.3.0/docs/zh/developer_notes/ascend_pytorch_profiler_user_guide.md)》。
         1. 使用Ascend PyTorch Profiler接口开启PyTorch训练时的性能数据采集。
 
             在训练前，开启扩展参数experimental\_config中“算子信息统计功能”，即参数**record\_op\_args**置为True。
@@ -10,7 +10,7 @@
 
             训练结束后，Dump的算子信息统计文件默认在`{worker_name}_{时间戳}_ascend_pt_op_args/{pid}`目录下。
 
-    - **使用acl接口编程时**，可通过aclopStartDumpArgs和aclopStopDumpArgs接口将算子信息统计文件Dump到指定目录下。接口的详细介绍请参考《[Runtime运行时API](https://gitcode.com/cann/runtime/blob/master/docs/zh/api_ref/README.md)》。
+    - **使用acl接口编程时**，可通过aclopStartDumpArgs和aclopStopDumpArgs接口将算子信息统计文件Dump到指定目录下。接口的详细介绍请参考《[Runtime运行时API](https://gitcode.com/cann/runtime/blob/9.3.0/docs/zh/api_ref/README.md)》。
 
 2. 在任意目录下，以运行用户（如HwHiAiUser）身份执行如下命令，进行算子编译：
 

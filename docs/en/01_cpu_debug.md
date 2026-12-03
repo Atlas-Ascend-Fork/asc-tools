@@ -178,7 +178,7 @@ Based on the GM global memory management mechanism, the tool records the GM addr
 
 ### Usage Example
 
-Using the [add](https://gitcode.com/cann/asc-devkit/blob/master/examples/01_simd_cpp_api/00_introduction/01_add/add_tpipe_tque/add_tpipe_tque.asc) example, after calling the CPU debugging API and using gdb/printf to debug the operator kernel function, developers can use the log analysis script to check the kernel source code implementation logic based on the generated log file.
+Using the [add](https://gitcode.com/cann/asc-devkit/blob/9.3.0/examples/01_simd_cpp_api/00_introduction/01_add/add_tpipe_tque/add_tpipe_tque.asc) example, after calling the CPU debugging API and using gdb/printf to debug the operator kernel function, developers can use the log analysis script to check the kernel source code implementation logic based on the generated log file.
 
 **Step 1**: Construct an error case
 

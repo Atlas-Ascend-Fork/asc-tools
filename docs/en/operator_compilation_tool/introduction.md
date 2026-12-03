@@ -8,7 +8,7 @@ The operator compilation tool (op\_compiler) is a command-line tool provided by 
 
 - **Static shape compilation**: When operators are called through single-operator APIs and the operator shapes are fixed, you can use this tool to compile and install static kernel packages to improve operator call performance.
 
-    This document only describes how to use the operator compilation tool. For specific scenario examples, see the [Using Static Kernels to Improve Operator Execution Performance](https://gitcode.com/cann/docs/blob/master/docs/zh/ops-lib/appendix/performance_improve_by_staticKernel.md) section in the [Operator Library](https://gitcode.com/cann/docs/blob/master/docs/zh/ops-lib/0_README.md).
+    This document only describes how to use the operator compilation tool. For specific scenario examples, see the [Using Static Kernels to Improve Operator Execution Performance](https://gitcode.com/cann/docs/blob/9.3.0/docs/zh/ops-lib/appendix/performance_improve_by_staticKernel.md) section in the [Operator Library](https://gitcode.com/cann/docs/blob/9.3.0/docs/zh/ops-lib/0_README.md).
 
 - **Debug version compilation**. When locating operator issues, you can use this tool to compile a debug version of the binary file for issue reproduction and location.
 

@@ -29,7 +29,7 @@ The following two formats are supported:
 --super_kernel_debug_options="{'debug_sync_all':0}"
 ```
 
-For the available options, see [TorchAir Usage Guide](https://gitcode.com/ascend/torchair/blob/master/docs/zh/overview.md).
+For the available options, see [TorchAir Usage Guide](https://gitcode.com/ascend/torchair/blob/26.3.0/docs/zh/overview.md).
 
 ## Recommended Configuration and Benefits
 
