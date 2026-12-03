@@ -525,8 +525,7 @@ void RefreshReadOnlyBinaryRanges(aclrtFuncHandle function, uint32_t deviceId, st
         }
         refreshed.push_back({reinterpret_cast<void*>(base + section.offset), static_cast<size_t>(section.bytes)});
         ASCTOOL_DEBUG(
-            "acl_san read-only section: binary=%p base=%p offset=%llu bytes=%llu", reinterpret_cast<void*>(binary),
-            reinterpret_cast<void*>(base), static_cast<unsigned long long>(section.offset),
+            "acl_san read-only section: offset=%llu bytes=%llu", static_cast<unsigned long long>(section.offset),
             static_cast<unsigned long long>(section.bytes));
     }
     ranges = std::move(refreshed);
