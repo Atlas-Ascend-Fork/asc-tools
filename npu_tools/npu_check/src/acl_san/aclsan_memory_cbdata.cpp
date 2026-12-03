@@ -89,6 +89,7 @@ constexpr uint32_t SCALAR_UB_OFFSET_BITS = 19U;
 constexpr uint32_t TRANSPOSE_B4_M_STEP_ALIGNMENT = 4U;
 constexpr uint32_t TRANSPOSE_B8_M_STEP_ALIGNMENT = 2U;
 constexpr uint32_t TRANSPOSE_B32_K_STEP_ALIGNMENT = 2U;
+constexpr uint32_t IMG2COL_B8_TRANSPOSE_M_BLOCKS_PER_ROW = 2U;
 
 constexpr std::array<uint8_t, 3> FIXPIPE_F32_32BIT_QUANT_PRE{0, 14, 15};
 constexpr std::array<uint8_t, 6> FIXPIPE_F32_16BIT_QUANT_PRE{1, 16, 31, 32, 33, 34};
@@ -1920,7 +1921,7 @@ private:
             }
             (void)Add(
                 builder, dstBase + tailOffset, destination, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, rows * CUBE_M_DIMENSION,
-                CUBE_L1_BLOCK_BYTES / 2, CUBE_L1_BLOCK_BYTES, bits);
+                CUBE_L1_BLOCK_BYTES / IMG2COL_B8_TRANSPOSE_M_BLOCKS_PER_ROW, CUBE_L1_BLOCK_BYTES, bits);
         } else {
             // B32 transpose writes groups of eight output rows, which can end halfway through a fractal.
             const uint64_t bytes =
