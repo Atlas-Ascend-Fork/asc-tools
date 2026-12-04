@@ -95,11 +95,18 @@ void Dav3510RegisterStateManager::Update(const Dav3510CoreKey& key, const Vector
 
 void Dav3510RegisterStateManager::Update(const Dav3510CoreKey& key, const SetPaddingParamField& params) noexcept
 {
-    states_[key].setPadding = params;
+    auto& state = states_[key];
+    auto& padding = params.isPaddingB ? state.setPaddingB : state.setPadding;
+    padding = params;
     ASCTOOL_DEBUG(
-        "[register] action=update register=set_padding launchId=%llu blockType=%u blockId=%u value=0x%llx",
-        static_cast<unsigned long long>(launchId_), key.blockType, key.blockId,
-        static_cast<unsigned long long>(params.value));
+        "[register] action=update register=%s launchId=%llu blockType=%u blockId=%u value=0x%llx",
+        params.isPaddingB ? "set_padding_b" : "set_padding", static_cast<unsigned long long>(launchId_), key.blockType,
+        key.blockId, static_cast<unsigned long long>(params.value));
+}
+
+void Dav3510RegisterStateManager::Update(const Dav3510CoreKey& key, const FpcParamField& params) noexcept
+{
+    states_[key].fpc = params;
 }
 
 void Dav3510RegisterStateManager::Update(const Dav3510CoreKey& key, const Mte2SourceParamField& params) noexcept

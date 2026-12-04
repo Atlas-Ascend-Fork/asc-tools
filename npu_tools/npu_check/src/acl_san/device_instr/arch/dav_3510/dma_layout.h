@@ -126,8 +126,8 @@ struct L3dRptLayout {
     static constexpr BitRange REPEAT_STRIDE{0, 15};
     static constexpr BitRange REPEAT_TIMES{16, 23};
     static constexpr BitRange REPEAT_ALONG_K{24, 24};
-    static constexpr BitRange DST_STRIDE{32, 39};
-    static constexpr BitRange DST_OFFSET{48, 55};
+    static constexpr BitRange DST_STRIDE{32, 47};
+    static constexpr BitRange DST_OFFSET{48, 63};
 };
 
 struct LoadL1ToL0Layout {

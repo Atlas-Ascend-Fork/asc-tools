@@ -89,6 +89,7 @@ constexpr uint32_t SCALAR_UB_OFFSET_BITS = 19U;
 constexpr uint32_t TRANSPOSE_B4_M_STEP_ALIGNMENT = 4U;
 constexpr uint32_t TRANSPOSE_B8_M_STEP_ALIGNMENT = 2U;
 constexpr uint32_t TRANSPOSE_B32_K_STEP_ALIGNMENT = 2U;
+constexpr uint32_t IMG2COL_B8_TRANSPOSE_M_BLOCKS_PER_ROW = 2U;
 
 constexpr std::array<uint8_t, 3> FIXPIPE_F32_32BIT_QUANT_PRE{0, 14, 15};
 constexpr std::array<uint8_t, 6> FIXPIPE_F32_16BIT_QUANT_PRE{1, 16, 31, 32, 33, 34};
@@ -234,6 +235,7 @@ struct MemoryInstructionProfile {
     uint32_t dataBits;
     AclsanDeviceSourceKind sourceKind;
     uint32_t blockType;
+    std::size_t maxDescriptors = MAX_EXPANDED_MEMORY_ACCESSES_PER_INSTRUCTION;
 };
 
 class MemoryInstructionProfileFactory final {
@@ -537,7 +539,7 @@ public:
                 }
             }
         }
-        if (descriptors_.size() >= MAX_EXPANDED_MEMORY_ACCESSES_PER_INSTRUCTION) {
+        if (descriptors_.size() >= profile_.maxDescriptors) {
             Fail(MemoryCbdataStatus::RESOURCE_EXHAUSTED);
             return false;
         }
@@ -1724,37 +1726,59 @@ public:
         if (!IsImg2ColInstruction(instructionId)) {
             return {MemoryCbdataStatus::INVALID_FIELD, {}};
         }
-        if (f.mExtension == NO_ACCESS_COUNT || f.kExtension == NO_ACCESS_COUNT) {
+        const bool toL0A = IsImg2ColToL0A(instructionId);
+        if (f.mExtension == NO_ACCESS_COUNT || f.kExtension == NO_ACCESS_COUNT || f.channelSize == 0 ||
+            (f.filterWidth == 0 && !f.filterSizeWidth) || (f.filterHeight == 0 && !f.filterSizeHeight)) {
             return {MemoryCbdataStatus::NO_ACCESS, {}};
         }
         const size_t bank = f.fMatrixControl ? REGISTER_BANK_B : REGISTER_BANK_A;
+        const auto& repeat = state_.l3dRpt[bank];
+        if (repeat && repeat->repeatTimes == NO_ACCESS_COUNT) {
+            return {MemoryCbdataStatus::NO_ACCESS, {}};
+        }
         if (!state_.fmatrix[bank].has_value()) {
             return {
                 MemoryCbdataStatus::MISSING_REGISTER_STATE,
                 {},
                 static_cast<uint64_t>(InstructionId::SetFmatrix) + bank};
         }
-        if (!state_.l3dRpt[bank].has_value()) {
+        if (!repeat.has_value()) {
             return {
                 MemoryCbdataStatus::MISSING_REGISTER_STATE, {}, static_cast<uint64_t>(InstructionId::SetL3dRpt) + bank};
         }
         const uint32_t bits = Img2ColDataBits(instructionId);
         const uint64_t c0 = CUBE_K_BYTES / bits;
-        const auto& rpt = *state_.l3dRpt[bank];
-        // On 3510, non-transposed B8 L0A loads also accept a compact half-C0 source.
-        const bool compactHalfC0 =
-            instructionId == InstructionId::Img2ColCbufToCaB8 && !f.transpose && f.channelSize == CUBE_M_DIMENSION;
-        if ((f.channelSize != c0 && !compactHalfC0) || rpt.repeatTimes != SINGLE_ACCESS_COUNT ||
-            f.mExtension % CUBE_M_DIMENSION != 0U || f.kExtension % c0 != 0U || f.kStartPoint % c0 != 0U ||
-            (f.transpose && (f.mExtension % c0 != 0U || f.kExtension % CUBE_M_DIMENSION != 0U))) {
+        const auto& rpt = *repeat;
+        const uint64_t tailChannels = f.channelSize % c0;
+        const bool validTail = tailChannels == 0 || tailChannels == 4 || tailChannels == 8 || tailChannels == c0 / 2;
+        if (!validTail || f.kStartPoint % c0 != 0U) {
             return {MemoryCbdataStatus::PARTIAL_COVERAGE, {}};
         }
         Img2ColWindow window{};
-        const auto status = ResolveImg2ColWindow(f, bank, f.channelSize, window);
+        const auto& fmatrix = *state_.fmatrix[bank];
+        const auto status = ResolveImg2ColWindow(f, fmatrix, rpt, c0, window);
         if (status != MemoryCbdataStatus::SUCCESS) {
             return {status, {}};
         }
-        return BuildImg2ColAccesses(f, bank, bits, c0, window);
+        const auto destination = toL0A ? ACLSAN_DEVICE_MEMORY_SPACE_L0A : ACLSAN_DEVICE_MEMORY_SPACE_L0B;
+        auto result = BuildImg2ColAccesses(f, rpt, bits, c0, destination, window);
+        // A single 1x1 unit-stride window over a one-row feature map is an NZ matrix read.
+        // Convolution padding is synthesized and cannot establish an NZ producer's tail.
+        if (rpt.repeatTimes == SINGLE_ACCESS_COUNT && window.filterArea == 1 && fmatrix.height == 1 &&
+            f.strideWidth == 1 && f.strideHeight == 1 && fmatrix.paddingLeft == 0 && fmatrix.paddingRight == 0 &&
+            fmatrix.paddingTop == 0 && fmatrix.paddingBottom == 0 && tailChannels == 0 &&
+            f.srcAddr <= std::numeric_limits<uint32_t>::max()) {
+            const bool transpose = !toL0A || f.transpose;
+            const auto alignment = bits == BITS_PER_BYTE && transpose ? 2 * CUBE_M_DIMENSION : CUBE_M_DIMENSION;
+            for (auto& access : result.data) {
+                if (access.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_L1) {
+                    access.l1PaddingRowAlignment = static_cast<uint8_t>(alignment);
+                    access.l1PaddingSourceRows = fmatrix.width;
+                    access.l1PaddingSourceBase = static_cast<uint32_t>(f.srcAddr);
+                }
+            }
+        }
+        return result;
     }
 
 private:
@@ -1764,13 +1788,19 @@ private:
         int64_t left;
         int64_t top;
         uint64_t filterWidth;
+        uint64_t filterArea;
         uint64_t outputWidth;
+        uint64_t mCount;
+        uint64_t kCount;
+        uint64_t logicalK;
+        uint64_t mRepeatStride;
+        uint64_t kRepeatStride;
     };
 
-    MemoryCbdataStatus ResolveImg2ColWindow(
-        const Img2ColParamField& f, size_t bank, uint64_t c0, Img2ColWindow& window) const noexcept
+    static MemoryCbdataStatus ResolveImg2ColWindow(
+        const Img2ColParamField& f, const FmatrixParamField& fm, const L3dRptParamField& rpt, uint64_t c0,
+        Img2ColWindow& window) noexcept
     {
-        const auto& fm = *state_.fmatrix[bank];
         const uint64_t width = fm.width;
         const uint64_t height = fm.height;
         const int64_t left = fm.paddingLeft;
@@ -1792,64 +1822,112 @@ private:
         const uint64_t outputW = uint64_t(availableW) / f.strideWidth + 1;
         const uint64_t outputH = uint64_t(availableH) / f.strideHeight + 1;
         const uint64_t outputRows = outputW * outputH;
-        const uint64_t mEnd = uint64_t(f.mStartPoint) + f.mExtension;
-        // B16 L0A rounds the final M tile up and still evaluates each window's padding.
-        const bool roundedM = f.instrId == static_cast<uint32_t>(InstructionId::Img2ColCbufToCaB16) && !f.transpose &&
-                              f.mStartPoint < outputRows &&
-                              mEnd <= CeilDiv(outputRows, CUBE_M_DIMENSION) * CUBE_M_DIMENSION;
-        if ((mEnd > outputRows && !roundedM) || uint64_t(f.kStartPoint) + f.kExtension > fw * fh * c0) {
+        const uint64_t filterArea = fw * fh;
+        const uint64_t mCount = CeilDiv(f.mExtension, CUBE_M_DIMENSION) * CUBE_M_DIMENSION;
+        const uint64_t kCount = CeilDiv(f.kExtension, c0) * c0;
+        // The last M fractal still evaluates each window, including any coordinates in the input image.
+        const uint64_t mLimit = CeilDiv(outputRows, CUBE_M_DIMENSION) * CUBE_M_DIMENSION;
+        const uint64_t logicalK = filterArea * f.channelSize;
+        const uint64_t kLimit = CeilDiv(logicalK, c0) * c0;
+        const uint64_t mRepeatStride = rpt.repeatAlongK ? 0 : uint64_t(rpt.repeatStride) * CUBE_M_DIMENSION;
+        const uint64_t kRepeatStride = rpt.repeatAlongK ? uint64_t(rpt.repeatStride) * c0 : 0;
+        const uint64_t lastMStart = f.mStartPoint + (rpt.repeatTimes - 1) * mRepeatStride;
+        const uint64_t lastKStart = f.kStartPoint + (rpt.repeatTimes - 1) * kRepeatStride;
+        if (lastMStart >= outputRows || lastMStart + f.mExtension > mLimit || lastKStart + kCount > kLimit) {
             return MemoryCbdataStatus::PARTIAL_COVERAGE;
         }
-        window = {width, height, left, top, fw, outputW};
+        window = {width,  height, left,     top,           fw,           filterArea, outputW,
+                  mCount, kCount, logicalK, mRepeatStride, kRepeatStride};
         return MemoryCbdataStatus::SUCCESS;
     }
 
     MemoryCbdataResult BuildImg2ColAccesses(
-        const Img2ColParamField& f, size_t bank, uint32_t bits, uint64_t c0, const Img2ColWindow& window) const noexcept
+        const Img2ColParamField& f, const L3dRptParamField& rpt, uint32_t bits, uint64_t c0, uint32_t destination,
+        const Img2ColWindow& window) const noexcept
     {
-        const auto [width, height, left, top, fw, outputW] = window;
-        const auto& rpt = *state_.l3dRpt[bank];
-        const auto instructionId = static_cast<InstructionId>(f.instrId);
-        const uint64_t channels = f.channelSize;
-        const uint64_t pixelBytes = channels * bits / BITS_PER_BYTE;
-        if (uint64_t(f.mExtension) * (f.kExtension / channels) >= MAX_EXPANDED_MEMORY_ACCESSES_PER_INSTRUCTION) {
-            return {MemoryCbdataStatus::RESOURCE_EXHAUSTED, {}};
-        }
-        MemoryCbdataBuilder builder(context_, {bits, ACLSAN_DEVICE_SOURCE_CUBE, BLOCK_TYPE_AIC});
-        for (uint64_t m = f.mStartPoint; m < uint64_t(f.mStartPoint) + f.mExtension; ++m) {
-            for (uint64_t k = f.kStartPoint / channels; k < (uint64_t(f.kStartPoint) + f.kExtension) / channels; ++k) {
-                const int64_t y = int64_t((m / outputW) * f.strideHeight + (k / fw) * f.dilationFilterHeight) - top;
-                const int64_t x = int64_t((m % outputW) * f.strideWidth + (k % fw) * f.dilationFilterWidth) - left;
-                // Padding synthesizes values: it does not read outside the feature map.
-                if (y < 0 || x < 0 || uint64_t(y) >= height || uint64_t(x) >= width) {
-                    continue;
-                }
-                const uint64_t offset = (uint64_t(y) * width + uint64_t(x)) * pixelBytes;
-                if (f.srcAddr > UINT64_MAX - offset) {
-                    return {MemoryCbdataStatus::ARITHMETIC_OVERFLOW, {}};
-                }
-                if (!Add(
-                        builder, f.srcAddr + offset, ACLSAN_DEVICE_MEMORY_SPACE_L1, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 1,
-                        pixelBytes, 0, bits)) {
-                    return std::move(builder).Build();
+        const auto& [width, height, left, top, fw, filterArea, outputW, mCount, kCount, logicalK, mRepeatStride, kRepeatStride] =
+            window;
+        // Compact L1 channels can produce more than 4096 reads within L0 capacity.
+        MemoryCbdataBuilder builder(
+            context_, {bits, ACLSAN_DEVICE_SOURCE_CUBE, BLOCK_TYPE_AIC, std::numeric_limits<uint32_t>::max()});
+        const uint64_t elementBytes = bits / BITS_PER_BYTE;
+        const uint64_t kPerFullPlane = filterArea * c0;
+        const uint64_t tailChannels = f.channelSize % c0;
+        const uint64_t fullK = (f.channelSize / c0) * kPerFullPlane;
+        const uint64_t readRepeats = rpt.repeatStride == 0 ? SINGLE_ACCESS_COUNT : rpt.repeatTimes;
+        for (uint64_t repeat = 0; repeat < readRepeats; ++repeat) {
+            const uint64_t mStart = f.mStartPoint + repeat * mRepeatStride;
+            const uint64_t kStart = f.kStartPoint + repeat * kRepeatStride;
+            const uint64_t kEnd = std::min(kStart + f.kExtension, logicalK);
+            for (uint64_t m = mStart; m < mStart + mCount; ++m) {
+                for (uint64_t k = kStart; k < kEnd;) {
+                    // K is ordered by C1, filter tap and channel. Only the final C1 can be compact.
+                    const uint64_t c1 = k / kPerFullPlane;
+                    const uint64_t channels = k < fullK ? c0 : tailChannels;
+                    const uint64_t tap = (k % kPerFullPlane) / channels;
+                    const uint64_t bytes = std::min(channels, kEnd - k) * elementBytes;
+                    k += channels;
+                    const int64_t y =
+                        int64_t((m / outputW) * f.strideHeight + (tap / fw) * f.dilationFilterHeight) - top;
+                    const int64_t x =
+                        int64_t((m % outputW) * f.strideWidth + (tap % fw) * f.dilationFilterWidth) - left;
+                    // Padding synthesizes values: it does not read outside the feature map.
+                    if (y < 0 || x < 0 || uint64_t(y) >= height || uint64_t(x) >= width) {
+                        continue;
+                    }
+                    const uint64_t pixel = uint64_t(y) * width + uint64_t(x);
+                    const uint64_t offset = (c1 * height * width * c0 + pixel * channels) * elementBytes;
+                    if (f.srcAddr > UINT64_MAX - offset) {
+                        return {MemoryCbdataStatus::ARITHMETIC_OVERFLOW, {}};
+                    }
+                    if (!Add(
+                            builder, f.srcAddr + offset, ACLSAN_DEVICE_MEMORY_SPACE_L1,
+                            ACLSAN_DEVICE_MEMORY_ACCESS_READ, 1, bytes, 0, bits)) {
+                        return std::move(builder).Build();
+                    }
                 }
             }
         }
+        // Repeat windows are packed along the repeat axis before any transpose.
+        const uint64_t dstMCount = mCount * (rpt.repeatAlongK ? SINGLE_ACCESS_COUNT : rpt.repeatTimes);
+        const uint64_t dstKCount = kCount * (rpt.repeatAlongK ? rpt.repeatTimes : SINGLE_ACCESS_COUNT);
+        return BuildImg2ColDestination(std::move(builder), f, rpt, bits, c0, destination, dstMCount, dstKCount);
+    }
+
+    static MemoryCbdataResult BuildImg2ColDestination(
+        MemoryCbdataBuilder builder, const Img2ColParamField& f, const L3dRptParamField& rpt, uint32_t bits,
+        uint64_t c0, uint32_t destination, uint64_t mCount, uint64_t kCount) noexcept
+    {
         const uint64_t dstOffset = uint64_t(rpt.dstOffset) * CUBE_FRACTAL_BYTES;
         if (f.dstAddr > UINT64_MAX - dstOffset) {
             return {MemoryCbdataStatus::ARITHMETIC_OVERFLOW, {}};
         }
-        const uint64_t rows = f.transpose ? f.kExtension / CUBE_M_DIMENSION : f.mExtension / CUBE_M_DIMENSION;
-        const uint64_t columns = f.transpose ? f.mExtension / c0 : f.kExtension / c0;
-        const uint32_t space =
-            (instructionId == InstructionId::Img2ColCbufToCaB16 || instructionId == InstructionId::Img2ColCbufToCaB8 ||
-             instructionId == InstructionId::Img2ColCbufToCaB32) ?
-                ACLSAN_DEVICE_MEMORY_SPACE_L0A :
-                ACLSAN_DEVICE_MEMORY_SPACE_L0B;
-        if (!Add(
-                builder, f.dstAddr + dstOffset, space, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, columns,
-                rows * CUBE_FRACTAL_BYTES, uint64_t(rpt.dstStride) * CUBE_FRACTAL_BYTES, bits)) {
-            return std::move(builder).Build();
+        const uint64_t dstBase = f.dstAddr + dstOffset;
+        const uint64_t dstStride = uint64_t(rpt.dstStride) * CUBE_FRACTAL_BYTES;
+        const bool transpose = destination == ACLSAN_DEVICE_MEMORY_SPACE_L0B || f.transpose;
+        const uint64_t rows = CeilDiv(transpose ? kCount : mCount, CUBE_M_DIMENSION);
+        const uint64_t columns = CeilDiv(transpose ? mCount : kCount, c0);
+        if (transpose && bits == BITS_PER_BYTE && mCount % c0 != 0U) {
+            // A B8 transpose packs two input M blocks side by side. An unpaired block only writes half a row.
+            const uint64_t fullColumns = columns - 1;
+            if (fullColumns != 0U && !Add(
+                                         builder, dstBase, destination, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, fullColumns,
+                                         rows * CUBE_FRACTAL_BYTES, dstStride, bits)) {
+                return std::move(builder).Build();
+            }
+            const uint64_t tailOffset = fullColumns * dstStride;
+            if (dstBase > UINT64_MAX - tailOffset) {
+                return {MemoryCbdataStatus::ARITHMETIC_OVERFLOW, {}};
+            }
+            (void)Add(
+                builder, dstBase + tailOffset, destination, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, rows * CUBE_M_DIMENSION,
+                CUBE_L1_BLOCK_BYTES / IMG2COL_B8_TRANSPOSE_M_BLOCKS_PER_ROW, CUBE_L1_BLOCK_BYTES, bits);
+        } else {
+            // B32 transpose writes groups of eight output rows, which can end halfway through a fractal.
+            const uint64_t bytes =
+                transpose && bits == THIRTY_TWO_BIT_DATA ? kCount * CUBE_L1_BLOCK_BYTES : rows * CUBE_FRACTAL_BYTES;
+            (void)Add(
+                builder, dstBase, destination, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, columns, bytes, dstStride, bits);
         }
         return std::move(builder).Build();
     }
@@ -2040,6 +2118,9 @@ public:
 
     static MemoryCbdataResult Merge(MemoryCbdataResult first, MemoryCbdataResult second) noexcept
     {
+        if (first.status == MemoryCbdataStatus::NO_ACCESS && second.status == MemoryCbdataStatus::SUCCESS) {
+            return second;
+        }
         if (first.data.size() + second.data.size() > MAX_EXPANDED_MEMORY_ACCESSES_PER_INSTRUCTION) {
             return {MemoryCbdataStatus::RESOURCE_EXHAUSTED, {}};
         }

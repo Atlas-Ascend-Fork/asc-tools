@@ -1777,7 +1777,7 @@ bool IsInternalSimtAccess(
     // The pure SIMT runtime reserves an 8-byte grid barrier counter at PB-32.
     // Do not exempt the rest of the parameter prefix (or any neighbouring GM).
     if (pending.pureSimt && access.layoutKind == ACLSAN_MEM_LAYOUT_RANGE &&
-        (access.header.flags & ACLSAN_DEVICE_EVENT_FLAG_EXACT) != 0U &&
+        (access.header.flags & static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_EXACT)) != 0U &&
         IsGridSyncCounterAccess(parameterBase, access.address, access.layout.range.bytes)) {
         return true;
     }
@@ -2730,8 +2730,7 @@ bool UpdateTraceRegisterState(
     } else if (const auto* value = std::get_if<Mte2NzParamField>(&params)) {
         registerState.Update(key, *value);
     } else if (const auto* value = std::get_if<FpcParamField>(&params)) {
-        // FPC is published as a state event; it does not change address reconstruction.
-        (void)value;
+        registerState.Update(key, *value);
     } else if (const auto* value = std::get_if<ChannelParaParamField>(&params)) {
         registerState.Update(key, *value);
     } else if (const auto* value = std::get_if<Loop3ParamField>(&params)) {

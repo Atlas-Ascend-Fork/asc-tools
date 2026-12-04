@@ -260,7 +260,7 @@ DecodedInstruction DecodeSetL12D(const aclsan::AclsanRawTraceRecord& record, uin
 
 DecodedInstruction DecodeSetPadding(const aclsan::AclsanRawTraceRecord& record) noexcept
 {
-    const SetPaddingParamField params{record.args[0]};
+    const SetPaddingParamField params{record.args[0], record.instrId == RawId(InstructionId::SetPaddingB)};
     return DecodedInstruction{DeviceInstructionKind::SetPadding, params};
 }
 
@@ -970,7 +970,7 @@ constexpr DecodeTable MakeDecodeTable() noexcept
         [](const aclsan::AclsanRawTraceRecord& record) noexcept -> std::optional<DecodedInstruction> {
             return DecodeSetPadding(record);
         },
-        InstructionId::SetPadding);
+        InstructionId::SetPadding, InstructionId::SetPaddingB);
     RegisterDecoders(
         table,
         [](const aclsan::AclsanRawTraceRecord& record) noexcept -> std::optional<DecodedInstruction> {
@@ -1138,8 +1138,8 @@ std::optional<DecodedInstruction> Decode(const aclsan::AclsanRawTraceRecord& rec
         fields.repeatStride = static_cast<uint16_t>(ExtractBitRange(config, L3dRptLayout::REPEAT_STRIDE));
         fields.repeatTimes = static_cast<uint8_t>(ExtractBitRange(config, L3dRptLayout::REPEAT_TIMES));
         fields.repeatAlongK = ExtractBitRange(config, L3dRptLayout::REPEAT_ALONG_K) != 0;
-        fields.dstStride = static_cast<uint8_t>(ExtractBitRange(config, L3dRptLayout::DST_STRIDE));
-        fields.dstOffset = static_cast<uint8_t>(ExtractBitRange(config, L3dRptLayout::DST_OFFSET));
+        fields.dstStride = static_cast<uint16_t>(ExtractBitRange(config, L3dRptLayout::DST_STRIDE));
+        fields.dstOffset = static_cast<uint16_t>(ExtractBitRange(config, L3dRptLayout::DST_OFFSET));
         return DecodedInstruction{DeviceInstructionKind::Img2ColRegister, fields};
     }
     if (record.instrId >= RawId(InstructionId::LoadCbufToCaB4) &&

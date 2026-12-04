@@ -197,6 +197,7 @@ enum class InstructionId : uint32_t {
     SetVectorMask = 93,        // MOVEMASK (indexed mask register write)
     SetCtrl = 159,             // SET_CTRL
     SetPadding = 392,          // SET_PADDING
+    SetPaddingB = 393,         // SET_PADDING_B
     LoopSizeGmToCbuf = 394,    // 已完成：DmaLoopSizeParamField（状态）
     Loop1StrideGmToCbuf = 395, // 已完成：DmaLoopStrideParamField（状态）
     Loop2StrideGmToCbuf = 396, // 已完成：DmaLoopStrideParamField（状态）
@@ -259,6 +260,12 @@ constexpr bool IsMxMmad(uint32_t id) noexcept
            id <= static_cast<uint32_t>(InstructionId::MadMxE5m2E5m2);
 }
 
+constexpr bool IsImg2ColToL0A(InstructionId id) noexcept
+{
+    return id == InstructionId::Img2ColCbufToCaB8 || id == InstructionId::Img2ColCbufToCaB16 ||
+           id == InstructionId::Img2ColCbufToCaB32;
+}
+
 constexpr bool AccessesL0Operands(uint32_t id) noexcept
 {
     // The conventional MMAD, MXFP4, and MXFP8 IDs form one contiguous range.
@@ -286,7 +293,7 @@ constexpr bool IsDefinedInstructionId(uint32_t instructionId) noexcept
             {InstructionId::CopyCbufToFbuf, InstructionId::FixL0cToUbufS32},
             {InstructionId::CopyUbufToCbuf, InstructionId::CopyUbufToUbuf},
             {InstructionId::SetFmatrix, InstructionId::SetFmatrixB},
-            {InstructionId::SetL3dRpt, InstructionId::SetPadding},
+            {InstructionId::SetL3dRpt, InstructionId::SetPaddingB},
             {InstructionId::LoopSizeGmToCbuf, InstructionId::Loop2StrideGmToCbuf},
             {InstructionId::SetMte2NzPara, InstructionId::MadMxE5m2E5m2},
             {InstructionId::ScalarAtomU32, InstructionId::ScalarRedF32},

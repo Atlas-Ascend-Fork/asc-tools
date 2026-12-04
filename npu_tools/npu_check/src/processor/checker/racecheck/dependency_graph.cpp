@@ -62,7 +62,9 @@ bool SameMemoryDescriptor(const AclsanDeviceMemoryAccessData& a, const AclsanDev
     return SameHeader(a.header, b.header) && a.address == b.address && a.accessMode == b.accessMode &&
            a.memorySpace == b.memorySpace && a.accessCount == b.accessCount && a.instructionId == b.instructionId &&
            a.unitFlag == b.unitFlag && a.layoutKind == b.layoutKind && a.memoryFlags == b.memoryFlags &&
-           a.dataBits == b.dataBits && a.alignSize == b.alignSize;
+           a.dataBits == b.dataBits && a.alignSize == b.alignSize &&
+           a.l1PaddingRowAlignment == b.l1PaddingRowAlignment && a.l1PaddingSourceRows == b.l1PaddingSourceRows &&
+           a.l1PaddingSourceBase == b.l1PaddingSourceBase;
 }
 
 bool SameMemoryExecution(const AclsanDeviceMemoryAccessData& a, const AclsanDeviceMemoryAccessData& b)

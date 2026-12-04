@@ -40,8 +40,8 @@ struct L3dRptParamField {
     uint16_t repeatStride = 0; // config [15:0], encoded iteration stride
     uint8_t repeatTimes = 0;   // config [23:16]
     bool repeatAlongK = false; // config [24]: false = M, true = K
-    uint8_t dstStride = 0;     // config [39:32], 512-byte fractals
-    uint8_t dstOffset = 0;     // config [55:48], 512-byte fractals
+    uint16_t dstStride = 0;    // config [47:32], 512-byte fractals
+    uint16_t dstOffset = 0;    // config [63:48], 512-byte fractals
 };
 
 enum class DmaLoopDirection : uint8_t {
@@ -63,6 +63,7 @@ struct VectorMaskParamField {
 
 struct SetPaddingParamField {
     uint64_t value = 0;
+    bool isPaddingB = false; // True selects PADDING_B. False selects the default PADDING register.
 };
 
 // SET_CTRL 写入完整的 CTRL 寄存器，包括原子类型 [8:6] 和操作 [10:9]。

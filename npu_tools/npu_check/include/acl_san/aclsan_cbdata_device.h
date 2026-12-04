@@ -252,7 +252,10 @@ typedef struct AclsanDeviceMemoryAccessData {
     // 序号可以为 0，也不保证连续；同次执行的多个访存片段共享序号，以 accessIndex 区分。
     uint64_t vfInstrExecSeq;
     uint8_t vfInstrValid;
-    uint8_t reserved[7];
+    // Optional 3DV2 matrix source layout for Initcheck's L1 tail inference.
+    uint8_t l1PaddingRowAlignment; // Zero when the source layout does not support inference.
+    uint16_t l1PaddingSourceRows;  // Row pitch per C0 in L1.
+    uint32_t l1PaddingSourceBase;  // L1 origin before expanding the instruction into fragments.
     // Local-memory storage owner; ignored for GM.
     AclsanCoreInfo memoryOwner;
     AclsanMemValidNzLayout validNz;
@@ -301,10 +304,15 @@ typedef enum AclsanDeviceRegisterId {
     ACLSAN_DEVICE_REGISTER_DMA_LOOP1_STRIDE_GM_TO_CBUF = 17,
     ACLSAN_DEVICE_REGISTER_DMA_LOOP2_STRIDE_GM_TO_CBUF = 18,
     ACLSAN_DEVICE_REGISTER_SET_PADDING = 19,
-    ACLSAN_DEVICE_REGISTER_CTRL = 20,
-    ACLSAN_DEVICE_REGISTER_CHANNEL_PARA = 21,
-    ACLSAN_DEVICE_REGISTER_FPC = 22,
-    ACLSAN_DEVICE_REGISTER_COUNT = 23
+    ACLSAN_DEVICE_REGISTER_SET_PADDING_B = 20,
+    ACLSAN_DEVICE_REGISTER_CTRL = 21,
+    ACLSAN_DEVICE_REGISTER_CHANNEL_PARA = 22,
+    ACLSAN_DEVICE_REGISTER_FPC = 23,
+    ACLSAN_DEVICE_REGISTER_FMATRIX = 24,
+    ACLSAN_DEVICE_REGISTER_FMATRIX_B = 25,
+    ACLSAN_DEVICE_REGISTER_L3D_RPT = 26,
+    ACLSAN_DEVICE_REGISTER_L3D_RPT_B = 27,
+    ACLSAN_DEVICE_REGISTER_COUNT = 28
 } AclsanDeviceRegisterId;
 
 typedef struct AclsanDeviceRegisterStateData {
