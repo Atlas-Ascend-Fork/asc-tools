@@ -33,6 +33,7 @@ fixture 策略（仓库禁止入库二进制文件）：
 
 from __future__ import annotations
 
+import csv
 import json
 import subprocess
 import sys
@@ -272,6 +273,338 @@ def case_b() -> None:
     )
 
 
+def case_kernel_selection() -> None:
+    """Use complete CLIs to keep every named CSV bound to the requested kernel."""
+    print("== K. Explicit kernel selection across partial metric tables ==")
+    fixture = HERE / "fixtures" / "msopprof_abs"
+    with (fixture / "OpBasicInfo.csv").open() as stream:
+        reader = csv.DictReader(stream)
+        op_fields, op_rows = reader.fieldnames, list(reader)
+    with (fixture / "PipeUtilization.csv").open() as stream:
+        reader = csv.DictReader(stream)
+        pipe_fields, pipe_rows = reader.fieldnames, list(reader)
+    cases = [
+        ("single-match", ["target_A"], ["target_A"], "target_A", "target_A", 40, 21, 0),
+        (
+            "named-with-empty-rows",
+            ["target_A"],
+            ["target_A", ""],
+            "target_A",
+            "target_A",
+            40,
+            21,
+            0,
+        ),
+        (
+            "multi-match",
+            ["target_A", "other_B"],
+            ["target_A", "other_B"],
+            "target_A",
+            "target_A",
+            40,
+            21,
+            0,
+        ),
+        (
+            "foreign-only-metrics",
+            ["target_A", "other_B"],
+            ["other_B"],
+            "target_A",
+            "target_A",
+            0,
+            None,
+            4,
+        ),
+        ("absent-target", ["other_B"], ["other_B"], "target_A", None, 0, None, 4),
+        ("no-selector-single", ["other_B"], ["other_B"], None, "other_B", 40, 91, 0),
+        ("legacy-unnamed-pipe", ["target_A"], None, "target_A", "target_A", 40, 21, 0),
+        (
+            "no-selector-multi",
+            ["target_A", "other_B"],
+            ["target_A", "other_B"],
+            None,
+            None,
+            80,
+            None,
+            4,
+        ),
+        (
+            "multi-prefix-mismatch",
+            ["target_A", "other_B"],
+            ["target_A", "other_B"],
+            "target_",
+            None,
+            80,
+            None,
+            4,
+        ),
+    ]
+    cases.extend(
+        [
+            (
+                "legacy-empty-name",
+                ["target_A"],
+                [""],
+                "target_A",
+                "target_A",
+                40,
+                91,
+                0,
+            ),
+            (
+                "legacy-whitespace-name",
+                ["target_A"],
+                [" \t "],
+                "target_A",
+                "target_A",
+                40,
+                91,
+                0,
+            ),
+        ]
+    )
+    with tempfile.TemporaryDirectory(prefix="kernel-selection-") as temporary:
+        root = Path(temporary)
+        for (
+            name,
+            op_names,
+            metric_names,
+            selector,
+            expected_op,
+            blocks,
+            hit,
+            verdict_exit,
+        ) in cases:
+            folder = root / name
+            folder.mkdir()
+
+            def write_csv(filename, fields, rows):
+                with (folder / filename).open("w", newline="") as stream:
+                    writer = csv.DictWriter(stream, fieldnames=fields)
+                    writer.writeheader()
+                    writer.writerows(rows)
+
+            write_csv(
+                "OpBasicInfo.csv",
+                op_fields,
+                [{**op_rows[0], "Op Name": kernel} for kernel in op_names],
+            )
+            if metric_names is None:
+                write_csv("PipeUtilization.csv", pipe_fields, pipe_rows)
+            else:
+                write_csv(
+                    "PipeUtilization.csv",
+                    pipe_fields + ["Op Name"],
+                    [
+                        {**row, "Op Name": kernel}
+                        for kernel in metric_names
+                        for row in pipe_rows
+                    ],
+                )
+            write_csv(
+                "L2Cache.csv",
+                ["Op Name", "aiv_total_hit_rate(%)"],
+                [
+                    {
+                        "Op Name": kernel,
+                        "aiv_total_hit_rate(%)": 21 if kernel == "target_A" else 91,
+                    }
+                    for kernel in (metric_names or ["target_A"])
+                ],
+            )
+            write_csv(
+                "ResourceConflictRatio.csv",
+                [
+                    "Op Name",
+                    "aiv_vec_stu_cflt_ratio",
+                    "aiv_vec_ldu_cflt_ratio",
+                    "aiv_vec_sfu_cflt_ratio",
+                ],
+                [
+                    {
+                        "Op Name": kernel,
+                        "aiv_vec_stu_cflt_ratio": 0.1,
+                        "aiv_vec_ldu_cflt_ratio": 0.2,
+                        "aiv_vec_sfu_cflt_ratio": 0.3,
+                    }
+                    for kernel in (metric_names or ["target_A"])
+                ],
+            )
+            selected = ["--kernel-name", selector] if selector else []
+            facts_path = folder / "facts.json"
+            facts_run = subprocess.run(
+                [
+                    sys.executable,
+                    str(SKILL / "scripts" / "extract_facts.py"),
+                    "--prof",
+                    str(folder),
+                    "--soc",
+                    "a2",
+                    "-o",
+                    str(facts_path),
+                    *selected,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            check(
+                f"K/{name}: complete facts CLI",
+                facts_run.returncode == 0,
+                facts_run.stderr[-300:],
+            )
+            if facts_run.returncode:
+                continue
+            facts = json.loads(facts_path.read_text())
+            scalars = facts["scalars"]
+            check(
+                f"K/{name}: operator identity",
+                (facts.get("op") or {}).get("Op Name") == expected_op,
+            )
+            check(
+                f"K/{name}: block identity",
+                facts["block_stats"].get("blocks") == blocks,
+            )
+            check(f"K/{name}: L2 identity", scalars.get("l2_hit_rate") == hit)
+            if name in {"foreign-only-metrics", "absent-target"}:
+                check(
+                    f"K/{name}: foreign scalars absent",
+                    not {
+                        "icache_miss_rate",
+                        "mte2_active_bw_pct_of_peak",
+                        "l2_hit_rate",
+                    }.intersection(scalars),
+                )
+                check(
+                    f"K/{name}: missing metrics retained",
+                    any(item["metric"] == "l2_hit_rate" for item in facts["missing"]),
+                )
+            if name in {"foreign-only-metrics", "absent-target"}:
+                missing = {item["metric"]: item["reason"] for item in facts["missing"]}
+                for metric in ("icache_miss_rate", "l2_hit_rate", "block_stats"):
+                    reason = missing.get(metric, "")
+                    check(
+                        f"K/{name}: {metric} missing identity",
+                        "target_A" in reason and "other_B" in reason,
+                    )
+                if name == "absent-target":
+                    check(
+                        f"K/{name}: missing operator identity",
+                        "target_A" in missing.get("op_info", ""),
+                    )
+            for source in ("msprof", "npu-compute"):
+                bridge_path = folder / f"bridge-{source}.json"
+                bridge = subprocess.run(
+                    [
+                        sys.executable,
+                        str(
+                            Path(OPS_TUNE)
+                            / "ops-collect"
+                            / "scripts"
+                            / "facts_bridge.py"
+                        ),
+                        "--manifest",
+                        str(folder),
+                        "--soc",
+                        "a2",
+                        "--source",
+                        source,
+                        "--no-db",
+                        "--output",
+                        str(bridge_path),
+                        *selected,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                check(
+                    f"K/{name}/{source}: complete facts bridge CLI",
+                    bridge.returncode == 0,
+                    bridge.stderr[-300:],
+                )
+                if bridge.returncode:
+                    continue
+                bridged = json.loads(bridge_path.read_text())
+                check(
+                    f"K/{name}/{source}: bridge L2 identity",
+                    bridged["scalars"].get("l2_hit_rate") == hit,
+                )
+                if source == "npu-compute":
+                    check(
+                        f"K/{name}/{source}: bridge component identity",
+                        bridged["scalars"].get("vec_total_cflt_ratio")
+                        == (60 if hit is not None else None),
+                    )
+                if name in {"foreign-only-metrics", "absent-target"}:
+                    bridge_missing = {
+                        item["metric"]: item["reason"] for item in bridged["missing"]
+                    }
+                    metrics = ["l2_hit_rate"]
+                    if source == "npu-compute":
+                        metrics.append("vec_total_cflt_ratio")
+                    for metric in metrics:
+                        reason = bridge_missing.get(metric, "")
+                        check(
+                            f"K/{name}/{source}: {metric} missing identity",
+                            "target_A" in reason and "other_B" in reason,
+                        )
+            verdict_path = folder / "direct-verdict.json"
+            verdict_run = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(OPS_TUNE) / "ops-verdict" / "scripts" / "verdict.py"),
+                    "--rules",
+                    str(
+                        Path(OPS_TUNE) / "ops-verdict" / "rules" / "L1-single-core.yaml"
+                    ),
+                    "--csv",
+                    str(folder / "PipeUtilization.csv"),
+                    "--soc",
+                    "a2",
+                    "-o",
+                    str(verdict_path),
+                    *selected,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            check(
+                f"K/{name}: complete verdict CLI",
+                verdict_run.returncode == verdict_exit,
+                verdict_run.stderr[-300:],
+            )
+            diagnosed = folder / "diagnosed"
+            diagnose_run = subprocess.run(
+                [
+                    sys.executable,
+                    str(SKILL / "scripts" / "diagnose.py"),
+                    "--ops-tune",
+                    OPS_TUNE,
+                    "--prof",
+                    str(folder),
+                    "--soc",
+                    "a2",
+                    "-o",
+                    str(diagnosed),
+                    *selected,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            check(
+                f"K/{name}: complete diagnosis status",
+                (diagnose_run.returncode == 0) == (verdict_exit == 0),
+                diagnose_run.stderr[-300:],
+            )
+            check(
+                f"K/{name}: report publication",
+                (diagnosed / "report.md").exists() == (verdict_exit == 0),
+            )
+
+
 def case_c() -> None:
     print("== C. msopprof_abs（A2 msopprof 源，--soc a2 路径）==")
     r = run_case(
@@ -346,6 +679,7 @@ def main() -> int:
     print(f"tool-perf-analysis evals（ops-tune = {OPS_TUNE}）")
     case_a()
     case_b()
+    case_kernel_selection()
     case_c()
     case_d()
     case_e()

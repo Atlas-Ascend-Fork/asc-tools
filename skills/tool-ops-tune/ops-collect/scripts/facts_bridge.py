@@ -454,25 +454,41 @@ def extract_from_db(db_path: Path, kernel_name: str | None) -> dict:
     return out
 
 
+def select_csv_rows(rows: list[dict], kernel_name: str | None) -> list[dict]:
+    """有名称时按显式 kernel 过滤；无名称的旧产物保持原聚合口径。"""
+    if not rows or "Op Name" not in rows[0]:
+        return rows
+    names = {str(row.get("Op Name") or "").strip() for row in rows}
+    if not any(names):
+        return rows
+    if kernel_name:
+        return [
+            row for row in rows if str(row.get("Op Name") or "").strip() == kernel_name
+        ]
+    return rows if len(names) <= 1 else []
+
+
+def csv_missing_reason(
+    csv_path: Path | None, kernel_name: str | None, fallback: str
+) -> str:
+    if csv_path is not None and Path(csv_path).exists():
+        rows = _load_rows(Path(csv_path))
+        names = sorted({str(row.get("Op Name") or "").strip() for row in rows})
+        if any(names):
+            if kernel_name and kernel_name not in names:
+                return f"--kernel-name {kernel_name!r} 不在 CSV Op Name 集合中（实际：{names}）"
+            if not kernel_name and len(names) > 1:
+                return f"多个 kernel（{names}）且未指定 --kernel-name，不产出混采标量"
+    return fallback
+
+
 def extract_from_csv(
     csv_path: Path, cols: list[str], kernel_name: str | None, agg: str = "mean"
 ) -> tuple[float | None, int]:
-    """从 CSV 提取候选列聚合值（mean）。有 Op Name 列且多值时按 kernel 过滤
-    （与 verdict.py G15 同款防护——bridge 不产出跨 kernel 平均标量）。"""
-    rows = _load_rows(csv_path)
+    """从 CSV 提取候选列聚合值；显式 kernel 对有名称的单/多 kernel CSV 均生效。"""
+    rows = select_csv_rows(_load_rows(csv_path), kernel_name)
     if not rows:
         return None, 0
-    if "Op Name" in rows[0]:
-        names = {str(r.get("Op Name") or "").strip() for r in rows}
-        if len(names) > 1:
-            if kernel_name and kernel_name in names:
-                rows = [
-                    r
-                    for r in rows
-                    if str(r.get("Op Name") or "").strip() == kernel_name
-                ]
-            else:
-                return None, 0  # 混采且无法过滤：不产出（fail silent 到 missing 列表）
     vals = [v for v in (_first_float(r, cols) for r in rows) if v is not None]
     if not vals:
         return None, 0
@@ -486,20 +502,9 @@ def extract_cflt_parts_from_csv(
 ) -> float | None:
     """CSV 侧分量和口径：候选组内各列 mean 求和（与 DB 侧 db_column_mean_sum
     同算法——先各列 mean 再求和，保双通道等价）。"""
-    rows = _load_rows(csv_path)
+    rows = select_csv_rows(_load_rows(csv_path), kernel_name)
     if not rows:
         return None
-    if "Op Name" in rows[0]:
-        names = {str(r.get("Op Name") or "").strip() for r in rows}
-        if len(names) > 1:
-            if kernel_name and kernel_name in names:
-                rows = [
-                    r
-                    for r in rows
-                    if str(r.get("Op Name") or "").strip() == kernel_name
-                ]
-            else:
-                return None
     for cols in col_sets:
         if not all(c in rows[0] for c in cols):
             continue
@@ -685,8 +690,12 @@ def main() -> int:
         missing.append(
             {
                 "metric": name,
-                "reason": f"列不存在或全空（DB 候选 {db_cols} / CSV 候选 {csv_cols[:3]}…，"
-                f"表 {table}，CSV {csv_path}）",
+                "reason": csv_missing_reason(
+                    csv_path,
+                    args.kernel_name,
+                    f"列不存在或全空（DB 候选 {db_cols} / CSV 候选 {csv_cols[:3]}…，"
+                    f"表 {table}，CSV {csv_path}）",
+                ),
             }
         )
 
@@ -706,7 +715,11 @@ def main() -> int:
             missing.append(
                 {
                     "metric": name,
-                    "reason": f"列不存在或全空（候选列 {cols}，文件 {metric_csv}）",
+                    "reason": csv_missing_reason(
+                        metric_csv,
+                        args.kernel_name,
+                        f"列不存在或全空（候选列 {cols}，文件 {metric_csv}）",
+                    ),
                 }
             )
             return
@@ -816,8 +829,12 @@ def main() -> int:
                     missing.append(
                         {
                             "metric": "vec_total_cflt_ratio",
-                            "reason": "ResourceConflictRatio 无 total 及分项冲突列"
-                            f"（候选 {VEC_CFLT_COLS} / {VEC_CFLT_PART_COLS}）",
+                            "reason": csv_missing_reason(
+                                rcr_csv,
+                                args.kernel_name,
+                                "ResourceConflictRatio 无 total 及分项冲突列"
+                                f"（候选 {VEC_CFLT_COLS} / {VEC_CFLT_PART_COLS}）",
+                            ),
                         }
                     )
             else:

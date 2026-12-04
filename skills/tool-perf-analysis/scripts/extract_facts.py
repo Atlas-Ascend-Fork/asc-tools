@@ -167,19 +167,38 @@ def load_csv_rows(path: Path) -> list[dict]:
 def filter_rows_by_kernel(
     rows: list[dict], kernel_name: str | None
 ) -> tuple[list, list | None]:
-    """多 kernel（Op Name 列多值）时按 kernel 过滤；无法过滤 → 返回 (None, names) 由调用方记 missing。"""
+    """按显式 kernel 过滤有归属的 CSV；无名称的旧产物保持原口径。
+
+    返回 (rows, unresolved_names)，后者供调用方记录目标缺失或未过滤混采。
+    """
     if not rows or "Op Name" not in rows[0]:
         return rows, None
     names = sorted(
         {str(r.get("Op Name") or "").strip() for r in rows if r.get("Op Name")}
     )
+    if not any(names):
+        return rows, None
     if len(names) <= 1:
+        if kernel_name:
+            if kernel_name not in names:
+                return [], names
+            return [
+                row
+                for row in rows
+                if str(row.get("Op Name") or "").strip() == kernel_name
+            ], None
         return rows, None
     if kernel_name and kernel_name in names:
         return [
             r for r in rows if str(r.get("Op Name") or "").strip() == kernel_name
         ], None
     return rows, names  # 混采且未过滤：rows 原样返回，names 报给 missing
+
+
+def kernel_selection_reason(names: list[str], kernel_name: str | None) -> str:
+    if kernel_name and kernel_name not in names:
+        return f"--kernel-name {kernel_name!r} 不在 CSV Op Name 集合中（实际：{names}）"
+    return f"多个 kernel（{names}）且未指定 --kernel-name，无法确定目标归属"
 
 
 def col_first(row: dict, cols: list[str]):
@@ -637,7 +656,7 @@ def main() -> int:
                 missing.append(
                     {
                         "metric": "op_info",
-                        "reason": f"OpBasicInfo 含多个 kernel（{mixed}）且未指定 --kernel-name",
+                        "reason": f"OpBasicInfo：{kernel_selection_reason(mixed, args.kernel_name)}",
                     }
                 )
             elif rows:
@@ -696,7 +715,7 @@ def main() -> int:
             missing.append(
                 {
                     "metric": "block_stats",
-                    "reason": f"PipeUtilization 含多个 kernel（{mixed}）且未指定 --kernel-name，统计为跨 kernel 混合口径",
+                    "reason": f"PipeUtilization：{kernel_selection_reason(mixed, args.kernel_name)}",
                 }
             )
     else:
@@ -721,7 +740,7 @@ def main() -> int:
             missing.append(
                 {
                     "metric": name,
-                    "reason": f"多 kernel（{mixed}）未过滤，不产出混采标量",
+                    "reason": kernel_selection_reason(mixed, args.kernel_name),
                 }
             )
             return

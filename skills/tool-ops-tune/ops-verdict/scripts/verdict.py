@@ -876,7 +876,9 @@ def main() -> int:
         rows = load_csv_rows(args.csv) if args.csv else []
     # ---- G15 kernel 归属校验：多 kernel CSV 混采防护（fail loud，不静默跨 kernel 平均）----
     kernel_groups = split_rows_by_kernel(rows)
-    if len(kernel_groups) > 1:
+    if len(kernel_groups) > 1 or (
+        args.kernel_name and any(str(row.get("Op Name") or "").strip() for row in rows)
+    ):
         available = ", ".join(sorted(kernel_groups))
         if not args.kernel_name:
             print(
