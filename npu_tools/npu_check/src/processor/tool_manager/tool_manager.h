@@ -71,7 +71,8 @@ private:
     void DrainOperatorExecutions(CheckerReportList& reports);
     bool DeferOperatorCompletionLocked(AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata);
     void FinalizeCheckers();
-    bool RenderSessionReport();
+    bool RenderSessionReport(std::string& analysisNotice);
+    bool FinalizeSessionReport(AclsanStatus unsubscribeStatus);
     bool ConfigureSanitizer(std::string& error);
     bool EnableCallbacks(std::string& error);
     void RollbackSanitizer();

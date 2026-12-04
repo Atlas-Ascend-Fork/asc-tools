@@ -190,7 +190,19 @@ aclError OriginalMemcpy(void* dst, size_t dstMax, const void* src, size_t bytes,
     if (kind == ACL_MEMCPY_DEVICE_TO_HOST && bytes == 2 * sizeof(aclsan::AclsanRawTraceRecord)) {
         ++g_d2hCalls;
     }
-    return bytes == 0 || memcpy_s(dst, dstMax, src, bytes) == EOK ? ACL_SUCCESS : ACL_ERROR_INVALID_PARAM;
+    // A full SIMT trace buffer exceeds the Secure C limit for one copy.
+    constexpr size_t secureCopyLimit = SECUREC_MEM_MAX_LEN;
+    auto* destination = static_cast<uint8_t*>(dst);
+    const auto* source = static_cast<const uint8_t*>(src);
+    for (size_t offset = 0U; offset < bytes;) {
+        const size_t capacity = std::min(dstMax - offset, secureCopyLimit);
+        const size_t count = std::min(bytes - offset, capacity);
+        if (memcpy_s(destination + offset, capacity, source + offset, count) != EOK) {
+            return ACL_ERROR_INVALID_PARAM;
+        }
+        offset += count;
+    }
+    return ACL_SUCCESS;
 }
 
 aclError OriginalLaunch(

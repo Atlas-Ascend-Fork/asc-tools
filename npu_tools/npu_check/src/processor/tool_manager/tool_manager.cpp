@@ -218,12 +218,15 @@ void ToolManager::FinalizeCheckers()
     StoreReports(std::move(finalReports));
 }
 
-bool ToolManager::RenderSessionReport()
+bool ToolManager::RenderSessionReport(std::string& analysisNotice)
 {
     std::vector<npucheck::ReportRecord> reportRecords;
     {
         std::lock_guard<std::mutex> stateLock(stateMutex_);
         reportRecords.swap(reportRecords_);
+        for (auto& checker : checkers_) {
+            analysisNotice += checker->FinalizeReport(reportRecords);
+        }
     }
     std::string renderedReport;
     npucheck::ReportTemplateOverrides templates;
@@ -281,12 +284,34 @@ void ToolManager::Finalize()
         callbacksClosed_ = true;
     }
 
-    FinalizeCheckers();
+    bool reportAvailable = false;
+    try {
+        FinalizeCheckers();
+        // 停掉 publisher 后，Result 独占后续线路，dropped_messages 才是最终值。
+        server_.StopPublisher();
+        reportAvailable = FinalizeSessionReport(unsubscribeStatus);
+    } catch (const std::exception& error) {
+        ASCTOOL_ERROR("failed to finalize the session report: %s", error.what());
+    } catch (...) {
+        ASCTOOL_ERROR("failed to finalize the session report");
+    }
+    if (!reportAvailable) {
+        server_.SendError(
+            npucheck::ipc::ErrorDomain::INTERNAL, npucheck::ipc::error_code::REPORT_UNAVAILABLE,
+            "npu_check cannot produce the session report");
+    }
+    server_.Shutdown();
+    checkers_.clear();
+    memoryAnalysis_.reset();
+    initialized_ = false;
+}
 
-    // 当前不再发布实时诊断；停掉 publisher 线程后，Result 独占后续线路，且
-    // dropped_messages 才是最终值。
-    server_.StopPublisher();
-    const bool reportBundleAvailable = RenderSessionReport();
+bool ToolManager::FinalizeSessionReport(AclsanStatus unsubscribeStatus)
+{
+    std::string analysisNotice;
+    if (!RenderSessionReport(analysisNotice) || report_.Failed()) {
+        return false;
+    }
 
     const std::string summary = BuildAndLogSummaryMessage();
     // 多工具时取"全部工具都分析完整"，任一工具留有在途或被丢弃的事件，整份报告就
@@ -299,7 +324,6 @@ void ToolManager::Finalize()
         analysisComplete =
             analysisComplete && memoryAnalysis_->Complete() && malformedCallbacks_ == 0 && frameworkErrors_ == 0;
     }
-    const bool truncated = report_.Truncated();
     std::ostringstream sessionEnd;
     const bool transportComplete = server_.TransportComplete() && server_.DroppedMessages() == 0;
     const char* completionStatus =
@@ -308,7 +332,7 @@ void ToolManager::Finalize()
     sessionEnd << "status=" << completionStatus << " aclsan_unsubscribe=" << static_cast<int>(unsubscribeStatus)
                << " dropped_messages=" << droppedMessages
                << " analysis_complete=" << (analysisComplete ? "true" : "false")
-               << " report_truncated=" << (truncated ? "true" : "false");
+               << " report_truncated=" << (report_.Truncated() ? "true" : "false");
 
     // 汇总与完整性信息进报告正文，而不是单独的消息类型：CLI 不解析报告内容，能不能
     // 信任这份结论由 Result 末帧的标志位表达，正文只负责让人读懂发生了什么。
@@ -320,29 +344,26 @@ void ToolManager::Finalize()
             trailer << "framework error: " << reason << '\n';
         }
     }
-    (void)report_.Append(trailer.str());
+    trailer << analysisNotice;
+    const bool trailerAvailable = report_.Append(trailer.str());
+    const bool truncated = report_.Truncated();
 
-    const bool hasErrors = HasDetectedErrors();
-    if (!reportBundleAvailable || report_.Failed()) {
-        // 报告本身没能拼出来，此时宁可什么都不给，也不能把残缺的正文当成结论发出去。
-        server_.SendError(
-            npucheck::ipc::ErrorDomain::INTERNAL, npucheck::ipc::error_code::REPORT_UNAVAILABLE,
-            "npu_check cannot produce the session report");
-    } else {
-        const std::string reportText = report_.Take();
-        std::string sendError;
-        if (!server_.SendResult(reportText, hasErrors, truncated, sendError, analysisComplete)) {
-            ASCTOOL_ERROR("failed to deliver the session report: %s", sendError.c_str());
-        }
+    if (report_.Failed()) {
+        return false;
     }
-    server_.Shutdown();
+    const bool hasErrors = HasDetectedErrors();
+    const std::string reportText = report_.Take();
+    std::string sendError;
+    if (!server_.SendResult(
+            reportText, hasErrors, truncated, sendError, analysisComplete,
+            trailerAvailable && !analysisNotice.empty())) {
+        ASCTOOL_ERROR("failed to deliver the session report: %s", sendError.c_str());
+    }
     ASCTOOL_INFO(
         "status=%s aclsan_unsubscribe=%d dropped_messages=%llu analysis_complete=%s report_truncated=%s",
         completionStatus, static_cast<int>(unsubscribeStatus), static_cast<unsigned long long>(droppedMessages),
         analysisComplete ? "true" : "false", truncated ? "true" : "false");
-    checkers_.clear();
-    memoryAnalysis_.reset();
-    initialized_ = false;
+    return true;
 }
 
 bool ToolManager::HasDetectedErrors() const

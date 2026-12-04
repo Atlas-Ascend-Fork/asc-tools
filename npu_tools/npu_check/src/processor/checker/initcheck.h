@@ -97,6 +97,7 @@ public:
     bool OnCallback(
         AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* data, CheckerReportList& reports) override;
     void Finalize(CheckerReportList& reports) override;
+    std::string FinalizeReport(std::vector<ReportRecord>& records) override;
     std::string Summary() const override;
     bool HasErrors() const override;
     bool AnalysisComplete() const override;

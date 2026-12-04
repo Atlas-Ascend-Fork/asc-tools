@@ -22,6 +22,7 @@
 
 namespace npucheck {
 class MemoryAnalysis;
+struct ReportRecord;
 using CallbackSpec = std::pair<AclsanCallbackDomain, AclsanCallbackId>;
 using CheckerReport = std::variant<
     npucheck::NpuCheckMemcheckReport, npucheck::NpuCheckInitcheckReport, npucheck::NpuCheckSynccheckReport,
@@ -40,6 +41,8 @@ public:
         AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* data, CheckerReportList& reports) = 0;
     // Called after callbacks are drained; pending work must not silently disappear.
     virtual void Finalize([[maybe_unused]] CheckerReportList& reports) {}
+    // Apply the final verdict to buffered diagnostics and return any notice for the summary.
+    virtual std::string FinalizeReport([[maybe_unused]] std::vector<ReportRecord>& records) { return {}; }
     // 输出 checker 专属摘要；会话级 device CBData 计数由 ToolManager 追加。
     virtual std::string Summary() const = 0;
     // 检查是否检测到错误
