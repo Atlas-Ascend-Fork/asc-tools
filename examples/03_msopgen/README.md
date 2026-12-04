@@ -52,7 +52,7 @@
 
 ## aclnn_invocation说明
 
-本样例中的 `aclnn_invocation` 目录提供了使用ACLNN API调用自定义算子的完整示例。该示例与 [asc-devkit仓库](https://gitcode.com/cann/asc-devkit/tree/master/examples/01_simd_cpp_api/02_features/01_invocation/aclnn_invocation) 中的示例完全一致，用于演示如何通过ACLNN API加载和执行自定义算子。
+本样例中的 `aclnn_invocation` 目录提供了使用ACLNN API调用自定义算子的完整示例。该示例与 [asc-devkit仓库](https://gitcode.com/cann/asc-devkit/tree/master/examples/01_simd_cpp_api/02_features/99_acl_based/01_acl_invocation/aclnn_invocation) 中的示例完全一致，用于演示如何通过ACLNN API加载和执行自定义算子。
 
 更多ACLNN API调用示例和详细说明，请参考：[ACLNN API调用示例](https://gitcode.com/cann/asc-devkit/tree/master/examples/01_simd_cpp_api/02_features/99_acl_based/01_acl_invocation/aclnn_invocation)
 

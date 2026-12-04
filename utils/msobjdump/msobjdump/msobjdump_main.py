@@ -1345,7 +1345,8 @@ class ObjDump:
                 print(f"[ELF FILE {idx}]: {file_name}")
                 print(f"[KERNEL TYPE]: {kernel_info.kernel_type}")
                 print(f"[KERNEL LEN]: {kernel_info.kernel_len}")
-                print(f"[ASCEND META]: {self._show_elf_ascend_meta_obj()}")
+                print("[ASCEND META]:")
+                self._show_elf_ascend_meta_obj(kernel_info.kernel_file)
                 if self.parse_obj_mode == ParseObjMode.MODE_VERBOSE:
                     print("====== [elf header infos] ======")
                     print(
@@ -1402,19 +1403,25 @@ class ObjDump:
             yield t, tlv_len, value_index
             index = value_index + tlv_len
 
-    def _get_elf_ascend_meta_tlv(self, sections: List[AscendMetaSection]):
+    def _get_elf_ascend_meta_tlv(
+        self, sections: List[AscendMetaSection], input_file: str = None
+    ):
         function_index = 0
         for section in sections:
             if not section.name.startswith(KEY_ASCEND_META):
                 continue
-            content = self._get_segment_content(section.offset, section.size)
+            content = self._get_segment_content(
+                section.offset, section.size, input_file
+            )
             name = section.name[len(KEY_ASCEND_META) :]
             print(f"{KEY_ASCEND_META} [{function_index}]: {name}")
             for t, tlv_len, index in self._iter_meta_tlvs(content, "FUNCTION_META"):
                 self._show_ascend_meta_tlv(content, t, tlv_len, index)
             function_index += 1
 
-    def _get_elf_ascend_meta_op_tlv(self, sections: List[AscendMetaSection]):
+    def _get_elf_ascend_meta_op_tlv(
+        self, sections: List[AscendMetaSection], input_file: str = None
+    ):
         binary_sections = [s for s in sections if s.name == KEY_ASCEND_META_OP]
         if not binary_sections:
             return
@@ -1422,15 +1429,18 @@ class ObjDump:
         self._aicore_binary_meta_printed.clear()
         print(f"{KEY_ASCEND_META_OP} META INFO")
         for section in binary_sections:
-            content = self._get_segment_content(section.offset, section.size)
+            content = self._get_segment_content(
+                section.offset, section.size, input_file
+            )
             for t, tlv_len, index in self._iter_meta_tlvs(content, "BINARY_META"):
                 self._show_ascend_meta_op_tlv(content, t, tlv_len, index)
 
-    def _show_elf_ascend_meta_obj(self):
-        output = utils.get_section_headers_in_file(self.obj)
+    def _show_elf_ascend_meta_obj(self, input_file: str = None):
+        source_file = input_file or self.obj
+        output = utils.get_section_headers_in_file(source_file)
         sections = self._parse_ascend_meta_sections(output)
-        self._get_elf_ascend_meta_op_tlv(sections)
-        self._get_elf_ascend_meta_tlv(sections)
+        self._get_elf_ascend_meta_op_tlv(sections, source_file)
+        self._get_elf_ascend_meta_tlv(sections, source_file)
 
     def _get_file_name_o_json(self, obj_name: str) -> list:
         file_name = (

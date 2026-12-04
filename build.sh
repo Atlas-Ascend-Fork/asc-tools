@@ -13,7 +13,7 @@ set -e
 
 SUPPORTED_SHORT_OPTS=("h" "j" "t" "p")
 SUPPORTED_LONG_OPTS=(
-  "help" "cov" "cache" "pkg" "msot" "asan" "make_clean" "cann_3rd_lib_path" "test" "cann_path" "build-type" "pkg-type" "cpp_utest" "python_utest" "extra-cmake-args"
+  "help" "cov" "cache" "ccache" "pkg" "msot" "asan" "make_clean" "cann_3rd_lib_path" "test" "cann_path" "build-type" "pkg-type" "cpp_utest" "python_utest" "extra-cmake-args"
 )
 
 CURRENT_DIR=$(dirname $(readlink -f ${BASH_SOURCE[0]}))
@@ -26,6 +26,7 @@ CUSTOM_OPTION="-DCMAKE_INSTALL_PREFIX=${OUTPUT_DIR} -DBUILD_OPEN_PROJECT=ON"
 CANN_3RD_LIB_PATH=${CURRENT_DIR}/third_party
 BUILD_TYPE="Release"
 PACKAGE_TYPE="run"
+CCACHE_PROGRAM=""
 
 dotted_line="----------------------------------------------------------------"
 
@@ -99,6 +100,7 @@ usage() {
   echo "    --cov                Enable code coverage for unit tests"
   echo "    --asan               Enable ASAN (address Sanitizer)"
   echo "    --make_clean         Clean build artifacts"
+  echo "    --cache <program> or --cache=<program> (e.g. --cache ccache)"
   echo "    --build-type=<TYPE>"
   echo "                         Specify build type (TYPE options: Release/Debug), Default:Release"
   echo "    --pkg-type=<TYPE>"
@@ -280,7 +282,11 @@ function cmake_config()
 {
   local extra_option="$1"
   log "Info: cmake config ${CUSTOM_OPTION} ${extra_option} ."
-  cmake .. ${CUSTOM_OPTION} ${extra_option}
+  local launcher_options=()
+  if [[ -n "${CCACHE_PROGRAM}" ]]; then
+    launcher_options+=("-DCMAKE_C_COMPILER_LAUNCHER=${CCACHE_PROGRAM}" "-DCMAKE_CXX_COMPILER_LAUNCHER=${CCACHE_PROGRAM}")
+  fi
+  cmake .. ${CUSTOM_OPTION} "${launcher_options[@]}" ${extra_option}
 }
 
 function build()
@@ -389,9 +395,19 @@ set_options() {
       usage
       exit 0
       ;;
-    --ccache)
-      CCACHE_PROGRAM="$2"
-      shift 2
+    --cache|--cache=*|--ccache|--ccache=*)
+      if [[ "$1" != *=* ]]; then
+        shift
+        CCACHE_PROGRAM="$1"
+      else
+        CCACHE_PROGRAM="${1#*=}"
+      fi
+      if [[ -z "$CCACHE_PROGRAM" ]] || ! CCACHE_PROGRAM=$(type -P -- "$CCACHE_PROGRAM") || [[ ! -f "$CCACHE_PROGRAM" || ! -x "$CCACHE_PROGRAM" ]]; then
+        log "[ERROR] --cache requires an executable program"
+        exit 1
+      fi
+      CCACHE_PROGRAM=$(realpath "$CCACHE_PROGRAM")
+      shift
       ;;
     -p=*|--cann_path=*)
       cann_path="${1#*=}"

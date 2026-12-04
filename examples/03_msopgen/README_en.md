@@ -54,7 +54,7 @@ This example demonstrates how to use the `msopgen` tool to generate a custom ope
 
 ## aclnn_invocation Description
 
-The `aclnn_invocation` directory in this example provides a complete example of invoking a custom operator using the ACLNN API. This example is identical to the one in the [asc-devkit repository](https://gitcode.com/cann/asc-devkit/tree/master/examples/01_simd_cpp_api/02_features/01_invocation/aclnn_invocation), demonstrating how to load and execute a custom operator via the ACLNN API.
+The `aclnn_invocation` directory in this example provides a complete example of invoking a custom operator using the ACLNN API. This example is identical to the one in the [asc-devkit repository](https://gitcode.com/cann/asc-devkit/tree/master/examples/01_simd_cpp_api/02_features/99_acl_based/01_acl_invocation/aclnn_invocation), demonstrating how to load and execute a custom operator via the ACLNN API.
 
 For more ACLNN API invocation examples and detailed instructions, please refer to: [ACLNN API Invocation Examples](https://gitcode.com/cann/asc-devkit/tree/master/examples/01_simd_cpp_api/02_features/99_acl_based/01_acl_invocation/aclnn_invocation)
 

@@ -564,6 +564,42 @@ class TestMsObjdump(unittest.TestCase):
             self.assertTrue(True)
         self._clean_out_dir(out_dir)
 
+    def test_dump_elf_ascend_kernel_reads_meta_from_extracted_kernel(self):
+        objdump = msobjdump_main.ObjDump.__new__(msobjdump_main.ObjDump)
+        objdump.obj = "outer.elf"
+        objdump.obj_type = msobjdump_main.ObjType.TYPE_ASCEND_KERNEL
+        objdump.parse_obj_mode = msobjdump_main.ParseObjMode.MODE_DUMP_ELF
+        kernel_file = "inner.o"
+        kernel_infos = msobjdump_main.AscendKernelInfos(
+            1, 1, [msobjdump_main.AscendKernel("mix", 8, kernel_file)]
+        )
+        inner_sections = (
+            "[15] .ascend.meta.inner NOTE            0000000000000000 "
+            "000010 000008 00      0   0  4\n"
+        )
+
+        def segment_content(_offset, _size, input_file):
+            self.assertEqual(input_file, kernel_file)
+            return struct.pack("<HHI", msobjdump_main.F_TYPE_DETERMINISTIC_INFO, 4, 7)
+
+        with (
+            patch.object(
+                utils,
+                "get_section_headers_in_file",
+                side_effect=lambda input_file: (
+                    inner_sections if input_file == kernel_file else ""
+                ),
+            ),
+            patch.object(objdump, "_get_segment_content", side_effect=segment_content),
+            contextlib.redirect_stdout(StringIO()) as output,
+        ):
+            objdump._show_elf_ascend_kernel_obj([kernel_infos])
+
+        rendered = output.getvalue()
+        self.assertIn("[ASCEND META]:\n", rendered)
+        self.assertIn("DETERMINISTIC_INFO: 7", rendered)
+        self.assertNotIn("[ASCEND META]: None", rendered)
+
     @patch("msobjdump.msobjdump_main.ObjDump._get_segment_content")
     @patch("msobjdump.utils.get_symbols_in_file")
     @patch("msobjdump.utils.get_section_headers_in_file")
@@ -1641,7 +1677,7 @@ class TestMsObjdump(unittest.TestCase):
             "[ 8] .rel.ascend.meta.meta REL 00000000 0000b8 000010 10 I 0 5 8\n"
         )
         objdump._get_segment_content = MagicMock(
-            side_effect=lambda offset, size: payloads[offset]
+            side_effect=lambda offset, size, input_file: payloads[offset]
         )
         output = StringIO()
         with (
@@ -1668,7 +1704,7 @@ class TestMsObjdump(unittest.TestCase):
         first = struct.pack("<HHI", 0, 4, 1)
         second = first + struct.pack("<HHI", 0, 4, 2)
         objdump._get_segment_content = (
-            lambda offset, size: first if offset == 0 else second
+            lambda offset, size, input_file: first if offset == 0 else second
         )
         sections = [
             msobjdump_main.AscendMetaSection(".ascend.meta", 0, len(first)),
@@ -1845,7 +1881,7 @@ class TestMsObjdump(unittest.TestCase):
                         decode = objdump._get_elf_ascend_meta_tlv
                         expected = "SIMT_LAUNCH_BOUNDS: 128"
                     objdump._get_segment_content = (
-                        lambda offset, size: bad if offset == 0 else good
+                        lambda offset, size, input_file: bad if offset == 0 else good
                     )
                     sections = [
                         msobjdump_main.AscendMetaSection(name, 0, len(bad)),
