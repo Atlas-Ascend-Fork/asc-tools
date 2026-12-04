@@ -1,8 +1,0 @@
-{
-  "algorithm": "sha256",
-  "files": {
-    "graph.json": "39a1785e5f67a8b7ebfbbcacca7a67414f12d20c75e9288c025973bbf905b038",
-    "lineage.json": "ab5a192b42c657e7b33a52414a7a5dab10696575499e3493fda3fb4a769460a9",
-    "manifest.json": "80fe76fde17babbe4a6b9e0a27f057846491e82680375f8ac6bd1f4f3d0b9575"
-  }
-}

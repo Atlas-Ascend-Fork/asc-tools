@@ -1,0 +1,51 @@
+{
+  "version": "3.3.1",
+  "parent_version": "3.3.0",
+  "recorded_at": "2026-11-08T22:19:02.841367+00:00",
+  "sources": [
+    {
+      "id": "R331-DMA-SDK",
+      "root": "/usr/local/Ascend/cann-9.0.0/aarch64-linux/asc",
+      "path": "impl/basic_api/dav_c220/kernel_operator_data_copy_impl.h",
+      "sha256": "efb584d2ca41a9d3a316eef039d4fce469477b81b4ee8ec5ac9123cdcd76703b",
+      "section": "CheckDataCopyPadParams, DataCopyPadGm2UBImpl, DataCopyPadUB2GMImpl: valid byte spans, descriptor fields and architecture constraints",
+      "evidence_type": "installed_SDK_source",
+      "applicability": "CANN 9.0.0 dav-2201 where stated; only conditional general rules transferred, never old candidate source or optimum parameters."
+    },
+    {
+      "id": "R331-GATHER-SDK",
+      "root": "/usr/local/Ascend/cann-9.0.0/aarch64-linux/asc",
+      "path": "impl/basic_api/dav_c220/kernel_operator_vec_gather_impl.h",
+      "sha256": "d740bb7e951923a2293db365e743f91fe34685c4bd9f89889df9e1cd6c910af7",
+      "section": "GatherImpl float path uses uint32 payload vgather with byte offsets",
+      "evidence_type": "installed_SDK_source",
+      "applicability": "CANN 9.0.0 dav-2201 where stated; only conditional general rules transferred, never old candidate source or optimum parameters."
+    },
+    {
+      "id": "R331-REDUCE-API",
+      "root": "/usr/local/Ascend/cann-9.0.0/aarch64-linux/asc",
+      "path": "impl/basic_api/kernel_operator_vec_reduce_intf_impl.h",
+      "sha256": "70cf09bc82950e4d1898ffda0198944e97b9c7b5f2153fb29a57dfdc3f3cb820",
+      "section": "four-argument count ReduceSum, __NPU_ARCH__==2201 branch",
+      "evidence_type": "installed_SDK_source",
+      "applicability": "CANN 9.0.0 dav-2201 where stated; only conditional general rules transferred, never old candidate source or optimum parameters."
+    },
+    {
+      "id": "R331-REDUCE-IMPL",
+      "root": "/usr/local/Ascend/cann-9.0.0/aarch64-linux/asc",
+      "path": "impl/basic_api/dav_c220/kernel_operator_vec_reduce_impl.h",
+      "sha256": "36a91fb31fe2eda13eef43457e8f5de9026342bc47fd05024e5ac82a4a05ee35",
+      "section": "counted ReduceSumImpl, vcadd/get_acc_val and V/S event sequence",
+      "evidence_type": "installed_SDK_source",
+      "applicability": "CANN 9.0.0 dav-2201 where stated; only conditional general rules transferred, never old candidate source or optimum parameters."
+    }
+  ],
+  "knowledge_ids": [
+    "K-GRANULARITY-OWNERS",
+    "K-DEFINED-READ-SET",
+    "K-SETUP-AMORTIZATION",
+    "K-REDUCE-MINIMAL-SUFFICIENT"
+  ],
+  "source_roots": {},
+  "provenance_note": "Inherited conditional knowledge; historical experiment identities and outcomes are retained only by the controller. Public sources below retain their original versions and file hashes. No result here establishes performance under the current skill snapshot."
+}

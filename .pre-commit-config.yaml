@@ -68,16 +68,16 @@ repos:
     hooks:
       - id: oat-check
         pass_filenames: true
-        exclude: (?:^skills/tool-ops-optimize/LICENSE$)|(?:^skills/tool-ops-optimize/(?:sources/|skills/[^/]+/(?:sources/|graph/|knowledge/)|workflows/(?:migration/|references/[^/]+/)|runtime/src/aprof_runtime/(?:_diagnosis_v1|_knowledge_v1)\.py$|schemas/|skills/[^/]+/(?:LICENSE|NOTICE\.md)$))
+        exclude: (?:^skills/tool-ops-optimize/aprof/scripts/correctness/vendor/LICENSE$)|(?:^skills/tool-ops-optimize/(?:sources/|skills/[^/]+/(?:sources/|graph/|knowledge/)|workflows/(?:migration/|references/[^/]+/)|runtime/src/aprof_runtime/(?:_diagnosis_v1|_knowledge_v1)\.py$|schemas/|skills/[^/]+/(?:LICENSE|NOTICE\.md)$))
         stages: [pre-commit]
         verbose: true
 
-  # Byte-frozen sources and versioned compilers are validated rather than rewritten.
+  # Verify the package that tool-ops-optimize loads.
   - repo: local
     hooks:
-      - id: graph-base-payload
-        name: Verify AProf frozen sources and workflow entries
-        entry: python3 skills/tool-ops-optimize/tools/check_import.py
+      - id: aprof-payload
+        name: Verify AProf package hashes
+        entry: python3 -B skills/tool-ops-optimize/aprof/scripts/run_task.py verify-release
         language: system
-        files: ^skills/tool-ops-optimize/
+        files: ^skills/tool-ops-optimize/(?:aprof/|release\.json$)
         pass_filenames: false

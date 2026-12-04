@@ -1,0 +1,15 @@
+{
+  "policy": {
+    "golden_precision": "original_R0_torch.maximum_native_dtype",
+    "comparator": "original_R0_verify_result.py_unchanged"
+  },
+  "upstream_commit": "original_R0_SOURCE-MANIFEST.json",
+  "replay_mode": "original_R0_python",
+  "oracle_sha256": "4d72cd11d1bd8e8e9108f6f63cf1bae6eccbff6dfe7e1d6836a5bc8ddb7ac8bd",
+  "original_files": {
+    "cases.py": "84da830c1d0829a3fdedc3e9c4756f83500d0bd0064fe18538a1e28f3988c504",
+    "gen_data.py": "8b38db7b29c57c0e3c0ad0686ddefc3691f8fec9ded314457ab6ea11e255e94c",
+    "verify_result.py": "d3057c67229ae12fa108d72db0a17129b6a2e8a447a765e6dd535a03ba5af54f",
+    "original_maximum.py": "1b2648397f435a069f1f25aa20603514e912bf8f44ebbd4e6fd04204e1a89d63"
+  }
+}

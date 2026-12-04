@@ -1,15 +1,11 @@
 ---
 name: tool-ops-optimize
-description: AProf graph-base 1.3.2 入口，按角色和阶段契约组织 Ascend C 代码理解、机制诊断、并行规划、优化与统一计时。
+description: 使用 AProf 对 Ascend C 算子进行性能诊断、并行规划、优化实现和实测验证。
 license: CANN-2.0
 ---
 
-# AProf graph-base 1.3.2
+# 算子性能分析与持续优化
 
-从[协调者技能](skills/ascendc-aprof-coordinator/SKILL.md)和[主工作流](workflows/aprof-performance-workflow.md)开始。
-保留完整目录；安装与独立验证见 [README](README.md)，接入范围见 [IMPORT](IMPORT.md)。
-本包未封版，历史实验结果不作为本版本新增硬件验证。
+从 [AProf 技能入口](aprof/SKILL.md) 开始。加载该文件后，按 `aprof/` 下的相对路径读取任务模型和阶段协议，使用其中的控制器推进优化。
 
-## 使用参考
-
-从[参考索引](references/README.md)读取分阶段说明。当前设备收益证据覆盖 910C/A3 Vector。Cube 或混合 kernel 分别采用 AIC/AIV 指标并核对 SDK 与同步条件，见[指标边界](skills/ascendc-aprof-profiling/references/metrics.md)。
+[安装与使用说明](README.md)包含目录布局、运行环境和交付校验。

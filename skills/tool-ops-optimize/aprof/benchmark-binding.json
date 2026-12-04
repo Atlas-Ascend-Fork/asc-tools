@@ -1,0 +1,12 @@
+{
+  "benchmark": "hardened-v1",
+  "public_package_set_sha256": "1a31d7df907da9793e643abf21e26888dfdf415620a269bb29e383e8626b54c0",
+  "interface_version": "hardened_audited_v1",
+  "measurement_policy": "paired_task_5plus5_case_windows_v1",
+  "admission_policy": "benchmark_capability_median_v2",
+  "source_identity": "canonical relative-path/file-SHA256 map",
+  "optimizer_backend": "host_collaboration_audited",
+  "strict_cold_start_eligible": false,
+  "generation_task_identity": "public task hash; D_clean public source hash",
+  "implementation_status": "public export, independent stage input preparation, generation binding and public feedback projection; parent controller owns execution"
+}

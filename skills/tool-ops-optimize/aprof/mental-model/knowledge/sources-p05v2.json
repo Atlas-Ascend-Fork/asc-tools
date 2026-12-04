@@ -1,0 +1,37 @@
+{
+  "scope": "Old P05 H-B/C01 and existing Attention motivation only; development-exposed evidence. No new preflight or formal outcome is a training source.",
+  "materials": [
+    {
+      "artifact_name": "H-B.json",
+      "sha256": "4cbcf136130e82c1d802f6403b06a7e92086d48c61a932a114ded324d4ff88a0"
+    },
+    {
+      "artifact_name": "materials.json",
+      "sha256": "3b9a1351294a0bb1c2c2112666fc4093fba5b1fa48c2a94918900b9aa5ddb63d"
+    },
+    {
+      "artifact_name": "development-review.json",
+      "sha256": "9c026b47a34a92e363c9cab69235c91172ca22a678745f06b2928f24b81881f0"
+    },
+    {
+      "artifact_name": "CONDITIONAL_KNOWLEDGE.md",
+      "sha256": "c26a4f2dd9f0d667d4ef18d0acb960cbbd200dab553e9a4a650383e2075f0e64"
+    },
+    {
+      "artifact_name": "BASELINE_IMPLEMENTATION.md",
+      "sha256": "cdc27e9a19e5608b53e71dfed75912918396b10703f35667ba65024fe2ff5b56"
+    },
+    {
+      "artifact_name": "RESULTS.md",
+      "sha256": "26956ee2632bda0cc5101407bfb7700cb039aef93db06c1b5407912b86b8d0af"
+    }
+  ],
+  "claims": [
+    "actual/requested two-sided geometry",
+    "conditional group footprint and guard ordering",
+    "unchanged fallback source is not performance preservation",
+    "local mechanism and whole-candidate outcomes remain distinct"
+  ],
+  "helper": "execution_contract.py",
+  "validation": "Campaign development records; a source rule or helper check alone does not establish optimization benefit."
+}
