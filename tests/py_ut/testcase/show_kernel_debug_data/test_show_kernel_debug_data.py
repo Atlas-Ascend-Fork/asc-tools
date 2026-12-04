@@ -500,8 +500,11 @@ class TestAscendump(unittest.TestCase):
         self.assertEqual(result_tlv.length, tensor.length)
 
     def _merged_FifoDumpTensor__create_fifo_tensor_tlv(
-        self, desc=1, data_type=3, values=(7, 9)
+        self, desc=1, data_type=3, values=(7, 9), shape=(), rank=None
     ):
+        if rank is None:
+            rank = len(shape)
+        dims = list(shape) + [0] * (8 - len(shape))
         tensor_bytes = b"".join((struct.pack("i", v) for v in values))
         header = struct.pack(
             "IIIIHHI8III",
@@ -511,15 +514,8 @@ class TestAscendump(unittest.TestCase):
             0,
             0,
             0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
+            rank,
+            *dims,
             0,
             len(tensor_bytes),
         )
@@ -537,6 +533,24 @@ class TestAscendump(unittest.TestCase):
         self.assertEqual(tensor.dump_header.desc, 11)
         self.assertEqual(tensor.dump_header.data_type, 3)
         self.assertEqual(tensor.dump_value, [100, 200])
+        self.assertEqual(tensor.dump_shape, [])
+
+    def test_parse_from_fifo_dump_tensor_reads_header_shape(self):
+        tensor = FifoDumpTensor()
+        tlv = self._merged_FifoDumpTensor__create_fifo_tensor_tlv(
+            desc=11, data_type=3, values=(1, 2, 3, 4, 5, 6), shape=(2, 3)
+        )
+        tensor.parse_from(tlv)
+        self.assertEqual(tensor.dump_shape, [2, 3])
+        self.assertEqual(tensor.dump_value, [1, 2, 3, 4, 5, 6])
+
+    def test_parse_from_fifo_dump_tensor_rejects_rank_over_eight(self):
+        tensor = FifoDumpTensor()
+        tlv = self._merged_FifoDumpTensor__create_fifo_tensor_tlv(
+            values=(1,), shape=(1,) * 8, rank=9
+        )
+        with self.assertRaisesRegex(RuntimeError, "invalid shape dim=9"):
+            tensor.parse_from(tlv)
 
     def test_parse_from_invalid_length(self):
         tensor = FifoDumpTensor()
@@ -606,6 +620,17 @@ class TestAscendump(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             PrintStruct._read_string(buffer, 100)
 
+    def test_read_string_keeps_multibyte_utf8(self):
+        buffer = "温度=就绪".encode("utf-8") + b"\x00tail"
+        self.assertEqual(PrintStruct._read_string(buffer, 0), "温度=就绪")
+
+    def test_read_string_ignores_invalid_bytes_after_nul(self):
+        self.assertEqual(PrintStruct._read_string(b"ok\x00\xff\xfe", 0), "ok")
+
+    def test_read_string_reports_invalid_utf8_before_nul(self):
+        with self.assertRaisesRegex(RuntimeError, "0\\.\\.2 .*not valid utf-8"):
+            PrintStruct._read_string(b"\xff\xfe\x00", 0)
+
     def _merged_FifoPrintStruct__create_fifo_print_tlv(
         self, fmt, value, block_idx=0, tag=None
     ):
@@ -633,6 +658,48 @@ class TestAscendump(unittest.TestCase):
         ps.parse_from(tlv)
         self.assertEqual(ps.block_idx, 3)
         self.assertEqual(ps.content, "value=42\n")
+
+    def _merged_FifoPrintStruct__create_fifo_print_tlv_with_string_arg(
+        self, fmt, arg, block_idx=0
+    ):
+        arg_bytes = arg.encode("utf-8") + b"\x00"
+        fmt_bytes = fmt.encode("utf-8") + b"\x00"
+        fmt_offset = 16 + len(arg_bytes)
+        fifo_payload = (
+            struct.pack("IIQ", block_idx, 0, fmt_offset)
+            + struct.pack("Q", 8)
+            + arg_bytes
+            + fmt_bytes
+        )
+        return TLV(
+            tag=DumpType.SCALAR_TYPE.value,
+            length=len(fifo_payload),
+            value=fifo_payload,
+        )
+
+    def test_parse_from_fifo_print_struct_utf8_format(self):
+        ps = FifoPrintStruct()
+        tlv = self._merged_FifoPrintStruct__create_fifo_print_tlv(
+            "温度=%d\n", 42, block_idx=1
+        )
+        ps.parse_from(tlv)
+        self.assertEqual(ps.content, "温度=42\n")
+
+    def test_parse_from_fifo_print_struct_utf8_string_arg(self):
+        ps = FifoPrintStruct()
+        tlv = self._merged_FifoPrintStruct__create_fifo_print_tlv_with_string_arg(
+            "state=%s\n", "就绪", block_idx=2
+        )
+        ps.parse_from(tlv)
+        self.assertEqual(ps.content, "state=就绪\n")
+
+    def test_parse_from_fifo_print_struct_utf8_format_and_string_arg(self):
+        ps = FifoPrintStruct()
+        tlv = self._merged_FifoPrintStruct__create_fifo_print_tlv_with_string_arg(
+            "温度=%s\n", "就绪"
+        )
+        ps.parse_from(tlv)
+        self.assertEqual(ps.content, "温度=就绪\n")
 
     def test_parse_from_fifo_simt_print_struct(self):
         ps = FifoSimtPrintStruct()
@@ -854,6 +921,42 @@ class TestAscendump(unittest.TestCase):
         content.add_tlv_data(tlv)
         self.assertIn(11, content.dump_tensor_map)
         self.assertEqual(content.dump_tensor_map[11][0].dump_value, [100, 200])
+
+    def test_add_tlv_data_shape_tlv_wins_over_fifo_header_shape(self):
+        content = FifoDumpCoreContent()
+        shape_value = struct.pack("i" * 10, 2, 3, 2, 0, 0, 0, 0, 0, 0, 0)
+        content.add_tlv_data(
+            TLV(
+                tag=DumpType.SHAPE_TYPE.value,
+                length=len(shape_value),
+                value=shape_value,
+            )
+        )
+        tensor_tlv = self._merged_FifoDumpTensor__create_fifo_tensor_tlv(
+            desc=7, values=(1, 2, 3, 4, 5, 6), shape=(2, 3)
+        )
+        with self.assertLogs(
+            dump_parser.DUMP_PARSER_LOG.logger, level="WARNING"
+        ) as logs:
+            content.add_tlv_data(tensor_tlv)
+        self.assertEqual(content.dump_tensor_map[7][0].dump_shape, [3, 2])
+        self.assertIn("differs from SHAPE_TYPE shape", "\n".join(logs.output))
+
+    def test_add_tlv_data_matching_shape_tlv_and_fifo_header_shape(self):
+        content = FifoDumpCoreContent()
+        shape_value = struct.pack("i" * 10, 2, 2, 3, 0, 0, 0, 0, 0, 0, 0)
+        content.add_tlv_data(
+            TLV(
+                tag=DumpType.SHAPE_TYPE.value,
+                length=len(shape_value),
+                value=shape_value,
+            )
+        )
+        tensor_tlv = self._merged_FifoDumpTensor__create_fifo_tensor_tlv(
+            desc=8, values=(1, 2, 3, 4, 5, 6), shape=(2, 3)
+        )
+        content.add_tlv_data(tensor_tlv)
+        self.assertEqual(content.dump_tensor_map[8][0].dump_shape, [2, 3])
 
     def test_add_tlv_data_fifo_simt_print_and_assert(self):
         content = FifoDumpCoreContent()
@@ -1454,6 +1557,16 @@ class TestAscendump(unittest.TestCase):
         ps.parse_from(tlv)
         self.assertEqual(ps.content, "str=hello")
 
+    def test_format_s_utf8(self):
+        ps = PrintStruct()
+        str_bytes = "就绪".encode("utf-8") + b"\x00"
+        args_bytes = struct.pack("Q", 8) + str_bytes
+        tlv = self._merged_PrintStructFormats__create_print_tlv_with_args(
+            "温度=%s", args_bytes
+        )
+        ps.parse_from(tlv)
+        self.assertEqual(ps.content, "温度=就绪")
+
     def test_unsupported_format(self):
         ps = PrintStruct()
         args_bytes = struct.pack("q", 123)
@@ -1723,8 +1836,11 @@ class TestAscendump(unittest.TestCase):
         return struct.pack(TLV.get_tl_format(), tag, len(value)) + value
 
     def _merged_FifoDumpBinFileWrite__build_fifo_tensor_tlv(
-        self, desc=1, data_type=3, values=(7, 9)
+        self, desc=1, data_type=3, values=(7, 9), shape=(), rank=None
     ):
+        if rank is None:
+            rank = len(shape)
+        dims = list(shape) + [0] * (8 - len(shape))
         tensor_bytes = b"".join((struct.pack("i", v) for v in values))
         header = struct.pack(
             "IIIIHHI8III",
@@ -1734,15 +1850,8 @@ class TestAscendump(unittest.TestCase):
             0,
             0,
             0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
+            rank,
+            *dims,
             0,
             len(tensor_bytes),
         )
@@ -1784,6 +1893,27 @@ class TestAscendump(unittest.TestCase):
         fifo_dump.parse()
         result_dir = fifo_dump.write_result(self.test_dir)
         self.assertTrue(os.path.exists(result_dir))
+
+    def test_write_result_preserves_fifo_tensor_header_shape(self):
+        content = self._merged_FifoDumpBinFileWrite__build_fifo_block_info(
+            core_id=3, length=256
+        )
+        content += self._merged_FifoDumpBinFileWrite__build_fifo_tensor_tlv(
+            desc=5, values=(1, 2, 3, 4, 5, 6), shape=(2, 3)
+        )
+        test_file = os.path.join(self.test_dir, "shape_test.bin")
+        with open(test_file, "wb") as f:
+            f.write(content)
+        fifo_dump = FifoDumpBinFile(test_file, "vec", "3")
+        fifo_dump.parse()
+        dump_tensor = fifo_dump.dump_core_contents[0].dump_tensor_map[5][0]
+        self.assertEqual(dump_tensor.dump_shape, [2, 3])
+        result_dir = fifo_dump.write_result(self.test_dir)
+        value_file = os.path.join(
+            result_dir, "3", "asc_kernel_data_vec_3_index_5_loop_0.txt"
+        )
+        with open(value_file, "r") as f:
+            self.assertEqual(f.read(), "[[1,2,3],\n[4,5,6]]")
 
     def test_write_result_with_timestamp(self):
         content = self._merged_FifoDumpBinFileWrite__build_fifo_block_info(

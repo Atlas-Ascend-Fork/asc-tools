@@ -377,6 +377,10 @@ class FifoDumpTensor(DumpTensor):
         buffer_id = unpacked[3]
         position = unpacked[4]
         # unpacked[5] is blockIdx, [6] is dim, [7:15] shape, [15] resv1
+        shape_dim = unpacked[6]
+        if shape_dim > 8:
+            raise RuntimeError(f"FifoDumpTensor: invalid shape dim={shape_dim}")
+        self.dump_shape = list(unpacked[7 : 7 + shape_dim])
         dump_size = unpacked[16]
 
         self.dump_header = DumpMessageHeader(
@@ -491,13 +495,16 @@ class PrintStruct:
             raise RuntimeError(
                 f"read str offset {offset} over max buffer length {max_length}"
             )
-        s: str = ""
-        for i in range(offset, max_length):
-            b = struct.unpack("1s", buffer[i : i + 1])[0]
-            if b == b"\x00":
-                return s
-            s = s + b.decode("utf-8")
-        return s
+        end = buffer.find(b"\x00", offset)
+        if end < 0:
+            end = max_length
+        try:
+            return buffer[offset:end].decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise RuntimeError(
+                f"read str offset {offset}..{end} over max buffer length "
+                f"{max_length} is not valid utf-8"
+            ) from exc
 
 
 @dataclass(repr=False)
@@ -731,6 +738,11 @@ class DumpCoreContent:
             index = dump_tensor.dump_header.desc
             data_type = dump_tensor.dump_header.data_type
             if self.shape:
+                if dump_tensor.dump_shape and dump_tensor.dump_shape != self.shape:
+                    DUMP_PARSER_LOG.warning(
+                        f"tensor {index} shape {dump_tensor.dump_shape} in FIFO tensor header "
+                        f"differs from SHAPE_TYPE shape {self.shape}, using SHAPE_TYPE shape"
+                    )
                 dump_tensor.dump_shape = self.shape.copy()
             self.shape.clear()
             self.index_dtype_dt[index] = dtype_to_data_type.get(data_type, "")
