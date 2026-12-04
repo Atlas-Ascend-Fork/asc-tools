@@ -16,6 +16,7 @@
 #include "device_instr/common/instruction_id.h"
 #include "npu_tool_log.h"
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <optional>
 #include <set>
@@ -23,8 +24,9 @@
 
 namespace npucheck::race {
 namespace {
+constexpr uint32_t DAV3510_DIE_COUNT = 2U;
 constexpr uint32_t DAV3510_BLOCKS_PER_DIE = 54U;
-constexpr uint32_t DAV3510_PHYSICAL_BLOCK_LIMIT = 2U * DAV3510_BLOCKS_PER_DIE;
+constexpr uint32_t DAV3510_PHYSICAL_BLOCK_LIMIT = DAV3510_DIE_COUNT * DAV3510_BLOCKS_PER_DIE;
 constexpr uint32_t DAV3510_CUBE_GROUPS_PER_DIE = 18U;
 constexpr uint32_t DAV3510_VECTOR_SUBBLOCKS_PER_GROUP = 2U;
 constexpr uint32_t CROSS_CORE_MODE_SAME_PIPE = 0U;
@@ -33,6 +35,9 @@ constexpr uint32_t CROSS_CORE_MODE_CROSS_TYPE = 2U;
 constexpr uint32_t CROSS_CORE_MODE_RECEIVER_FLAG = 4U;
 constexpr uint32_t RECEIVER_FLAG_SELECTOR_SHIFT = 4U;
 constexpr uint64_t RECEIVER_FLAG_SELECTOR_MASK = 1U;
+// Limit extra candidate scans on mixed-pipe counters independently of trace size.
+constexpr size_t MIXED_NOTIFICATION_CANDIDATE_BUDGET = 65536U;
+constexpr size_t MIN_CONSECUTIVE_WAIT_BATCH = 2U;
 bool IsSupportedMemorySpace(AclsanDeviceMemorySpace space)
 {
     switch (space) {
@@ -179,7 +184,7 @@ class DependencyGraphBuilder {
         std::vector<size_t> contributors;
     };
     struct NotificationSender {
-        std::optional<uint32_t> pipe;
+        std::map<uint32_t, size_t> lastByPipe;
         std::vector<size_t> completions;
     };
     struct NotificationStream {
@@ -191,9 +196,13 @@ class DependencyGraphBuilder {
         std::map<uint32_t, NotificationStream> modes;
         std::vector<size_t> waits;
         std::optional<uint32_t> waitPipe;
+        bool mixedWaits = false;
+        bool mixedSenders = false;
         size_t consumed = 0;
     };
     std::map<CrossFlag, CrossCounter> crossCounters;
+    std::map<const NotificationSender*, std::set<size_t>> mixedConsumed;
+    size_t mixedCandidateVisits = 0;
     std::map<size_t, size_t> crossCoreCompletions;
     // GET/RLS BUF is the device-level representation of a Mutex. A mutex is
     // shared by all supported pipes in one execution domain. Only one GET may
@@ -216,6 +225,8 @@ class DependencyGraphBuilder {
     const std::map<Instruction, std::set<uint32_t>>& skippedFragments;
     std::set<std::string>& reasons;
     const std::vector<AclsanDeviceRegisterStateData>& registers;
+    const uint32_t expectedAicCount_;
+    const uint32_t expectedAivCount_;
     const Limits& limits_;
     HappensBeforeGraph& graph;
     std::map<Instruction, Event> events;
@@ -223,6 +234,7 @@ class DependencyGraphBuilder {
     std::map<Instruction, AclsanDeviceVfData> vfMetadata;
     std::vector<AclsanDeviceVfData>& vfs;
     const std::vector<AclsanDeviceBarrierData>& localBarriers;
+    std::vector<DependencyGraph::AmbiguousNotification>& ambiguities;
     uint64_t& warnings;
     std::vector<Access>& accesses;
     std::map<VfKey, DependencyGraph::VfBoundary>& vfBoundaries;
@@ -232,7 +244,6 @@ class DependencyGraphBuilder {
     std::map<Pipe, std::optional<size_t>> prefix, acquired;
     // Only S/V/M complete in issue order within one core.
     std::map<Pipe, size_t> lastOrdered;
-    std::map<Pipe, size_t> lastCrossCoreCompletion;
     bool graphExhausted = false;
     bool budgetReported = false;
     size_t joinNodes = 0;
@@ -250,10 +261,13 @@ public:
           skippedFragments(skipped),
           reasons(failures),
           registers(registerData),
+          expectedAicCount_(output.expectedAicCount),
+          expectedAivCount_(output.expectedAivCount),
           limits_(limits),
           graph(output.graph),
           vfs(vfData),
           localBarriers(barriers),
+          ambiguities(output.ambiguities),
           warnings(output.warnings),
           accesses(output.accesses),
           vfBoundaries(output.vfBoundaries),
@@ -962,10 +976,13 @@ private:
                     stream.senders[peer];
         }
         auto& sender = stream.senders[DomainOf(s.header)];
-        if (sender.pipe.has_value() && *sender.pipe != s.srcPipe) {
-            reasons.insert("ambiguous_cross_core_notification_order");
+        // FIFO applies within this sender, mapped counter and source pipe.
+        auto [last, first] = sender.lastByPipe.try_emplace(s.srcPipe, node);
+        if (!first) {
+            AddEdge(last->second, node, HappensBeforeGraph::Reason::PipelineOrder);
+            last->second = node;
         }
-        sender.pipe = s.srcPipe;
+        counter.mixedSenders |= sender.lastByPipe.size() > 1;
         sender.completions.push_back(node);
     }
 
@@ -1022,10 +1039,33 @@ private:
     {
         auto& counter = crossCounters[key];
         if (counter.waitPipe.has_value() && *counter.waitPipe != pipe) {
-            reasons.insert("ambiguous_cross_core_notification_order");
+            counter.mixedWaits = true;
         }
         counter.waitPipe = pipe;
         counter.waits.push_back(completion);
+    }
+
+    bool RouteCrossCoreSet(
+        const AclsanDeviceSyncData& syncData, const Domain& sender, uint64_t flag, size_t completion,
+        const std::set<Domain>& domains, size_t& routedSets)
+    {
+        bool delivered = false;
+        for (const auto& receiver : domains) {
+            const auto receiverFlag = ResolveReceiverFlag(syncData, sender, receiver, flag);
+            if (!receiverFlag.has_value() || !CrossParticipant(syncData.mode, sender, receiver, *receiverFlag)) {
+                continue;
+            }
+            delivered = true;
+            if (++routedSets > limits_.RoutedNotificationBudget()) {
+                reasons.insert("graph_budget");
+                break;
+            }
+            RecordNotification(syncData, receiver, *receiverFlag, completion, domains);
+        }
+        if (!delivered) {
+            reasons.insert("pending_cross_core_set");
+        }
+        return routedSets <= limits_.RoutedNotificationBudget();
     }
 
     void RouteCrossCoreNotifications()
@@ -1064,23 +1104,9 @@ private:
                 RecordCrossCoreWait({sender, intra, flag}, s.dstPipe, *completion);
                 continue;
             }
-            bool delivered = false;
-            for (const auto& receiver : domains) {
-                const auto receiverFlag = ResolveReceiverFlag(s, sender, receiver, flag);
-                if (!receiverFlag.has_value() || !CrossParticipant(s.mode, sender, receiver, *receiverFlag)) {
-                    continue;
-                }
-                delivered = true;
-                if (++routedSets > limits_.RoutedNotificationBudget()) {
-                    reasons.insert("graph_budget");
-                    break;
-                }
-                RecordNotification(s, receiver, *receiverFlag, *completion, domains);
-            }
-            if (!delivered)
-                reasons.insert("pending_cross_core_set");
-            if (routedSets > limits_.RoutedNotificationBudget())
+            if (!RouteCrossCoreSet(s, sender, flag, *completion, domains, routedSets)) {
                 break;
+            }
         }
     }
 
@@ -1108,9 +1134,18 @@ private:
 
     void BuildNotificationTokens()
     {
-        for (auto& entry : crossCounters)
-            for (auto& mode : entry.second.modes)
+        for (auto& entry : crossCounters) {
+            if (entry.second.mixedSenders) {
+                continue;
+            }
+            for (auto& mode : entry.second.modes) {
+                if (!entry.second.waits.empty() && !HasKnownParticipants(mode.first, mode.second)) {
+                    reasons.insert("unknown_cross_core_participants");
+                    continue;
+                }
                 BuildStreamTokens(mode.second);
+            }
+        }
     }
 
     struct PhysicalBlockSpan {
@@ -1244,12 +1279,7 @@ private:
     {
         if (issue != completion) {
             AddEdge(issue, completion, HappensBeforeGraph::Reason::PipelineOrder);
-            const auto previous = lastCrossCoreCompletion.find(pipe);
-            if (previous != lastCrossCoreCompletion.end()) {
-                AddEdge(previous->second, completion, HappensBeforeGraph::Reason::PipelineOrder);
-            }
         }
-        lastCrossCoreCompletion[pipe] = completion;
         if (isSet) {
             if (const auto prior = prefix[pipe]; prior.has_value() && *prior != completion) {
                 AddEdge(*prior, completion, HappensBeforeGraph::Reason::PublishPrefix);
@@ -1257,7 +1287,11 @@ private:
         } else {
             MergePrefix(acquired[pipe], completion, HappensBeforeGraph::Reason::AcquireSuffix);
         }
-        MergePrefix(prefix[pipe], completion, HappensBeforeGraph::Reason::PublishPrefix);
+        // A SET completion does not order later instructions on its pipe.
+        // Keep WAIT completion as a dependency for subsequent work.
+        if (!isSet) {
+            MergePrefix(prefix[pipe], completion, HappensBeforeGraph::Reason::PublishPrefix);
+        }
     }
 
     void BuildLocalCrossCoreEdges(
@@ -1476,10 +1510,287 @@ private:
         return nullptr;
     }
 
+    bool SpendMixedCandidate()
+    {
+        const size_t budget = std::min(limits_.CandidateComparisonBudget(), MIXED_NOTIFICATION_CANDIDATE_BUDGET);
+        if (TryConsumeBudget(budget, mixedCandidateVisits)) {
+            return true;
+        }
+        reasons.insert("graph_budget");
+        NoteBudget("mixed_notification_candidates", mixedCandidateVisits, budget);
+        return false;
+    }
+
+    std::optional<bool> MixedPrecedes(size_t before, size_t after)
+    {
+        if (!SpendMixedCandidate()) {
+            return std::nullopt;
+        }
+        const auto path = graph.PrecedesDuringBuild(before, after);
+        if (!path.has_value()) {
+            reasons.insert("graph_query_budget");
+        }
+        return path;
+    }
+
+    std::optional<size_t> EarliestMixedCompletion(const NotificationSender& sender, size_t wait)
+    {
+        std::vector<size_t> candidates;
+        const auto consumed = mixedConsumed.find(&sender);
+        for (size_t i = 0; i < sender.completions.size(); ++i) {
+            if (!SpendMixedCandidate()) {
+                return std::nullopt;
+            }
+            if (consumed != mixedConsumed.end() && consumed->second.count(i) != 0) {
+                continue;
+            }
+            const auto future = MixedPrecedes(wait, sender.completions[i]);
+            if (!future.has_value()) {
+                return std::nullopt;
+            }
+            if (!*future) {
+                candidates.push_back(i);
+            }
+        }
+        if (candidates.empty()) {
+            return std::nullopt;
+        }
+        size_t earliest = candidates.front();
+        for (const auto candidate : candidates) {
+            if (candidate == earliest) {
+                continue;
+            }
+            const auto before = MixedPrecedes(sender.completions[candidate], sender.completions[earliest]);
+            if (!before.has_value()) {
+                return std::nullopt;
+            }
+            if (*before) {
+                earliest = candidate;
+            }
+        }
+        // An unordered candidate can win in another legal execution. Do not
+        // publish a dependency unless this completion precedes every rival.
+        for (const auto candidate : candidates) {
+            if (candidate == earliest) {
+                continue;
+            }
+            const auto before = MixedPrecedes(sender.completions[earliest], sender.completions[candidate]);
+            if (!before.has_value() || !*before) {
+                return std::nullopt;
+            }
+        }
+        return earliest;
+    }
+
+    bool HasFullSameTypeParticipants(const NotificationStream& stream) const
+    {
+        const auto type = std::get<1>(stream.senders.begin()->first);
+        if (type != ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR && type != ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE) {
+            return false;
+        }
+        const auto expected = type == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR ? expectedAivCount_ : expectedAicCount_;
+        if (stream.senders.size() != expected) {
+            return false;
+        }
+        std::array<bool, DAV3510_PHYSICAL_BLOCK_LIMIT> seen{};
+        for (const auto& sender : stream.senders) {
+            const auto& domain = sender.first;
+            const auto physical = std::get<3>(domain);
+            if (std::get<1>(domain) != type || !Position3510(domain).has_value() || seen[physical]) {
+                return false;
+            }
+            seen[physical] = true;
+        }
+        return true;
+    }
+
+    bool HasBothVectorParticipants(const NotificationStream& stream) const
+    {
+        if (stream.senders.size() != DAV3510_VECTOR_SUBBLOCKS_PER_GROUP) {
+            return false;
+        }
+        std::array<bool, DAV3510_VECTOR_SUBBLOCKS_PER_GROUP> seen{};
+        for (const auto& sender : stream.senders) {
+            const auto position = Position3510(sender.first);
+            if (std::get<1>(sender.first) != ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR || !position.has_value() ||
+                seen[position->subblock]) {
+                return false;
+            }
+            seen[position->subblock] = true;
+        }
+        return true;
+    }
+
+    bool HasKnownParticipants(uint32_t mode, const NotificationStream& stream) const
+    {
+        if (stream.senders.empty()) {
+            return false;
+        }
+        // The graph has no launch topology; only accept participant sets that
+        // can be established without guessing absent domains.
+        if (mode == CROSS_CORE_MODE_SAME_PIPE) {
+            return HasFullSameTypeParticipants(stream);
+        }
+        if (mode == CROSS_CORE_MODE_VECTOR) {
+            return HasBothVectorParticipants(stream);
+        }
+        if (mode == CROSS_CORE_MODE_RECEIVER_FLAG) {
+            return stream.senders.size() == 1;
+        }
+        if (mode != CROSS_CORE_MODE_CROSS_TYPE) {
+            return false;
+        }
+        const auto type = std::get<1>(stream.senders.begin()->first);
+        if (type == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE) {
+            return stream.senders.size() == 1;
+        }
+        return type == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR && HasBothVectorParticipants(stream);
+    }
+
+    // A unique minimum must precede every other pending WAIT. Eliminate
+    // candidates in one pass, then verify the survivor against all rivals.
+    bool SelectProvenWait(CrossCounter& counter)
+    {
+        size_t first = counter.consumed;
+        for (size_t i = first + 1; i < counter.waits.size(); ++i) {
+            const auto earlier = MixedPrecedes(counter.waits[i], counter.waits[first]);
+            if (!earlier.has_value()) {
+                return false;
+            }
+            if (*earlier) {
+                first = i;
+            }
+        }
+        for (size_t i = counter.consumed; i < counter.waits.size(); ++i) {
+            if (i != first && !MixedPrecedes(counter.waits[first], counter.waits[i]).value_or(false)) {
+                return false;
+            }
+        }
+        std::swap(counter.waits[first], counter.waits[counter.consumed]);
+        return true;
+    }
+
+    bool ResolveMixedCounterWait(CrossCounter& counter)
+    {
+        // Different modes share a receiver counter. Without a proven order
+        // between modes, do not select a mixed-pipe wave speculatively.
+        if (counter.modes.size() != 1) {
+            return false;
+        }
+        const auto& mode = *counter.modes.begin();
+        if (!HasKnownParticipants(mode.first, mode.second)) {
+            return false;
+        }
+        const auto wait = counter.waits[counter.consumed];
+        const auto& senders = mode.second.senders;
+        std::vector<std::pair<const NotificationSender*, size_t>> selected;
+        for (const auto& item : senders) {
+            const auto index = EarliestMixedCompletion(item.second, wait);
+            if (!index.has_value()) {
+                return false;
+            }
+            selected.emplace_back(&item.second, *index);
+        }
+        for (const auto& item : selected) {
+            AddEdge(item.first->completions[item.second], wait, HappensBeforeGraph::Reason::TokenMatch);
+            if (graphExhausted) {
+                return false;
+            }
+        }
+        for (const auto& item : selected) {
+            mixedConsumed[item.first].insert(item.second);
+        }
+        ++counter.consumed;
+        return true;
+    }
+
+    bool ConsecutiveScalarWaits(const CrossCounter& counter)
+    {
+        const size_t count = counter.waits.size() - counter.consumed;
+        if (count < MIN_CONSECUTIVE_WAIT_BATCH || !counter.waitPipe.has_value() ||
+            *counter.waitPipe != ACLSAN_DEVICE_PIPE_SCALAR) {
+            return false;
+        }
+        auto event = events.begin();
+        while (event != events.end() && event->second.node != counter.waits[counter.consumed]) {
+            if (!SpendMixedCandidate()) {
+                return false;
+            }
+            ++event;
+        }
+        if (event == events.end()) {
+            return false;
+        }
+        const Domain receiver = std::get<0>(event->first);
+        for (size_t i = counter.consumed; i < counter.waits.size(); ++i, ++event) {
+            if (!SpendMixedCandidate() || event == events.end() || std::get<0>(event->first) != receiver ||
+                !event->second.sync || event->second.node != counter.waits[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool ResolveConsecutiveWaitBatch(CrossCounter& counter)
+    {
+        if (!counter.mixedSenders || counter.mixedWaits || counter.modes.size() != 1 ||
+            !ConsecutiveScalarWaits(counter)) {
+            return false;
+        }
+        const auto& mode = *counter.modes.begin();
+        if (!HasKnownParticipants(mode.first, mode.second)) {
+            return false;
+        }
+        const size_t count = counter.waits.size() - counter.consumed;
+        const size_t lastWait = counter.waits.back();
+        const auto& senders = mode.second.senders;
+        std::vector<std::pair<const NotificationSender*, size_t>> pending;
+        for (const auto& item : senders) {
+            const auto used = mixedConsumed.find(&item.second);
+            size_t senderCount = 0;
+            for (size_t i = 0; i < item.second.completions.size(); ++i) {
+                if (!SpendMixedCandidate()) {
+                    return false;
+                }
+                if (used != mixedConsumed.end() && used->second.count(i) != 0) {
+                    continue;
+                }
+                const auto future = MixedPrecedes(lastWait, item.second.completions[i]);
+                if (!future.has_value() || *future) {
+                    return false;
+                }
+                pending.emplace_back(&item.second, i);
+                ++senderCount;
+            }
+            if (senderCount != count) {
+                return false;
+            }
+        }
+        // There is no observable event between these scalar waits. The last
+        // wait consumes all remaining waves, regardless of their hidden order.
+        for (const auto& item : pending) {
+            AddEdge(item.first->completions[item.second], lastWait, HappensBeforeGraph::Reason::TokenMatch);
+            if (graphExhausted) {
+                return false;
+            }
+        }
+        for (const auto& item : pending) {
+            mixedConsumed[item.first].insert(item.second);
+        }
+        counter.consumed = counter.waits.size();
+        return true;
+    }
+
     bool ResolveCounterWait(CrossCounter& counter)
     {
         if (counter.consumed == counter.waits.size())
             return false;
+        if (counter.mixedWaits && !SelectProvenWait(counter)) {
+            return false;
+        }
+        if (counter.mixedSenders) {
+            return ResolveMixedCounterWait(counter);
+        }
         const auto wait = counter.waits[counter.consumed];
         const auto candidates = PendingWaitCandidates(counter, wait);
         auto* selected = SelectFirstNotification(candidates);
@@ -1489,6 +1800,64 @@ private:
             return true;
         }
         return false;
+    }
+
+    size_t PendingMixedNotifications(const NotificationStream& stream) const
+    {
+        if (stream.senders.empty()) {
+            return 0;
+        }
+        size_t remaining = std::numeric_limits<size_t>::max();
+        for (const auto& item : stream.senders) {
+            const auto used = mixedConsumed.find(&item.second);
+            const size_t consumed = used == mixedConsumed.end() ? 0 : used->second.size();
+            remaining = std::min(remaining, item.second.completions.size() - consumed);
+        }
+        return remaining;
+    }
+
+    bool UseIssueOrder(const CrossFlag& key, CrossCounter& counter)
+    {
+        const size_t needed = counter.waits.size() - counter.consumed;
+        if (!counter.mixedSenders || counter.mixedWaits || needed < MIN_CONSECUTIVE_WAIT_BATCH ||
+            counter.modes.size() != 1 || ConsecutiveScalarWaits(counter)) {
+            return false;
+        }
+        const auto& mode = *counter.modes.begin();
+        if (!HasKnownParticipants(mode.first, mode.second)) {
+            return false;
+        }
+        // Routing appends completions in each sender's scalar issue order.
+        std::vector<std::pair<size_t, size_t>> pairs;
+        for (const auto& item : mode.second.senders) {
+            const auto& sender = item.second;
+            const auto used = mixedConsumed.find(&sender);
+            size_t next = counter.consumed;
+            for (size_t i = 0; i < sender.completions.size(); ++i) {
+                if (used != mixedConsumed.end() && used->second.count(i)) {
+                    continue;
+                }
+                if (next == counter.waits.size()) {
+                    return false;
+                }
+                const auto wait = counter.waits[next++];
+                const auto set = sender.completions[i];
+                if (MixedPrecedes(wait, set).value_or(true)) {
+                    return false;
+                }
+                pairs.emplace_back(set, wait);
+            }
+            if (next != counter.waits.size()) {
+                return false;
+            }
+        }
+        RecordAmbiguity(std::get<2>(key), counter);
+        for (const auto& pair : pairs) {
+            AddEdge(pair.first, pair.second, HappensBeforeGraph::Reason::TokenMatch);
+            ambiguities.back().assumedPairs.emplace_back(syncPcs.at(pair.first), syncPcs.at(pair.second));
+        }
+        counter.consumed = counter.waits.size();
+        return true;
     }
 
     void ResolveCrossCoreWaits()
@@ -1503,19 +1872,74 @@ private:
             for (auto& entry : crossCounters)
                 if (ResolveCounterWait(entry.second))
                     progress = true;
+            if (!progress && reasons.empty()) {
+                for (auto& entry : crossCounters) {
+                    if (ResolveConsecutiveWaitBatch(entry.second)) {
+                        progress = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (reasons.empty()) {
+            for (auto& entry : crossCounters) {
+                UseIssueOrder(entry.first, entry.second);
+            }
         }
         for (const auto& entry : crossCounters) {
             const auto& counter = entry.second;
             if (counter.consumed == counter.waits.size())
                 continue; // Unconsumed SET notifications are allowed to accumulate.
+            const size_t needed = counter.waits.size() - counter.consumed;
             size_t remaining = 0;
-            for (const auto& mode : counter.modes)
-                remaining += mode.second.tokens.size() - mode.second.consumed;
+            for (const auto& mode : counter.modes) {
+                const size_t available = counter.mixedSenders ? PendingMixedNotifications(mode.second) :
+                                                                mode.second.tokens.size() - mode.second.consumed;
+                // Only compare against the number of remaining waits; avoid overflow.
+                if (available >= needed - remaining) {
+                    remaining = needed;
+                    break;
+                }
+                remaining += available;
+            }
+            if (remaining == needed) {
+                RecordAmbiguity(std::get<2>(entry.first), counter);
+            }
             reasons.insert(
-                remaining < counter.waits.size() - counter.consumed ? "unmatched_cross_core_wait" :
-                                                                      "ambiguous_cross_core_notification_order");
+                remaining < needed ? "unmatched_cross_core_wait" : "ambiguous_cross_core_notification_order");
         }
     }
+
+    void RecordAmbiguity(uint64_t flag, const CrossCounter& counter)
+    {
+        if (ambiguities.empty()) {
+            for (const auto& item : events) {
+                const auto& event = item.second;
+                if (event.sync) {
+                    syncPcs.emplace(CrossCoreCompletion(event.node), sync[event.index].header.pc);
+                }
+            }
+        }
+        auto& sites = ambiguities.emplace_back();
+        sites.flag = flag;
+        for (size_t i = counter.consumed; i < counter.waits.size(); ++i) {
+            sites.waits.insert(syncPcs.at(counter.waits[i]));
+        }
+        for (const auto& mode : counter.modes) {
+            for (const auto& item : mode.second.senders) {
+                const auto& sender = item.second;
+                const auto used = mixedConsumed.find(&sender);
+                const size_t first = counter.mixedSenders ? 0 : mode.second.consumed;
+                for (size_t i = first; i < sender.completions.size(); ++i) {
+                    if (used == mixedConsumed.end() || !used->second.count(i)) {
+                        sites.sets.insert(syncPcs.at(sender.completions[i]));
+                    }
+                }
+            }
+        }
+    }
+
+    std::map<size_t, uint64_t> syncPcs;
 
     bool SealGraph()
     {

@@ -9,6 +9,7 @@
  */
 
 #include "tool_manager/tool_manager.h"
+#include <sstream>
 #include "checker/memory_analysis.h"
 #include "acl_san/aclsan_cbdata_common.h"
 #include "aclsan_simt_ub_access.h"
@@ -225,7 +226,28 @@ bool ToolManager::RenderSessionReport()
         reportRecords.swap(reportRecords_);
     }
     std::string renderedReport;
-    const auto renderStatus = npucheck::RenderReportBundle(reportRecords, {}, &renderedReport);
+    npucheck::ReportTemplateOverrides templates;
+    for (const auto& tool : configure_.tools) {
+        if (tool.toolId != npucheck::ipc::ToolId::INITCHECK && tool.toolId != npucheck::ipc::ToolId::RACECHECK) {
+            continue;
+        }
+        const bool init = tool.toolId == npucheck::ipc::ToolId::INITCHECK;
+        const npucheck::ReportTemplateKey key{
+            init ? npucheck::ReportTool::INITCHECK : npucheck::ReportTool::RACECHECK, "ambiguous_cross_core_pairing"};
+        templates[key].text = "========= {{Severity}}:[{{checker}}] Cross-core SET/WAIT pairing is ambiguous for flag "
+                              "{{flag}}. Notification order cannot be determined. {{sites}}";
+        for (const auto& sites : memoryAnalysis_->Ambiguities()) {
+            reportRecords.push_back(
+                {key,
+                 npucheck::ReportSeverity::WARNING,
+                 {{"Severity", "WARNING"},
+                  {"checker", init ? "INITCHECK" : "RACECHECK"},
+                  {"flag", std::to_string(sites.flag)},
+                  {"sites", sites.locations}},
+                 {}});
+        }
+    }
+    const auto renderStatus = npucheck::RenderReportBundle(reportRecords, templates, &renderedReport);
     if (renderStatus != npucheck::ReportRenderStatus::SUCCESS) {
         {
             std::lock_guard<std::mutex> stateLock(stateMutex_);

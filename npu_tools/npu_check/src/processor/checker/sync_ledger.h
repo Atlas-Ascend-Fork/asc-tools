@@ -74,6 +74,7 @@ public:
     std::string Summary() const;
     bool HasErrors() const;
     bool AnalysisComplete() const;
+    static LaunchTopology NormalizeTopology(const LaunchTopology& input);
     bool ObservationComplete() const { return observationComplete_; }
     void OnKernelLaunch(uint64_t launchId, const LaunchTopology& topology, void* stream = nullptr);
     void OnDeviceSync(const AclsanDeviceSyncData& data);
@@ -229,7 +230,6 @@ private:
         uint32_t aivIndex = 0;
     };
 
-    static LaunchTopology NormalizeTopology(const LaunchTopology& input);
     static SyncBufOccupancyKey BuildSyncBufOccupancyKey(const AclsanDeviceSyncData& data);
     static bool ResolveParticipant(
         const LaunchTopology& topology, const AclsanDeviceSyncData& data, ParticipantKey& participant,

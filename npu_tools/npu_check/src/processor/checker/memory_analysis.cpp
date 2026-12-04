@@ -1,3 +1,5 @@
+#include "diagnostic/report/device_call_stack.h"
+#include <sstream>
 /**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
@@ -9,6 +11,8 @@
  */
 
 #include "checker/memory_analysis.h"
+#include "checker/sync_ledger.h"
+#include "tool_manager/kernel_attributes.h"
 #include "device_instr/common/instruction_id.h"
 #include "npu_tool_log.h"
 #include "securec.h"
@@ -17,6 +21,22 @@
 #include <limits>
 
 namespace npucheck {
+static void AppendSyncSites(std::ostringstream& text, const char* operation, const std::set<uint64_t>& pcs)
+{
+    for (const auto pc : pcs) {
+        text << "=========     " << operation << " PC=0x" << std::hex << pc << std::dec;
+        const auto location = npucheck::ResolveDeviceCallStack(pc);
+        for (auto it = location.frames.rbegin(); it != location.frames.rend(); ++it) {
+            const auto& frame = *it;
+            if (!frame.file.empty() && frame.line != 0) {
+                text << " at " << frame.file << ':' << frame.line;
+                break;
+            }
+        }
+        text << '\n';
+    }
+}
+
 HostOrder::NodeId MemoryAnalysis::HostNode()
 {
     const auto node = order_.Issue(order_.ThreadActor(std::this_thread::get_id()));
@@ -92,6 +112,18 @@ bool MemoryAnalysis::RegisterLaunch(const AclsanLaunchData& launch)
     auto& output = Get(launch.launchId);
     output.stream = launch.stream;
     output.registered = true;
+    const auto attributes = QueryKernelAttributes(launch.function);
+    LaunchTopology input{};
+    input.kernelType = static_cast<uint32_t>(attributes.kernelType);
+    input.aicRatio = attributes.aicRatio;
+    input.aivRatio = attributes.aivRatio;
+    input.groupCount = launch.numBlocks;
+    input.groupCountValid = launch.numBlocks != 0 && launch.numBlocks <= UINT32_MAX / 2;
+    input.kernelTypeValid = attributes.kernelTypeStatus == ACL_SUCCESS;
+    input.ratioValid = attributes.kernelRatioStatus == ACL_SUCCESS;
+    const auto topology = SyncLedger::NormalizeTopology(input);
+    output.expectedAicCount = topology.expectedAicCount;
+    output.expectedAivCount = topology.expectedAivCount;
     RegisterUbLayout(launch);
     // Submission publishes this thread's program order to the stream. Consecutive
     // launches on one stream are ordinary program order inside the stream actor.
@@ -329,9 +361,31 @@ race::DependencyGraph& MemoryAnalysis::Graph(uint64_t id, const race::Limits& li
             "analysis policy: launch=%llu events=%zu segments=%zu edges=%zu queryWork=%zu analysisWork=%zu",
             static_cast<unsigned long long>(id), policy.LaunchEventBudget(), policy.FootprintIntervalBudget(),
             policy.GraphEdgeBudget(), policy.ReachabilityQueryWorkBudget(), policy.ReachabilityPhaseWorkBudget());
+        launch.dependency->expectedAicCount = launch.expectedAicCount;
+        launch.dependency->expectedAivCount = launch.expectedAivCount;
         race::BuildDependencyGraph(
             launch.memory, launch.sync, launch.skippedFragments, policy, launch.reasons, *launch.dependency,
             launch.registers, launch.vfs, launch.localBarriers);
+        for (auto& sites : launch.dependency->ambiguities) {
+            std::ostringstream text;
+            if (sites.assumedPairs.empty()) {
+                text << "Analysis is incomplete.\n";
+                AppendSyncSites(text, "SET", sites.sets);
+                AppendSyncSites(text, "WAIT", sites.waits);
+            } else {
+                text << "Assuming scalar issue order per sender. Hardware completion order may differ, "
+                        "causing false positives or missed errors.\n";
+                std::set<std::pair<uint64_t, uint64_t>> printed;
+                for (const auto& pair : sites.assumedPairs) {
+                    if (printed.insert(pair).second) {
+                        AppendSyncSites(text, "SET", {pair.first});
+                        AppendSyncSites(text, " -> WAIT", {pair.second});
+                    }
+                }
+            }
+            sites.locations = text.str();
+            ambiguities_.push_back(std::move(sites));
+        }
         ++graphBuilds_;
     }
     reasons.insert(launch.reasons.begin(), launch.reasons.end());

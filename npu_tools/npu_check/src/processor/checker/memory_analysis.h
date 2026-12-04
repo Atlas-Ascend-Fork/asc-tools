@@ -45,6 +45,8 @@ public:
     struct Launch {
         void* stream = nullptr;
         bool registered = false;
+        uint32_t expectedAicCount = 0;
+        uint32_t expectedAivCount = 0;
         UbLayout ubLayout{};
         bool ubLayoutWarningLogged = false;
         std::vector<AclsanDeviceMemoryAccessData> memory;
@@ -101,6 +103,7 @@ public:
     size_t GraphBuilds() const { return graphBuilds_; }
     size_t ResourceRecordsScanned() const { return resources_.RecordsScanned(); }
     size_t InitializationCandidates() const { return initializationCandidates_; }
+    const auto& Ambiguities() const { return ambiguities_; }
     bool Complete() const { return complete_ && synchronization_->ObservationComplete(); }
     RangeResult Classify(uint64_t launchId, const MemoryLocation& location);
     RangeResult ClassifyAccessRange(const AclsanDeviceMemoryAccessData& access, uint64_t address, uint64_t bytes);
@@ -141,6 +144,7 @@ private:
     bool managed_;
     const race::Limits limits_;
     std::shared_ptr<race::RangeStorageBudget> rangeBudget_;
+    std::vector<race::DependencyGraph::AmbiguousNotification> ambiguities_;
     bool complete_ = true;
     std::set<std::string> incompleteReasons_;
     HostOrder order_;
