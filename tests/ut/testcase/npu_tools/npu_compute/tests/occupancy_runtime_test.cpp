@@ -50,14 +50,14 @@ public:
             ++injectedFailures;
             throw std::runtime_error("section CSV failure");
         }
-        if (failure == "sink-write" && current.find("Occupancy.json") != std::string::npos) {
+        if (failure == "sink-write" && current.find("AiCoreOccupancy.json") != std::string::npos) {
             throw std::runtime_error("write failure");
         }
         files[current] += bytes;
     }
     void Commit(uint64_t count) override
     {
-        if (failure == "sink-commit" && current.find("Occupancy.json") != std::string::npos) {
+        if (failure == "sink-commit" && current.find("AiCoreOccupancy.json") != std::string::npos) {
             throw std::runtime_error("commit failure");
         }
         committed.insert(current);
@@ -242,22 +242,22 @@ int main(int argc, char** argv)
             Check(sink.committed.count("summary.jsonl") == 1, "summary is delivered despite occupancy failure");
         }
         if (mode == "success") {
-            Check(sink.files.count("Occupancy.json") == 1, "first Occupancy artifact");
+            Check(sink.files.count("AiCoreOccupancy.json") == 1, "first Occupancy artifact");
             const auto prefix = "collection-p" + std::to_string(getpid()) + "-0001/";
-            Check(sink.files.count(prefix + "Occupancy.json") == 1, "additional launch artifact prefix");
+            Check(sink.files.count(prefix + "AiCoreOccupancy.json") == 1, "additional launch artifact prefix");
             Check(
-                sink.files.at("Occupancy.json").find("physical core unverified") != std::string::npos,
+                sink.files.at("AiCoreOccupancy.json").find("physical core unverified") != std::string::npos,
                 "logical labels");
             Check(
-                sink.files.at(prefix + "Occupancy.json").find("\"launchSequence\":\"1\"") != std::string::npos,
+                sink.files.at(prefix + "AiCoreOccupancy.json").find("\"launchSequence\":\"1\"") != std::string::npos,
                 "launch identity");
             Check(runtime.ReplayCount() == 2, "snapshot replay count");
-            CheckOccupancy(sink, "Occupancy.json", 0);
-            CheckOccupancy(sink, prefix + "Occupancy.json", 1);
+            CheckOccupancy(sink, "AiCoreOccupancy.json", 0);
+            CheckOccupancy(sink, prefix + "AiCoreOccupancy.json", 1);
         } else if (OccupancyMustSurvive(mode)) {
-            CheckOccupancy(sink, "Occupancy.json", 0);
+            CheckOccupancy(sink, "AiCoreOccupancy.json", 0);
         } else {
-            Check(sink.files.count("Occupancy.json") == 0, "failed occupancy must not publish success artifact");
+            Check(sink.files.count("AiCoreOccupancy.json") == 0, "failed occupancy must not publish success artifact");
         }
         if (mode == "sink-write" || mode == "sink-commit") {
             Check(sink.aborts == 1, "owned artifact cleanup");

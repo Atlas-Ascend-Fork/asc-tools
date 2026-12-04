@@ -30,7 +30,7 @@ This document describes the metrics, calculations, and data scopes in `npu-compu
   - <a name="cpu-information"></a>[CPU Information](hardware_info.md#cpu-information).
   - <a name="ai-core-information"></a>[AI Core Information](hardware_info.md#ai-core-information).
   - <a name="memory-information"></a>[Memory Information](hardware_info.md#memory-information).
-- <a name="task-and-block-occupancy-timeline"></a>[`Occupancy.json`](occupancy.md) records the task and block occupancy timeline.
+- <a name="task-and-block-occupancy-timeline"></a>[`AiCoreOccupancy.json`](aicore_occupancy.md) records the task and block occupancy timeline.
 - <a name="pipeline-pipeline-timeline"></a>[`PipeTrace.json`](pipe_trace.md) records busy intervals for sampled pipelines.
   - <a name="top-level-fields"></a>[File structure](pipe_trace.md#file-structure).
   - <a name="event-fields"></a>[Event fields](pipe_trace.md#event-fields).

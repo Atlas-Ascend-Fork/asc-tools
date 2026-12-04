@@ -28,7 +28,7 @@ inline constexpr uint32_t kMaxValueBytes = 64 * 1024;
 // Larger result manifests use continuation frames; each frame stays within 64 KiB.
 inline constexpr size_t kMaxManifestEntriesPerFrame = 384;
 inline constexpr size_t kChunkBytes = 48 * 1024;
-inline constexpr char kOccupancyArtifactName[] = "Occupancy.json";
+inline constexpr char kOccupancyArtifactName[] = "AiCoreOccupancy.json";
 inline constexpr size_t kHeaderBytes = 12;
 inline constexpr size_t kPrefixBytes = 18;
 inline constexpr size_t kMaxFrameBytes = kHeaderBytes + kMaxValueBytes;

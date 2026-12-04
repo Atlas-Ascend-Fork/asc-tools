@@ -454,7 +454,7 @@ def validate_section_catalog(metric_catalog, hardware_catalog, pipe_trace_catalo
     defaults = catalog.get("default_results", [])
     require(
         [entry.get("result_file") for entry in defaults]
-        == [hardware_catalog["output_file"], "summary.jsonl", "Occupancy.json"],
+        == [hardware_catalog["output_file"], "summary.jsonl", "AiCoreOccupancy.json"],
         "Section 目录默认结果不一致",
     )
     return catalog

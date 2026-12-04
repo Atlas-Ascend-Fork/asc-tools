@@ -4,7 +4,7 @@
 
 <a name="simtwarpoccupancyjson-simt-warp-activity-timeline"></a>
 
-`SimtWarpOccupancy.json` records SIMT vector function (VF) invocation windows and Warp activity intervals. For task and block intervals, see the [task and block occupancy timeline](occupancy.md).
+`SimtWarpOccupancy.json` records SIMT vector function (VF) invocation windows and Warp activity intervals. For task and block intervals, see the [task and block occupancy timeline](aicore_occupancy.md).
 
 ## File structure
 
@@ -62,7 +62,7 @@ VF windows and aligned Warp events share `syscntOrigin`, the earliest start of a
 
 Unaligned Warps appear in a track group labeled `(local clock)`. Each track group uses the subcore's earliest Warp start clock as its zero. When a core frequency is available, it converts Warp offsets and `dur` to microseconds. `args.clock_frequency_source` is `current` or `rated` when `args.clock_frequency_mhz` holds the current or rated frequency, respectively. When the core frequency is unavailable, `clock_frequency_source` is `unavailable_raw_ticks`, and `ts` and `dur` are in local clock ticks. Every Warp event retains the raw `start_time_raw`, `end_time_raw`, and `duration_raw` values.
 
-Within one report, compare aligned events by their `ts` values on the shared time axis. Interpret each `(local clock)` track group on its own axis. `Occupancy.json` starts each Task at its own zero, so `ts` in the two files uses different origins.
+Within one report, compare aligned events by their `ts` values on the shared time axis. Interpret each `(local clock)` track group on its own axis. `AiCoreOccupancy.json` starts each Task at its own zero, so `ts` in the two files uses different origins.
 
 ## Example
 

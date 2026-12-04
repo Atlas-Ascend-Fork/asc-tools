@@ -150,10 +150,10 @@ TEST(NpuComputeUdsArtifact, RoundTripAndManifest)
     std::vector<std::string> issues;
     EXPECT_TRUE(receiver.Validate(result, config, &issues));
     EXPECT_TRUE(issues.empty());
-    Begin(receiver, 6, "Occupancy.json");
+    Begin(receiver, 6, "AiCoreOccupancy.json");
     TypedChunk(receiver, 6, DataKind::PmuCsv, "{}\n");
     End(receiver, 6, 3);
-    result.manifest.push_back({6, "Occupancy.json", 3});
+    result.manifest.push_back({6, "AiCoreOccupancy.json", 3});
     EXPECT_TRUE(receiver.Validate(result, config));
     auto broken = result;
     broken.manifest[0].bytes++;
@@ -180,7 +180,7 @@ TEST(NpuComputeUdsArtifact, RoundTripAndManifest)
     Reject([&] { Begin(receiver, 3, "MemoryL0.csv"); });
     Reject([&] { Begin(receiver, 1, "Memory.csv"); });
 
-    const std::string secondaryOccupancy = "collection-p1-0001/Occupancy.json";
+    const std::string secondaryOccupancy = "collection-p1-0001/AiCoreOccupancy.json";
     Begin(receiver, 7, secondaryOccupancy);
     Chunk(receiver, 7, 0, "{}\n");
     End(receiver, 7, 3);
@@ -192,10 +192,10 @@ TEST(NpuComputeUdsArtifact, OccupancyFileCreationFailureKeepsOtherArtifacts)
     TempDirectory temporary;
     const fs::path directory(temporary.Path());
     // A collision blocks only the receiver's temporary Occupancy file.
-    const auto collision = directory / ".Occupancy.json.1.tmp";
+    const auto collision = directory / ".AiCoreOccupancy.json.1.tmp";
     ASSERT_TRUE(fs::create_directory(collision));
     ArtifactReceiver receiver(temporary.Path());
-    Begin(receiver, 1, "Occupancy.json");
+    Begin(receiver, 1, "AiCoreOccupancy.json");
     Chunk(receiver, 1, 0, "{}");
     Chunk(receiver, 1, 2, "\n");
     End(receiver, 1, 3);
@@ -210,9 +210,9 @@ TEST(NpuComputeUdsArtifact, OccupancyFileCreationFailureKeepsOtherArtifacts)
     config.sections = {"PmSampling"};
     Result result;
     result.sections = config.sections;
-    result.manifest = {{1, "Occupancy.json", 3}, {2, "HardwareInfo.jsonl", 3}, {3, "summary.jsonl", 3}};
+    result.manifest = {{1, "AiCoreOccupancy.json", 3}, {2, "HardwareInfo.jsonl", 3}, {3, "summary.jsonl", 3}};
     EXPECT_TRUE(receiver.Validate(result, config));
-    EXPECT_FALSE(fs::exists(directory / "Occupancy.json"));
+    EXPECT_FALSE(fs::exists(directory / "AiCoreOccupancy.json"));
     EXPECT_TRUE(fs::is_directory(collision));
     EXPECT_EQ(ReadFile(directory / "summary.jsonl"), "{}\n");
 }
@@ -223,7 +223,7 @@ TEST(NpuComputeUdsArtifact, IncompleteOtherSectionKeepsCommittedOccupancy)
     const std::string data = "{\"status\":\"complete\",\"traceEvents\":[]}\n";
     {
         ArtifactReceiver receiver(temporary.Path());
-        Begin(receiver, 1, "Occupancy.json");
+        Begin(receiver, 1, "AiCoreOccupancy.json");
         TypedChunk(receiver, 1, DataKind::PmuCsv, data);
         End(receiver, 1, data.size());
         Config config;
@@ -232,17 +232,17 @@ TEST(NpuComputeUdsArtifact, IncompleteOtherSectionKeepsCommittedOccupancy)
         result.sections = config.sections;
         result.complete = false;
         result.status = result.code = 1;
-        result.manifest = {{1, "Occupancy.json", data.size()}};
+        result.manifest = {{1, "AiCoreOccupancy.json", data.size()}};
         EXPECT_FALSE(receiver.Validate(result, config));
-        EXPECT_EQ(ReadFile(fs::path(temporary.Path()) / "Occupancy.json"), data);
+        EXPECT_EQ(ReadFile(fs::path(temporary.Path()) / "AiCoreOccupancy.json"), data);
         // Cleanup of an interrupted section must only remove that section's temporary artifact.
         Begin(receiver, 2, "Memory.csv");
         Chunk(receiver, 2, 0, "unfinished");
     }
-    EXPECT_EQ(ReadFile(fs::path(temporary.Path()) / "Occupancy.json"), data);
+    EXPECT_EQ(ReadFile(fs::path(temporary.Path()) / "AiCoreOccupancy.json"), data);
     EXPECT_FALSE(fs::exists(fs::path(temporary.Path()) / "Memory.csv"));
     for (const auto& entry : fs::directory_iterator(temporary.Path())) {
-        EXPECT_EQ(entry.path().filename(), "Occupancy.json");
+        EXPECT_EQ(entry.path().filename(), "AiCoreOccupancy.json");
     }
 }
 TEST(NpuComputeUdsArtifact, WarpArtifactManifest)
@@ -343,7 +343,7 @@ TEST(NpuComputeUdsArtifact, PipelineOnlySummary)
     TempDirectory temporary;
     ArtifactReceiver receiver(temporary.Path());
     const std::vector<std::string> names = {
-        "HardwareInfo.jsonl", "summary.jsonl", "Occupancy.json", ".biu-staging/process-uds/manifest.json",
+        "HardwareInfo.jsonl", "summary.jsonl", "AiCoreOccupancy.json", ".biu-staging/process-uds/manifest.json",
         ".biu-staging/process-uds/result-0-device-0-replay-0.json"};
     const std::string summary = "{\"category\":\"OpInfoSummary\",\"aiv_flops\":\"NA\"}\n";
     Config config;
@@ -495,7 +495,7 @@ TEST(NpuComputeUdsArtifact, PublisherProcess)
             publisher.Begin("MemoryL0.csv");
             publisher.Write(data);
             publisher.Commit(1234);
-            publisher.PublishOptional("Occupancy.json", occupancy, 1);
+            publisher.PublishOptional("AiCoreOccupancy.json", occupancy, 1);
             publisher.Begin("HardwareInfo.jsonl");
             publisher.Write("{}\n");
             publisher.Commit(1);
@@ -523,7 +523,7 @@ TEST(NpuComputeUdsArtifact, PublisherProcess)
                 Check(result.rowCount == 1234);
                 receiver.Validate(result, config);
                 Check(ReadFile(fs::path(temporary.Path()) / "MemoryL0.csv") == data);
-                Check(ReadFile(fs::path(temporary.Path()) / "Occupancy.json") == occupancy);
+                Check(ReadFile(fs::path(temporary.Path()) / "AiCoreOccupancy.json") == occupancy);
                 Check(ReadFile(fs::path(temporary.Path()) / "HardwareInfo.jsonl") == "{}\n");
                 Check(ReadFile(fs::path(temporary.Path()) / "summary.jsonl") == "{}\n");
                 client.Send(Type::ResultAck, {}, After(std::chrono::seconds(1)));
@@ -735,7 +735,7 @@ TEST(NpuComputeUdsArtifact, RooflineUsesSummaryWithoutCsvArtifact)
     config.sections = {"Roofline"};
     Result result;
     result.sections = config.sections;
-    const std::vector<std::string> names = {"HardwareInfo.jsonl", "summary.jsonl", "Occupancy.json"};
+    const std::vector<std::string> names = {"HardwareInfo.jsonl", "summary.jsonl", "AiCoreOccupancy.json"};
     for (std::size_t i = 0; i < names.size(); ++i) {
         const auto id = i + 1;
         const std::string data = "{}\n";

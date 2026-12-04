@@ -22,9 +22,9 @@
 
 ## Occupancy
 
-采集默认尝试生成 `Occupancy.json`，记录 Task 和 Block 的 Chrome Trace 时间线。选择 `--section Occupancy` 或 `--set full` 时，还尝试生成 `SimtWarpOccupancy.json`，用于查看 SIMT Warp 的启动时间和活跃时长。
+采集默认尝试生成 `AiCoreOccupancy.json`，记录 Task 和 Block 的 Chrome Trace 时间线。选择 `--section Occupancy` 或 `--set full` 时，还尝试生成 `SimtWarpOccupancy.json`，用于查看 SIMT Warp 的启动时间和活跃时长。
 
-`Occupancy.json` 按 replay、task、stream 将时间对齐到各自的 Task 起点，使用设备系统计数器频率换算为微秒。用事件参数里的原始身份关联 Block，`AIC0`、`AIV0` 等轨道编号仅供显示。`SimtWarpOccupancy.json` 中标记为 local clock 的 Warp 只能在各自时间基准下解释。确认不含 SIMT 的 Kernel 可正常跳过 Warp 采集。可能含 SIMT 却没有有效 Warp 记录时，单独选择 `Occupancy` 会失败，组合采集可保留其他有效产物。详细时间基准见[task与block占用时间线](../../../docs/zh/appendix/npu_compute_performance_data/occupancy.md)。
+`AiCoreOccupancy.json` 按 replay、task、stream 将时间对齐到各自的 Task 起点，使用设备系统计数器频率换算为微秒。用事件参数里的原始身份关联 Block，`AIC0`、`AIV0` 等轨道编号仅供显示。`SimtWarpOccupancy.json` 中标记为 local clock 的 Warp 只能在各自时间基准下解释。确认不含 SIMT 的 Kernel 可正常跳过 Warp 采集。可能含 SIMT 却没有有效 Warp 记录时，单独选择 `Occupancy` 会失败，组合采集可保留其他有效产物。详细时间基准见[task与block占用时间线](../../../docs/zh/appendix/npu_compute_performance_data/aicore_occupancy.md)。
 
 ## Application Replay 和 Communication
 

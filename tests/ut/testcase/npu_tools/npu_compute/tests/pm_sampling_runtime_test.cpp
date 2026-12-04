@@ -436,9 +436,9 @@ void Child(const std::string& mode, const fs::path& root, const char* executable
     CHECK(runtime.Submit(Result("success")) == ACLPTI_ERROR_INVALID_STATE);
     if (mode == "no-callback") {
         CHECK(!fs::exists(sink.output / "summary.jsonl"));
-        CHECK(!fs::exists(sink.output / "Occupancy.json"));
+        CHECK(!fs::exists(sink.output / "AiCoreOccupancy.json"));
     } else {
-        CHECK(fs::exists(sink.output / "Occupancy.json"));
+        CHECK(fs::exists(sink.output / "AiCoreOccupancy.json"));
         CheckSummary(
             sink.output / "summary.jsonl", config.sections == std::vector<std::string>{"PmSampling"},
             mode != "simd" && mode != "missing");

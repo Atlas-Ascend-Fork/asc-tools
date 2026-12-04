@@ -154,7 +154,7 @@ void RoundTrip(const std::string& mode = "success")
             publisher.Begin("HardwareInfo.jsonl");
             publisher.Write(hardware);
             publisher.Commit(1);
-            publisher.Begin("Occupancy.json");
+            publisher.Begin("AiCoreOccupancy.json");
             publisher.Write("{\"traceEvents\":[]}");
             publisher.Commit(1);
             if (mode != "missing-summary") {
@@ -204,7 +204,7 @@ void RoundTrip(const std::string& mode = "success")
         CHECK(Read(source.path / name) == Read(received.path / name));
     }
     CHECK(Read(received.path / "summary.jsonl") == summary);
-    CHECK(Read(received.path / "Occupancy.json") == "{\"traceEvents\":[]}");
+    CHECK(Read(received.path / "AiCoreOccupancy.json") == "{\"traceEvents\":[]}");
     CheckDatabase(received.path / names[0]);
     protocol::Bytes encoded;
     std::string error;
@@ -228,7 +228,7 @@ void RoundTrip(const std::string& mode = "success")
         CHECK(Read(source.path / name) == Read(restored.path / name));
     }
     CheckDatabase(restored.path / names[0]);
-    CHECK(Read(restored.path / "Occupancy.json") == Read(received.path / "Occupancy.json"));
+    CHECK(Read(restored.path / "AiCoreOccupancy.json") == Read(received.path / "AiCoreOccupancy.json"));
 }
 void MissingAndInvalid()
 {
@@ -244,7 +244,7 @@ void MissingAndInvalid()
         result.rowCount = 1;
         Send(receiver, result, "HardwareInfo.jsonl", hardware);
         Send(receiver, result, "summary.jsonl", summary);
-        Send(receiver, result, "Occupancy.json", "{\"traceEvents\":[]}");
+        Send(receiver, result, "AiCoreOccupancy.json", "{\"traceEvents\":[]}");
         for (const auto& name : names) {
             if (name != omitted) {
                 Send(receiver, result, name, Read(source.path / name));
@@ -272,7 +272,7 @@ void MissingAndInvalid()
     noSamplingResult.complete = true;
     Send(noSamplingReceiver, noSamplingResult, "HardwareInfo.jsonl", hardware);
     Send(noSamplingReceiver, noSamplingResult, "summary.jsonl", summary);
-    Send(noSamplingReceiver, noSamplingResult, "Occupancy.json", "{\"traceEvents\":[]}");
+    Send(noSamplingReceiver, noSamplingResult, "AiCoreOccupancy.json", "{\"traceEvents\":[]}");
     std::vector<std::string> noSamplingIssues;
     CHECK(noSamplingReceiver.Validate(noSamplingResult, noSamplingConfig, &noSamplingIssues));
     CHECK(noSamplingIssues.empty());
@@ -315,7 +315,7 @@ void MissingAndInvalid()
     result.rowCount = 1;
     Send(receiver, result, "HardwareInfo.jsonl", hardware);
     Send(receiver, result, "summary.jsonl", summary);
-    Send(receiver, result, "Occupancy.json", "{\"traceEvents\":[]}");
+    Send(receiver, result, "AiCoreOccupancy.json", "{\"traceEvents\":[]}");
     for (const auto& name : names) {
         Send(receiver, result, name, Read(source.path / name));
     }
@@ -342,7 +342,7 @@ void MissingAndInvalid()
     Send(groups, failed, "HardwareInfo.jsonl", hardware);
     Send(groups, failed, "Memory.csv", "x\ny\n");
     Send(groups, failed, "summary.jsonl", summary);
-    Send(groups, failed, "Occupancy.json", "{\"traceEvents\":[]}");
+    Send(groups, failed, "AiCoreOccupancy.json", "{\"traceEvents\":[]}");
     for (const auto& name : names) {
         Send(groups, failed, "collection-p1-0001/" + name, Read(source.path / name));
     }
@@ -352,7 +352,7 @@ void MissingAndInvalid()
         return issue.find("collection-p1-0001/summary.jsonl") != std::string::npos;
     }));
     Send(groups, failed, "collection-p1-0001/summary.jsonl", summary);
-    Send(groups, failed, "collection-p1-0001/Occupancy.json", "{\"traceEvents\":[]}");
+    Send(groups, failed, "collection-p1-0001/AiCoreOccupancy.json", "{\"traceEvents\":[]}");
     Send(groups, failed, "collection-p1-0001/Memory.csv", "x\ny\n");
     // Each launch needs its own summary and the requested PMU Sections.
     CHECK(groups.Validate(failed, config));
@@ -443,7 +443,7 @@ void EmptySimdDatabase()
         Send(receiver, result, name, Read(source.path / name));
     }
     Send(receiver, result, "summary.jsonl", summary);
-    Send(receiver, result, "Occupancy.json", "{\"traceEvents\":[]}");
+    Send(receiver, result, "AiCoreOccupancy.json", "{\"traceEvents\":[]}");
     std::vector<std::string> issues;
     CHECK(receiver.Validate(result, config, &issues));
     CHECK(issues.empty());
@@ -477,7 +477,7 @@ void EmptySimtArtifacts()
     result.complete = true;
     Send(receiver, result, "HardwareInfo.jsonl", hardware);
     Send(receiver, result, "summary.jsonl", summary);
-    Send(receiver, result, "Occupancy.json", "{\"traceEvents\":[]}");
+    Send(receiver, result, "AiCoreOccupancy.json", "{\"traceEvents\":[]}");
     for (const auto& name : names) {
         Send(receiver, result, name, Read(source.path / name));
     }
@@ -502,7 +502,7 @@ void EmptySamplingWithoutElfContext()
     result.complete = true;
     Send(receiver, result, "HardwareInfo.jsonl", hardware);
     Send(receiver, result, "summary.jsonl", summary);
-    Send(receiver, result, "Occupancy.json", "{\"traceEvents\":[]}");
+    Send(receiver, result, "AiCoreOccupancy.json", "{\"traceEvents\":[]}");
     Send(receiver, result, names[0], Read(source.path / names[0]));
     Send(receiver, result, names[2], Read(source.path / names[2]));
     std::vector<std::string> issues;
@@ -525,7 +525,7 @@ void PmSamplingArtifactsValidateIndependently()
     result.complete = true;
     Send(receiver, result, "HardwareInfo.jsonl", hardware);
     Send(receiver, result, "summary.jsonl", summary);
-    Send(receiver, result, "Occupancy.json", "{\"traceEvents\":[]}");
+    Send(receiver, result, "AiCoreOccupancy.json", "{\"traceEvents\":[]}");
     Send(receiver, result, names[0], Read(source.path / names[0]));
     Send(receiver, result, names[2], Read(source.path / names[2]));
     CHECK(receiver.Validate(result, config));

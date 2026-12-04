@@ -1404,7 +1404,7 @@ class InspectCollectionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for filename in (
-                "Occupancy.json",
+                "AiCoreOccupancy.json",
                 "SimtWarpOccupancy.json",
                 "summary.db",
                 "objdump.txt",
@@ -1427,7 +1427,7 @@ class InspectCollectionTest(unittest.TestCase):
         self.assertEqual(
             output["root_result"]["recognized_files"],
             [
-                "Occupancy.json",
+                "AiCoreOccupancy.json",
                 "SimtWarpOccupancy.json",
                 "objdump.txt",
                 "summary.db",

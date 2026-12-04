@@ -76,7 +76,8 @@ def known_result_files(
         pipe_trace_catalog["output_file"],
         summary_catalog["output_file"],
         *(section["output_file"] for section in metric_catalog["sections"].values()),
-        "Occupancy.json",
+        "AiCoreOccupancy.json",
+        "Occupancy.json",  # Reports exported by older versions.
         "SimtWarpOccupancy.json",
         "summary.db",
         "objdump.txt",

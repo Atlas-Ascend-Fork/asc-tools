@@ -9,6 +9,7 @@
  */
 #include "occupancy/occupancy_trace.h"
 #include "artifact_sink.h"
+#include "ipc/ipc.h"
 
 #include <algorithm>
 #include <cmath>
@@ -473,7 +474,7 @@ aclptiResult PublishOccupancyTrace(const OccupancyTrace& trace, ArtifactSink& si
         return trace.status == ACLPTI_SUCCESS ? ACLPTI_ERROR_TRACE_INCOMPLETE : trace.status;
     }
     try {
-        sink.PublishOptional(prefix + "Occupancy.json", trace.json, trace.intervalCount);
+        sink.PublishOptional(prefix + ipc::kOccupancyArtifactName, trace.json, trace.intervalCount);
         return ACLPTI_SUCCESS;
     } catch (...) {
         return ACLPTI_ERROR_TRACE_WRITE;

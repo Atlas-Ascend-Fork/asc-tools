@@ -43,6 +43,6 @@
   "default_results": [
     {"name": "HardwareInfo", "result_file": "HardwareInfo.jsonl", "result_kind": "hardware_info", "reference": "references/hardware-info.md", "inspector": "scripts/inspect_hardware_info.py"},
     {"name": "Summary", "result_file": "summary.jsonl", "result_kind": "summary", "reference": "references/summary.md", "inspector": "scripts/inspect_summary.py"},
-    {"name": "TaskBlockOccupancy", "result_file": "Occupancy.json", "result_kind": "occupancy_trace", "reference": "references/advanced-sections.md", "inspector": "scripts/inspect_collection.py"}
+    {"name": "TaskBlockOccupancy", "result_file": "AiCoreOccupancy.json", "result_kind": "occupancy_trace", "reference": "references/advanced-sections.md", "inspector": "scripts/inspect_collection.py"}
   ]
 }

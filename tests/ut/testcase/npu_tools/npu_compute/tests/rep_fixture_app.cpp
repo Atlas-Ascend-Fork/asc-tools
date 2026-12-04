@@ -264,9 +264,9 @@ int main(int argc, char** argv)
         if (mode != "empty") {
             if (mode != "missing-occupancy") {
                 if (mode == "empty-occupancy") {
-                    publisher.PublishOptional("Occupancy.json", {}, 0);
+                    publisher.PublishOptional("AiCoreOccupancy.json", {}, 0);
                 } else {
-                    publisher.PublishOptional("Occupancy.json", kOccupancy, 1);
+                    publisher.PublishOptional("AiCoreOccupancy.json", kOccupancy, 1);
                 }
             }
             if (mode != "missing-hardware") {
@@ -317,7 +317,7 @@ int main(int argc, char** argv)
                     publish("collection-p1-0001/Memory.csv", "block_id,read_bytes\n1,256\n");
                     publish("collection-p1-0001/PipeUtilization.csv", kPipeCsv);
                     publish("collection-p1-0001/summary.jsonl", kSummary);
-                    publisher.PublishOptional("collection-p1-0001/Occupancy.json", kOccupancy, 1);
+                    publisher.PublishOptional("collection-p1-0001/AiCoreOccupancy.json", kOccupancy, 1);
                 }
                 if (section == "Roofline") {
                     continue; // Roofline is carried in the summary below.

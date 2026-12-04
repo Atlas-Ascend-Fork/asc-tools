@@ -37,7 +37,7 @@ license: CANN-2.0
 3. 查询具体指标、筛选或聚合时，优先以只读方式查询对应结果目录的 `summary.db`。数据库缺失、不可读或缺少所需表、列及数据粒度时，使用有对应数据的 CSV 或摘要，并注明来源。见 [SQLite 指标查询](references/advanced-sections.md#sqlite-指标查询)。
 4. CSV 先运行 [CSV 检查脚本](scripts/inspect_csv.py)，再读取对应 Section reference 和 [CSV 指标目录](assets/metric-catalog.json)。当前 CSV 为 Block 级，Task 汇总见 `summary.jsonl`。历史产物按实际表头和版本解释。
 5. `summary.jsonl`、`HardwareInfo.jsonl` 和 `PipeTrace.json` 按各自 reference 检查。分析摘要或完整报告时，主动检查每份摘要的 `PerformanceHints`。
-6. `objdump.txt`、`symbolizer.json`、`CommunicationTrace.json`、`app_communication_summary.jsonl`、`Occupancy.json` 和 `SimtWarpOccupancy.json` 按[高级采集能力](references/advanced-sections.md)确认模式、文件和可用性。
+6. `objdump.txt`、`symbolizer.json`、`CommunicationTrace.json`、`app_communication_summary.jsonl`、`AiCoreOccupancy.json` 和 `SimtWarpOccupancy.json` 按[高级采集能力](references/advanced-sections.md)确认模式、文件和可用性。
 7. 需要结构化结果时使用[分析报告模板](assets/analysis-report-template.md)。
 
 `NA` 表示不可用或不适用，不等于零。比较数据前匹配 `block_id`、`sub_block_id` 和适用 Core。只有指标定义、硬件基线或用户提供的阈值支持时，才能判断性能瓶颈。`PipeTrace.json` 的 `ts` 和 `dur` 按微秒解释，不同轨道的事件可以重叠。
