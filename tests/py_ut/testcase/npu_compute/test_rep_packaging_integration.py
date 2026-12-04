@@ -318,8 +318,8 @@ def assert_imported_fixture_files(output: Path):
         if path.is_file()
     )
     assert files == [
+        "AiCoreOccupancy.json",
         "HardwareInfo.jsonl",
-        "Occupancy.json",
         "PipeUtilization.csv",
         "summary.db",
         "summary.jsonl",
@@ -327,7 +327,7 @@ def assert_imported_fixture_files(output: Path):
     assert (output / "HardwareInfo.jsonl").read_bytes() == HARDWARE_INFO
     assert (output / "PipeUtilization.csv").read_bytes() == PIPE_CSV
     assert (output / "summary.jsonl").read_bytes() == SUMMARY
-    occupancy = json.loads((output / "Occupancy.json").read_text())
+    occupancy = json.loads((output / "AiCoreOccupancy.json").read_text())
     assert occupancy["status"] == "complete" and occupancy["traceEvents"]
     with sqlite3.connect(output / "summary.db") as database:
         assert database.execute("SELECT * FROM PipeUtilization").fetchall() == [(0, 75)]
@@ -350,22 +350,22 @@ def test_cli_recursively_packages_fixture_files(tmp_path):
     assert_no_temporary_report_files(work_directory)
     top = decode_rep(report.read_bytes())
     assert [entry.name for entry in top.entries] == [
+        "AiCoreOccupancy.json",
         "HardwareInfo.jsonl",
-        "Occupancy.json",
         "PipeUtilization.csv",
         "summary.db",
         "summary.jsonl",
     ]
     assert [entry.file_type for entry in top.entries] == [
-        TYPE_JSONL,
         TYPE_JSON,
+        TYPE_JSONL,
         TYPE_CSV,
         TYPE_SQLITE,
         TYPE_JSONL,
     ]
     assert top.entries[0].offset == HEAD.size + 5 * FILE_INFO.size
-    assert top.entries[0].payload == HARDWARE_INFO
-    occupancy = json.loads(top.entries[1].payload)
+    assert top.entries[1].payload == HARDWARE_INFO
+    occupancy = json.loads(top.entries[0].payload)
     assert top.entries[2].payload == PIPE_CSV
     assert occupancy["status"] == "complete" and occupancy["traceEvents"]
     assert top.entries[3].payload.startswith(b"SQLite format 3\0")

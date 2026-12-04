@@ -4,7 +4,7 @@
 
 <a name="simtwarpoccupancyjsonsimt-warp活动时间线"></a>
 
-`SimtWarpOccupancy.json`记录SIMT向量函数（VF）的调用窗口和Warp的活动区间。task和block的时间区间见[task与block占用时间线](occupancy.md)。
+`SimtWarpOccupancy.json`记录SIMT向量函数（VF）的调用窗口和Warp的活动区间。task和block的时间区间见[task与block占用时间线](aicore_occupancy.md)。
 
 ## 文件结构
 
@@ -62,7 +62,7 @@ VF窗口与已对齐的Warp事件共用`syscntOrigin`作为系统计数器原点
 
 未对齐的Warp显示在带`(local clock)`的轨道组中，以该子核最早的Warp起始时钟值为零点。有可用核频率时，Warp的本地偏移和`dur`均按核频率换算为微秒。`args.clock_frequency_source`为`current`或`rated`时，`args.clock_frequency_mhz`分别记录采用的当前或额定频率。该核的频率不可用时，`clock_frequency_source`为`unavailable_raw_ticks`，`ts`和`dur`保留为本地时钟tick。所有Warp事件均保留原始`start_time_raw`、`end_time_raw`和`duration_raw`。
 
-同一份报告内，可在公共时间轴上比较已对齐事件的`ts`。带`(local clock)`的轨道组应分别解读。`Occupancy.json`以各自Task起点归零，两份文件的`ts`各有自己的原点。
+同一份报告内，可在公共时间轴上比较已对齐事件的`ts`。带`(local clock)`的轨道组应分别解读。`AiCoreOccupancy.json`以各自Task起点归零，两份文件的`ts`各有自己的原点。
 
 ## 示例
 

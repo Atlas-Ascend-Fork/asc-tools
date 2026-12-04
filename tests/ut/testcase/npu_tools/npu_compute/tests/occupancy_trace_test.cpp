@@ -44,8 +44,8 @@ TEST(NpuComputeOccupancy, ExistingIpcCarriesJsonAndAllSections)
         "PipeUtilization",       "Memory",     "MemoryL0", "MemoryUB", "L2Cache", "Pipeline", "ArithmeticUtilization",
         "ResourceConflictRatio", "PmSampling", "Roofline"};
     EXPECT_EQ(ipc::DecodeConfig(ipc::EncodeConfig(config)).sections, config.sections);
-    EXPECT_EQ(ipc::ArtifactTypeForName("Occupancy.json"), ipc::ArtifactType::Json);
-    EXPECT_EQ(ipc::ArtifactTypeForName("collection-p123-0001/Occupancy.json"), ipc::ArtifactType::Json);
+    EXPECT_EQ(ipc::ArtifactTypeForName("AiCoreOccupancy.json"), ipc::ArtifactType::Json);
+    EXPECT_EQ(ipc::ArtifactTypeForName("collection-p123-0001/AiCoreOccupancy.json"), ipc::ArtifactType::Json);
 }
 
 #include "occupancy/occupancy_trace.h"

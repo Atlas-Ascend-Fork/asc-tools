@@ -35,21 +35,21 @@
 无所属Set时用短横线。移动表格行时保留已有锚点。
 -->
 
-| Section | 说明 | 所属Set | 支持的重放模式 |
-| :--- | :--- | :--- | :--- |
-| <a name="section-arithmeticutilization"></a> `ArithmeticUtilization` | Cube FP/INT指令数与Cube、Vector活跃周期占比。 | `basic`、`full` | `kernel`模式 |
-| <a name="section-communication"></a> `Communication` | 通信与计算时间线，以及通信耗时和计算通信重叠统计。 | - | `application`模式 |
-| <a name="section-l2cache"></a> `L2Cache` | L2 Cache访问数据。 | `basic`、`full` | `kernel`模式 |
-| <a name="section-memory"></a> `Memory` | 主存和片上存储访问数据。 | `basic`、`full` | `kernel`模式 |
-| <a name="section-memoryl0"></a> `MemoryL0` | L0存储访问数据。 | `basic`、`full` | `kernel`模式 |
-| <a name="section-memoryub"></a> `MemoryUB` | Unified Buffer访问数据。 | `basic`、`full` | `kernel`模式 |
-| <a name="section-occupancy"></a> `Occupancy` | SIMT Warp活动时间线，输出为`SimtWarpOccupancy.json`。 | `full` | `kernel`模式 |
-| <a name="section-pipeline"></a> `Pipeline` | 流水时间线数据，输出为`PipeTrace.json`。 | `basic`、`full` | `kernel`模式 |
-| <a name="section-pipeutilization"></a> `PipeUtilization` | 计算与流水线利用率数据，部分活跃带宽有[数据依赖](appendix/npu_compute_performance_data/pipe_utilization.md)。 | `basic`、`full` | `kernel`模式 |
-| <a name="section-pmsampling"></a> `PmSampling` | SIMT指令地址及各采样状态累计计数，另附反汇编和采样地址的函数及内联信息。 | `full` | `kernel`模式 |
-| <a name="section-resourceconflictratio"></a> `ResourceConflictRatio` | 流水等待率与Vector资源冲突率。 | `full` | `kernel`模式 |
-| <a name="section-roofline"></a> `Roofline` | 理论算力和带宽，以及Kernel计算量、访存量和耗时。 | `full` | `kernel`模式 |
-| <a name="section-sourcecounter"></a> `SourceCounter` | 指令执行次数、SIMT活跃线程次数、SIMT GM Pattern及SIMT/SIMD VF指令的UB Bank冲突。 | `full` | `kernel`模式 |
+| Section                                                              | 说明                                                                                                          | 所属Set         | 支持的重放模式    |
+| :------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ | :-------------- | :---------------- |
+| <a name="section-arithmeticutilization"></a> `ArithmeticUtilization` | Cube FP/INT指令数与Cube、Vector活跃周期占比。                                                                 | `basic`、`full` | `kernel`模式      |
+| <a name="section-communication"></a> `Communication`                 | 通信与计算时间线，以及通信耗时和计算通信重叠统计。                                                            | -               | `application`模式 |
+| <a name="section-l2cache"></a> `L2Cache`                             | L2 Cache访问数据。                                                                                            | `basic`、`full` | `kernel`模式      |
+| <a name="section-memory"></a> `Memory`                               | 主存和片上存储访问数据。                                                                                      | `basic`、`full` | `kernel`模式      |
+| <a name="section-memoryl0"></a> `MemoryL0`                           | L0存储访问数据。                                                                                              | `basic`、`full` | `kernel`模式      |
+| <a name="section-memoryub"></a> `MemoryUB`                           | Unified Buffer访问数据。                                                                                      | `basic`、`full` | `kernel`模式      |
+| <a name="section-occupancy"></a> `Occupancy`                         | SIMT Warp活动时间线，输出为`SimtWarpOccupancy.json`。                                                         | `full`          | `kernel`模式      |
+| <a name="section-pipeline"></a> `Pipeline`                           | 流水时间线数据，输出为`PipeTrace.json`。                                                                      | `basic`、`full` | `kernel`模式      |
+| <a name="section-pipeutilization"></a> `PipeUtilization`             | 计算与流水线利用率数据，部分活跃带宽有[数据依赖](appendix/npu_compute_performance_data/pipe_utilization.md)。 | `basic`、`full` | `kernel`模式      |
+| <a name="section-pmsampling"></a> `PmSampling`                       | SIMT指令地址及各采样状态累计计数，另附反汇编和采样地址的函数及内联信息。                                      | `full`          | `kernel`模式      |
+| <a name="section-resourceconflictratio"></a> `ResourceConflictRatio` | 流水等待率与Vector资源冲突率。                                                                                | `full`          | `kernel`模式      |
+| <a name="section-roofline"></a> `Roofline`                           | 理论算力和带宽，以及Kernel计算量、访存量和耗时。                                                              | `full`          | `kernel`模式      |
+| <a name="section-sourcecounter"></a> `SourceCounter`                 | 指令执行次数、SIMT活跃线程次数、SIMT GM Pattern及SIMT/SIMD VF指令的UB Bank冲突。                              | `full`          | `kernel`模式      |
 
 `Communication`不属于任何Set。
 
@@ -88,14 +88,14 @@ npu-compute [options] [--] <program> [program-arguments]
 npu-compute --import <report-file> [--export <directory>]
 ```
 
-| 占位符                  | 说明                                                                                                     |
-| :---------------------- | :------------------------------------------------------------------------------------------------------- |
-| `[options]`             | 工具选项，必须位于目标程序之前，见[选项](#选项)。                                                         |
-| `[--]`                        | 可选分隔符，放在目标程序前，用于分隔工具选项和目标程序及其参数。目标程序名称以`-`开头时必须添加。                                                                                    |
+| 占位符                | 说明                                                                                                   |
+| :-------------------- | :----------------------------------------------------------------------------------------------------- |
+| `[options]`           | 工具选项，必须位于目标程序之前，见[选项](#选项)。                                                      |
+| `[--]`                | 可选分隔符，放在目标程序前，用于分隔工具选项和目标程序及其参数。目标程序名称以`-`开头时必须添加。      |
 | `<program>`           | 目标程序，可以使用绝对路径、相对路径或命令名指定；使用命令名时，该程序必须能够通过`PATH`环境变量找到。 |
-| `[program-arguments]` | 原样传递给目标程序的参数。                                                                               |
+| `[program-arguments]` | 原样传递给目标程序的参数。                                                                             |
 | `<report-file>`       | 已有`.npu-rep`报告文件的路径。                                                                         |
-| `<directory>`         | 保存解包结果的已有目录。                                                                                 |
+| `<directory>`         | 保存解包结果的已有目录。                                                                               |
 
 目标程序后的所有内容均作为程序参数传递。
 
@@ -111,18 +111,18 @@ npu-compute --import <report-file> [--export <directory>]
 交付前对照CLI实现和测试核对命令、默认值和表格。
 -->
 
-| 选项格式 | 适用模式 | 可重复 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `-h`、`--help` | 全部 | 是 | 显示帮助信息。 |
-| `--list-sections` | 查询 | 否 | 列出支持的指标组名称。 |
-| `--list-sets` | 查询 | 否 | 列出`basic`、`full`及其包含的Section。 |
-| `--section <section-name>` | 采集 | 是 | 按名称选择指标组，区分大小写。可用名称见[性能指标](#性能指标)。 |
-| `--set <set-name>` | 采集 | 是 | 选择指标组集合：`basic`或`full`，区分大小写，默认`basic`。等价于分别用`--section`选择集合中的各指标组。 |
-| `--replay-mode <mode>` | 采集 | 否 | 支持`kernel`模式和`application`模式，默认为`kernel`模式。详见[重放模式](#重放模式)。 |
-| `--no-pack` | 采集 | 否 | 不打包`.npu-rep`，直接输出原始结果。 |
-| `--cache-control <mode>` | 采集 | 否 | [控制L2缓存](#控制l2缓存)，可选`all`或`none`，默认`none`。仅适用于`kernel`模式。 |
-| `-i <report-file>`、`--import <report-file>` | 解包 | 否 | 解包指定的`.npu-rep`报告。 |
-| `-o <output-path>`、`--export <output-path>` | 采集、解包 | 否 | 指定输出位置。可用路径见[输出路径规则](#输出路径规则)。 |
+| 选项格式                                     | 适用模式   | 可重复 | 说明                                                                                                    |
+| :------------------------------------------- | :--------- | :----- | :------------------------------------------------------------------------------------------------------ |
+| `-h`、`--help`                               | 全部       | 是     | 显示帮助信息。                                                                                          |
+| `--list-sections`                            | 查询       | 否     | 列出支持的指标组名称。                                                                                  |
+| `--list-sets`                                | 查询       | 否     | 列出`basic`、`full`及其包含的Section。                                                                  |
+| `--section <section-name>`                   | 采集       | 是     | 按名称选择指标组，区分大小写。可用名称见[性能指标](#性能指标)。                                         |
+| `--set <set-name>`                           | 采集       | 是     | 选择指标组集合：`basic`或`full`，区分大小写，默认`basic`。等价于分别用`--section`选择集合中的各指标组。 |
+| `--replay-mode <mode>`                       | 采集       | 否     | 支持`kernel`模式和`application`模式，默认为`kernel`模式。详见[重放模式](#重放模式)。                    |
+| `--no-pack`                                  | 采集       | 否     | 不打包`.npu-rep`，直接输出原始结果。                                                                    |
+| `--cache-control <mode>`                     | 采集       | 否     | [控制L2缓存](#控制l2缓存)，可选`all`或`none`，默认`none`。仅适用于`kernel`模式。                        |
+| `-i <report-file>`、`--import <report-file>` | 解包       | 否     | 解包指定的`.npu-rep`报告。                                                                              |
+| `-o <output-path>`、`--export <output-path>` | 采集、解包 | 否     | 指定输出位置。可用路径见[输出路径规则](#输出路径规则)。                                                 |
 
 组合规则：
 
@@ -182,7 +182,7 @@ L2缓存清理接口不可用时，工具跳过清理并继续采集。接口返
 npu-compute ./application
 ```
 
-默认采集同时生成task与block占用时间线文件`Occupancy.json`。
+默认采集同时生成task与block占用时间线文件`AiCoreOccupancy.json`。
 
 采集Memory和PipeUtilization指标组：
 
@@ -284,7 +284,7 @@ npu-compute: directory= <parent-directory>/report_<timestamp-ms>_<8-lowercase-he
 
 注意：强制结束进程可能留下不完整目录。当采集任务中存在部分文件采集失败时，仅删除无效文件，保留其他有效文件。
 
-`summary.db`依赖环境中的SQLite动态库。生成失败时，终端会提示原因，工具仍保留其他有效结果。`Occupancy.json`单独生成失败时，工具记录告警并保留其他有效结果。
+`summary.db`依赖环境中的SQLite动态库。生成失败时，终端会提示原因，工具仍保留其他有效结果。`AiCoreOccupancy.json`单独生成失败时，工具记录告警并保留其他有效结果。
 
 ## 查看报告
 
@@ -300,19 +300,19 @@ npu-compute: directory= <parent-directory>/report_<timestamp-ms>_<8-lowercase-he
 
 报告可包含以下文件：
 
-| 文件 | Section | 重放模式 | 内容 |
-| :--- | :--- | :--- | :--- |
-| [`app_communication_summary.jsonl`](appendix/npu_compute_performance_data/app_communication_summary.md) | `Communication` | `application`模式 | 各设备的计算耗时、通信耗时和重叠时长。识别到设备时生成。 |
-| [`CommunicationTrace.json`](appendix/npu_compute_performance_data/communication_trace.md) | `Communication` | `application`模式 | 通信与计算时间线，采用Chrome Trace格式。 |
-| [`HardwareInfo.jsonl`](appendix/npu_compute_performance_data/hardware_info.md) | 任意支持的Section | `kernel`模式、`application`模式 | 主机和NPU硬件信息。 |
-| `objdump.txt` | `PmSampling`或`SourceCounter` | `kernel`模式 | 原始算子程序的反汇编。同时选择两个Section时共用一份文件。使用`-lineinfo`编译时可显示源码行号。 |
-| <a name="task与block占用时间线"></a> `Occupancy.json` | 任意`kernel`模式的Section | `kernel`模式 | [task与block占用时间线](appendix/npu_compute_performance_data/occupancy.md)，采用Chrome Trace格式，保留重放标识和原始系统计数器值。 |
-| [`PipeTrace.json`](appendix/npu_compute_performance_data/pipe_trace.md) | `Pipeline` | `kernel`模式 | 流水活动时间线，采用Chrome Trace格式。 |
-| `SimtWarpOccupancy.json` | `Occupancy` | `kernel`模式 | [SIMT Warp活动时间线](appendix/npu_compute_performance_data/simt_warp_occupancy.md)，采用Chrome Trace格式。采集到有效Warp记录时生成。 |
-| <a name="sqlite数据库"></a> `summary.db` | 生成CSV的Section，或`PmSampling`、`SourceCounter` | `kernel`模式 | 按表保存性能数据。有效CSV的数据成功写入数据库，或完成`PmSampling`、`SourceCounter`任一项采集时生成。所含数据表见[性能数据库](appendix/npu_compute_performance_data/summary_db.md)。 |
-| `summary.jsonl` | 任意支持的Section | `kernel`模式、`application`模式 | `kernel`模式记录性能汇总、[性能提示](appendix/npu_compute_performance_data/summary_jsonl.md#performancehints)和算子概览。`application`模式为每次名称和设备可确定的成功核函数调用各生成一份[基础摘要](appendix/npu_compute_performance_data/summary_jsonl.md#逐kernel基础摘要)。 |
-| `symbolizer.json` | `PmSampling` | `kernel`模式 | 采样地址对应的函数和内联调用信息。 |
-| [`<Section-name>.csv`](appendix/npu_compute_performance_data/npu_compute_performance_data.md#section-csv文件) | `ArithmeticUtilization`、`L2Cache`、`Memory`、`MemoryL0`、`MemoryUB`、`PipeUtilization`、`ResourceConflictRatio` | `kernel`模式 | 对应Section的指标数据。采集到指标数据时生成。 |
+| 文件                                                                                                          | Section                                                                                                          | 重放模式                        | 内容                                                                                                                                                                                                                                                                            |
+| :------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------------- | :------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`app_communication_summary.jsonl`](appendix/npu_compute_performance_data/app_communication_summary.md)       | `Communication`                                                                                                  | `application`模式               | 各设备的计算耗时、通信耗时和重叠时长。识别到设备时生成。                                                                                                                                                                                                                        |
+| [`CommunicationTrace.json`](appendix/npu_compute_performance_data/communication_trace.md)                     | `Communication`                                                                                                  | `application`模式               | 通信与计算时间线，采用Chrome Trace格式。                                                                                                                                                                                                                                        |
+| [`HardwareInfo.jsonl`](appendix/npu_compute_performance_data/hardware_info.md)                                | 任意支持的Section                                                                                                | `kernel`模式、`application`模式 | 主机和NPU硬件信息。                                                                                                                                                                                                                                                             |
+| `objdump.txt`                                                                                                 | `PmSampling`或`SourceCounter`                                                                                    | `kernel`模式                    | 原始算子程序的反汇编。同时选择两个Section时共用一份文件。使用`-lineinfo`编译时可显示源码行号。                                                                                                                                                                                  |
+| <a name="task与block占用时间线"></a> `AiCoreOccupancy.json`                                                   | 任意`kernel`模式的Section                                                                                        | `kernel`模式                    | [task与block占用时间线](appendix/npu_compute_performance_data/aicore_occupancy.md)，采用Chrome Trace格式，保留重放标识和原始系统计数器值。                                                                                                                                             |
+| [`PipeTrace.json`](appendix/npu_compute_performance_data/pipe_trace.md)                                       | `Pipeline`                                                                                                       | `kernel`模式                    | 流水活动时间线，采用Chrome Trace格式。                                                                                                                                                                                                                                          |
+| `SimtWarpOccupancy.json`                                                                                      | `Occupancy`                                                                                                      | `kernel`模式                    | [SIMT Warp活动时间线](appendix/npu_compute_performance_data/simt_warp_occupancy.md)，采用Chrome Trace格式。采集到有效Warp记录时生成。                                                                                                                                           |
+| <a name="sqlite数据库"></a> `summary.db`                                                                      | 生成CSV的Section，或`PmSampling`、`SourceCounter`                                                                | `kernel`模式                    | 按表保存性能数据。有效CSV的数据成功写入数据库，或完成`PmSampling`、`SourceCounter`任一项采集时生成。所含数据表见[性能数据库](appendix/npu_compute_performance_data/summary_db.md)。                                                                                             |
+| `summary.jsonl`                                                                                               | 任意支持的Section                                                                                                | `kernel`模式、`application`模式 | `kernel`模式记录性能汇总、[性能提示](appendix/npu_compute_performance_data/summary_jsonl.md#performancehints)和算子概览。`application`模式为每次名称和设备可确定的成功核函数调用各生成一份[基础摘要](appendix/npu_compute_performance_data/summary_jsonl.md#逐kernel基础摘要)。 |
+| `symbolizer.json`                                                                                             | `PmSampling`                                                                                                     | `kernel`模式                    | 采样地址对应的函数和内联调用信息。                                                                                                                                                                                                                                              |
+| [`<Section-name>.csv`](appendix/npu_compute_performance_data/npu_compute_performance_data.md#section-csv文件) | `ArithmeticUtilization`、`L2Cache`、`Memory`、`MemoryL0`、`MemoryUB`、`PipeUtilization`、`ResourceConflictRatio` | `kernel`模式                    | 对应Section的指标数据。采集到指标数据时生成。                                                                                                                                                                                                                                   |
 
 `Pipeline` Section基于采样机制生成流水图，与用户启用的核数无直接关系；即使启用全部核，流水图最多展示6个采样Group的数据。
 
@@ -353,7 +353,7 @@ npu-compute --import ./reports/profile.npu-rep --export ./restored
 <结果目录>/
 ├── HardwareInfo.jsonl       // 主机和NPU硬件信息
 ├── Memory.csv               // Memory指标
-├── Occupancy.json           // task与block占用时间线
+├── AiCoreOccupancy.json           // task与block占用时间线
 ├── summary.db               // 性能数据库
 └── summary.jsonl            // 性能汇总、性能提示和算子概览
 ```

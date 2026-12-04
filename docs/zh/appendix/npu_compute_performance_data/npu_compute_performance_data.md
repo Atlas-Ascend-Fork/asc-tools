@@ -30,7 +30,7 @@
   - <a name="cpu-information"></a>[CPU Information](hardware_info.md#cpu-information)。
   - <a name="ai-core-information"></a>[AI Core Information](hardware_info.md#ai-core-information)。
   - <a name="memory-information"></a>[Memory Information](hardware_info.md#memory-information)。
-- <a name="task与block占用时间线"></a>[`Occupancy.json`](occupancy.md)记录task与block占用时间线。
+- <a name="task与block占用时间线"></a>[`AiCoreOccupancy.json`](aicore_occupancy.md)记录task与block占用时间线。
 - <a name="pipeline流水时间线"></a>[`PipeTrace.json`](pipe_trace.md)记录采样流水的忙碌区间。
   - <a name="顶层字段"></a>[文件结构](pipe_trace.md#文件结构)。
   - <a name="事件字段"></a>[事件字段](pipe_trace.md#事件字段)。

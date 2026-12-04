@@ -157,9 +157,9 @@ void CheckReportContents(const boost::filesystem::path& report)
     std::string error;
     ASSERT_TRUE(ReadImportedProfileResults(report, &results, &error));
     ASSERT_TRUE(results.size() == 5U);
-    ASSERT_TRUE(results[0].name == "HardwareInfo.jsonl");
-    ASSERT_TRUE(results[1].name == "Occupancy.json");
-    ASSERT_TRUE(results[1].type == npucompute::cli::NpuRepFileType::Json);
+    ASSERT_TRUE(results[0].name == "AiCoreOccupancy.json");
+    ASSERT_TRUE(results[0].type == npucompute::cli::NpuRepFileType::Json);
+    ASSERT_TRUE(results[1].name == "HardwareInfo.jsonl");
     ASSERT_TRUE(results[2].name == "PipeUtilization.csv");
     ASSERT_TRUE(results[3].name == "summary.db");
     ASSERT_TRUE(results[3].type == npucompute::cli::NpuRepFileType::Sqlite);
