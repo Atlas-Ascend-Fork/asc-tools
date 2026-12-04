@@ -1852,7 +1852,8 @@ bool Initcheck::AnalysisComplete() const
 std::string Initcheck::Summary() const
 {
     std::ostringstream output;
-    output << "tool=initcheck errors=" << stats_.errors << " warnings=" << stats_.warnings
+    output << "tool=initcheck errors=" << stats_.errors
+           << " warnings=" << (stats_.warnings + analysis_->Ambiguities().size())
            << " analysis_complete=" << (AnalysisComplete() ? "true" : "false")
            << " register_writes=" << stats_.registerWrites << " malformed_events=" << stats_.malformedEvents
            << " failed_launches=" << stats_.failedLaunches

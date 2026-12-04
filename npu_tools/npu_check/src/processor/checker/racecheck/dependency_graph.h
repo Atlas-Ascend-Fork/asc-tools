@@ -31,6 +31,16 @@ struct DependencyGraph {
           graph(limits.GraphEdgeBudget(), limits.ReachabilityQueryWorkBudget(), limits.ReachabilityCacheEntryBudget())
     {}
 
+    uint32_t expectedAicCount = 0;
+    uint32_t expectedAivCount = 0;
+    struct AmbiguousNotification {
+        uint64_t flag = 0;
+        std::set<uint64_t> sets;
+        std::set<uint64_t> waits;
+        std::vector<std::pair<uint64_t, uint64_t>> assumedPairs;
+        std::string locations;
+    };
+    std::vector<AmbiguousNotification> ambiguities;
     uint64_t warnings = 0;
     RangeStoragePool rangeStorage;
     HappensBeforeGraph graph;
