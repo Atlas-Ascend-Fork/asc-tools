@@ -6,14 +6,18 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+#include "acl/acl_rt.h"
 #include "acl_san/aclsan_api.h"
 #include "checker/initcheck.h"
+#include "checker/memory_analysis.h"
 #include "checker/memcheck.h"
+#include "checker/sync_ledger.h"
 #include "device_instr/common/instruction_id.h"
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <memory>
 #include <tuple>
 
 namespace npucheck {
@@ -75,9 +79,29 @@ void FinishReplay(Initcheck& checker, CheckerReportList& reports, uint64_t id = 
 
 class InitcheckHostWriteTest : public ::testing::Test {
 protected:
+    explicit InitcheckHostWriteTest(bool managed = false)
+        : analysis(std::make_shared<MemoryAnalysis>(managed)), checker(analysis)
+    {}
+
+    const std::shared_ptr<MemoryAnalysis> analysis;
     Initcheck checker;
     CheckerReportList reports;
     static constexpr uint64_t base = 0x100000;
+    static constexpr uint64_t launchId = 11;
+
+    bool Send(AclsanCallbackDomain domain, AclsanCallbackId id, const void* data)
+    {
+        if (!analysis->Managed()) {
+            return checker.OnCallback(domain, id, data, reports);
+        }
+        bool accepted = false;
+        if (analysis->BeginCallback(domain, id, data)) {
+            accepted = checker.OnCallback(domain, id, data, reports);
+        }
+        analysis->EndCallback();
+        return accepted;
+    }
+
     void SetUp() override
     {
         AclsanResourceData alloc{};
@@ -88,7 +112,7 @@ protected:
         alloc.memorySpace = ACLSAN_MEMORY_SPACE_DEVICE;
         alloc.deviceId = 2;
         alloc.resourceId = 1;
-        ASSERT_TRUE(checker.OnCallback(ACLSAN_CB_DOMAIN_RESOURCE, ACLSAN_CBID_RESOURCE_MEMORY_ALLOC, &alloc, reports));
+        ASSERT_TRUE(Send(ACLSAN_CB_DOMAIN_RESOURCE, ACLSAN_CBID_RESOURCE_MEMORY_ALLOC, &alloc));
     }
     bool Write(uint64_t bytes, int result = 0, uint32_t device = 2)
     {
@@ -106,7 +130,7 @@ protected:
         AclsanLaunchData launch{};
         launch.common.version = ACLSAN_API_VERSION;
         launch.common.size = sizeof(launch);
-        launch.launchId = 11;
+        launch.launchId = launchId;
         launch.stream = stream;
         ASSERT_TRUE(target.OnCallback(ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL, &launch, output));
     }
@@ -116,8 +140,8 @@ protected:
     static void Complete(Initcheck& target, CheckerReportList& output, void* stream = nullptr)
     {
         AclsanOperatorExecutionData completion{};
-        completion.common = {ACLSAN_API_VERSION, sizeof(completion), nullptr, 0, 11};
-        completion.launchId = 11;
+        completion.common = {ACLSAN_API_VERSION, sizeof(completion), nullptr, 0, launchId};
+        completion.launchId = launchId;
         completion.stream = stream;
         ASSERT_TRUE(target.OnCallback(
             ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE, &completion, output));
@@ -217,9 +241,19 @@ TEST_F(InitcheckHostWriteTest, WriteDuringPendingLaunchDoesNotRetroactivelyIniti
 class CrossCoreInitcheckReplayTest : public InitcheckHostWriteTest,
                                      public ::testing::WithParamInterface<std::tuple<uint32_t, bool>> {
 protected:
+    CrossCoreInitcheckReplayTest() : InitcheckHostWriteTest(std::get<0>(GetParam()) == ACLSAN_DEVICE_SYNC_MODE_GLOBAL)
+    {}
+
+    static constexpr uint32_t globalWriterCore = 72;
+
     AclsanDeviceMemoryAccessData Memory(uint64_t id, uint32_t physical, bool cube, bool write, uint64_t bytes = 128)
     {
         auto data = Access(1000 * (physical + 1) + id, 0, 100U + physical);
+        if (analysis->Managed()) {
+            constexpr uint32_t writerBlock = 0;
+            constexpr uint32_t readerBlock = 1;
+            data.header.executor.blockId = physical == globalWriterCore ? writerBlock : readerBlock;
+        }
         data.header.executor.phyCoreId = physical;
         data.header.executor.blockType =
             cube ? ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE : ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR;
@@ -247,11 +281,12 @@ protected:
         data.action = set ? ACLSAN_DEVICE_SYNC_ACTION_SET : ACLSAN_DEVICE_SYNC_ACTION_WAIT;
         data.scope = ACLSAN_DEVICE_SYNC_SCOPE_CORE;
         data.srcPipe = data.dstPipe = data.header.pipeline;
-        data.mode = set || mode == 4 ? mode : 0;
+        data.mode = set || mode == ACLSAN_DEVICE_SYNC_MODE_SINGLE_AIV ? mode : ACLSAN_DEVICE_SYNC_MODE_GLOBAL;
         data.objectId = flag;
         if (std::get<1>(GetParam())) {
             data.header.sourceKind = ACLSAN_DEVICE_SOURCE_CROSS_CORE_SYNC;
-            data.syncKind = mode == 4 ? ACLSAN_DEVICE_SYNC_KIND_INTRA_BLOCK : ACLSAN_DEVICE_SYNC_KIND_CROSS_CORE;
+            data.syncKind = mode == ACLSAN_DEVICE_SYNC_MODE_SINGLE_AIV ? ACLSAN_DEVICE_SYNC_KIND_INTRA_BLOCK :
+                                                                         ACLSAN_DEVICE_SYNC_KIND_CROSS_CORE;
             data.scope = ACLSAN_DEVICE_SYNC_SCOPE_DEVICE;
             if (set) {
                 data.dstPipe = 0;
@@ -259,31 +294,77 @@ protected:
                 data.srcPipe = 0;
                 data.mode = 0; // The new WAIT callback does not carry the SET mode.
             }
+        } else if (mode == ACLSAN_DEVICE_SYNC_MODE_GLOBAL) {
+            // Legacy SET and WAIT carry both pipes so the ledger can pair them on each core.
+            data.srcPipe = ACLSAN_DEVICE_PIPE_MTE3;
+            data.dstPipe = ACLSAN_DEVICE_PIPE_MTE2;
         }
-        ASSERT_TRUE(Dispatch(checker, ACLSAN_CBID_DEVICE_SYNC, &data, reports));
+        ASSERT_TRUE(Send(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SYNC, &data));
+    }
+
+    void LaunchReplay()
+    {
+        constexpr uint32_t globalVectorCoreCount = 2;
+        AclsanLaunchData launch{};
+        launch.common = {ACLSAN_API_VERSION, sizeof(launch)};
+        launch.launchId = launchId;
+        if (analysis->Managed()) {
+            launch.numBlocks = globalVectorCoreCount;
+        }
+        ASSERT_TRUE(Send(ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL, &launch));
+        if (analysis->Managed()) {
+            LaunchTopology topology{};
+            topology.kernelType = ACL_KERNEL_TYPE_VECTOR;
+            topology.kernelTypeValid = true;
+            topology.groupCount = launch.numBlocks;
+            topology.groupCountValid = true;
+            const auto normalized = SyncLedger::NormalizeTopology(topology);
+            analysis->Get(launchId).expectedAivCount = normalized.expectedAivCount;
+            analysis->Synchronization()->OnKernelLaunch(launchId, topology);
+        }
     }
 
     void Replay(uint64_t writtenBytes, bool matchingFlag = true)
     {
-        Launch();
+        ASSERT_NO_FATAL_FAILURE(LaunchReplay());
         const auto mode = std::get<0>(GetParam());
-        const bool cubeWriter = mode == 4;
-        const uint32_t writer = cubeWriter ? 0 : (mode == 0 ? 72 : 18);
-        const uint32_t reader = mode == 2 ? 0 : (mode == 0 ? 18 : 19);
-        const auto read = Memory(4, reader, mode == 2, false);
+        constexpr uint32_t cubeCore = 0;
+        constexpr uint32_t firstVectorCore = 18;
+        constexpr uint32_t secondVectorCore = 19;
+        constexpr uint64_t writeSequence = 1;
+        constexpr uint64_t setSequence = 2;
+        constexpr uint64_t waitSequence = 3;
+        constexpr uint64_t readSequence = 4;
+        constexpr uint64_t syncFlag = 8;
+        constexpr uint64_t mismatchedFlag = 9;
+        constexpr uint64_t secondVectorFlag = 24;
+        const bool global = mode == ACLSAN_DEVICE_SYNC_MODE_GLOBAL;
+        const bool cubeWriter = mode == ACLSAN_DEVICE_SYNC_MODE_SINGLE_AIV;
+        const bool cubeReader = mode == ACLSAN_DEVICE_SYNC_MODE_GROUP_AIC_AIV;
+        const uint32_t vectorWriter = global ? globalWriterCore : firstVectorCore;
+        const uint32_t vectorReader = global ? firstVectorCore : secondVectorCore;
+        const uint32_t writer = cubeWriter ? cubeCore : vectorWriter;
+        const uint32_t reader = cubeReader ? cubeCore : vectorReader;
+        const auto read = Memory(readSequence, reader, cubeReader, false);
         // Deliver the consumer first: callback order must not establish visibility.
-        ASSERT_TRUE(Dispatch(checker, ACLSAN_CBID_DEVICE_MEMORY_ACCESS, &read, reports));
-        Flag(3, reader, mode == 2, false, matchingFlag ? 8 : 9);
-        Flag(2, writer, cubeWriter, true, cubeWriter ? 24 : 8);
-        if (mode != 4) {
+        ASSERT_TRUE(Send(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_MEMORY_ACCESS, &read));
+        Flag(setSequence, writer, cubeWriter, true, cubeWriter ? secondVectorFlag : syncFlag);
+        if (!cubeWriter) {
             // Global/group notification requires every active Vector participant.
-            Flag(2, mode == 2 ? 19 : reader, false, true, 8);
+            Flag(setSequence, cubeReader ? secondVectorCore : reader, false, true, syncFlag);
         }
-        if (writtenBytes) {
-            const auto write = Memory(1, writer, cubeWriter, true, writtenBytes);
-            ASSERT_TRUE(Dispatch(checker, ACLSAN_CBID_DEVICE_MEMORY_ACCESS, &write, reports));
+        Flag(waitSequence, reader, cubeReader, false, matchingFlag ? syncFlag : mismatchedFlag);
+        if (global) {
+            Flag(waitSequence, writer, false, false, syncFlag);
         }
-        Complete();
+        if (writtenBytes != 0) {
+            const auto write = Memory(writeSequence, writer, cubeWriter, true, writtenBytes);
+            ASSERT_TRUE(Send(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_MEMORY_ACCESS, &write));
+        }
+        AclsanOperatorExecutionData completion{};
+        completion.common = {ACLSAN_API_VERSION, sizeof(completion), nullptr, 0, launchId};
+        completion.launchId = launchId;
+        ASSERT_TRUE(Send(ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE, &completion));
     }
 };
 

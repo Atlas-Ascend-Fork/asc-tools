@@ -13,6 +13,7 @@
 #include "checker/initcheck_report.h"
 #include "checker/memory_access_layout.h"
 #include "checker/memory_access_mode.h"
+#include "diagnostic/report_renderer.h"
 #include "device_instr/common/instruction_id.h"
 #include "npu_tool_log.h"
 
@@ -1837,6 +1838,29 @@ void Initcheck::Finalize([[maybe_unused]] CheckerReportList& reports)
 {
     if (!pendingLaunchStreams_.empty() || !pendingMemoryAccesses_.empty())
         memoryInvalid_ = true;
+}
+
+std::string Initcheck::FinalizeReport(std::vector<ReportRecord>& records)
+{
+    const bool orderUncertain = replayFailures_.count("unordered_initialization") != 0 ||
+                                replayFailures_.count("ambiguous_cross_core_notification_order") != 0 ||
+                                replayFailures_.count("cross_stream_initialization_unknown") != 0 ||
+                                replayFailures_.count("physical_block_order_unknown") != 0;
+    if (!orderUncertain) {
+        return {};
+    }
+
+    // Another launch can establish the uncertainty after earlier reports were collected.
+    for (auto& record : records) {
+        if (record.key.tool == ReportTool::INITCHECK && record.severity == ReportSeverity::ERROR) {
+            record.severity = ReportSeverity::WARNING;
+        }
+    }
+    stats_.warnings += stats_.errors;
+    stats_.errors = 0;
+    return "npu_check WARNING: Initcheck analysis is incomplete because it could not determine the order of memory "
+           "reads and writes. Results may be inaccurate. "
+           "Rerun with \"--tool racecheck\" to check for data races.\n";
 }
 
 bool Initcheck::HasErrors() const { return stats_.errors != 0; }

@@ -360,7 +360,7 @@ void UdsServer::SendInitializationError(npucheck::ipc::ErrorDomain domain, uint1
         ignored);
 }
 
-void UdsServer::SendError(npucheck::ipc::ErrorDomain domain, uint16_t code, const std::string& message) noexcept
+void UdsServer::SendError(npucheck::ipc::ErrorDomain domain, uint16_t code, std::string_view message) noexcept
 {
     try {
         if (clientFd_ < 0) {
@@ -371,7 +371,7 @@ void UdsServer::SendError(npucheck::ipc::ErrorDomain domain, uint16_t code, cons
         StopPublisher();
         std::string ignored;
         (void)SendSynchronous(
-            npucheck::ipc::MessageType::ERROR, npucheck::ipc::EncodeError({domain, code, message}), 0,
+            npucheck::ipc::MessageType::ERROR, npucheck::ipc::EncodeError({domain, code, std::string(message)}), 0,
             npucheck::ipc::DeadlineAfterMs(RESULT_SEND_TIMEOUT_MS), ignored);
     } catch (...) {
         return;
@@ -379,7 +379,8 @@ void UdsServer::SendError(npucheck::ipc::ErrorDomain domain, uint16_t code, cons
 }
 
 bool UdsServer::SendResult(
-    const std::string& report, bool hasErrors, bool truncated, std::string& error, bool analysisComplete)
+    const std::string& report, bool hasErrors, bool truncated, std::string& error, bool analysisComplete,
+    bool hasAnalysisNotice)
 {
     // 实时诊断与 Result 共用同一条连接和同一个发送序号。publisher 线程还活着时，两个
     // 分片之间随时可能被插入一帧 DIAGNOSTIC_STREAM —— 接收端按 MORE 位拼接，插进来的
@@ -414,6 +415,9 @@ bool UdsServer::SendResult(
             }
             if (!analysisComplete) {
                 flags |= npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE;
+                if (hasAnalysisNotice) {
+                    flags |= npucheck::ipc::FLAG_ANALYSIS_NOTICE;
+                }
             }
         }
         const auto begin = report.begin() + static_cast<std::ptrdiff_t>(offset);

@@ -19,6 +19,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -39,12 +40,13 @@ public:
     // 握手阶段的失败。domain/code 见 wire_protocol.h，供 CLI 记结构化日志；message 只供人读。
     void SendInitializationError(npucheck::ipc::ErrorDomain domain, uint16_t code, const std::string& message);
     // Ready 之后的失败。与 Result 互斥，发出后不再发任何 Result 分片。
-    void SendError(npucheck::ipc::ErrorDomain domain, uint16_t code, const std::string& message) noexcept;
+    void SendError(npucheck::ipc::ErrorDomain domain, uint16_t code, std::string_view message) noexcept;
     // 把整份报告作为一个 Result 分片序列发出。除末帧外都置 npucheck::ipc::FLAG_MORE，hasErrors 与
     // truncated 只体现在末帧上。内部会先停掉 publisher 线程，保证分片之间不被插入
     // 实时诊断帧。
     bool SendResult(
-        const std::string& report, bool hasErrors, bool truncated, std::string& error, bool analysisComplete = true);
+        const std::string& report, bool hasErrors, bool truncated, std::string& error, bool analysisComplete = true,
+        bool hasAnalysisNotice = false);
     // 排空实时诊断队列并结束 publisher 线程。调用方需要在统计"丢弃了多少消息"之前
     // 先调它，否则拿到的是尚未落定的中间值。可重复调用。
     void StopPublisher();

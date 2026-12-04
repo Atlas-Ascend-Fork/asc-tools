@@ -8,7 +8,9 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "acl/acl_rt.h"
 #include "acl_san/aclsan_cbdata_operator.h"
+#include "checker/memory_analysis.h"
 #include "checker/racecheck.h"
 #include "diagnostic/report_renderer.h"
 #include "checker/racecheck_reports.h"
@@ -17,6 +19,7 @@
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <random>
 
 namespace npucheck {
@@ -112,48 +115,69 @@ AclsanDeviceVfData VfCompletion(uint64_t parent, uint32_t accessCount)
     return completion;
 }
 struct Harness {
+    enum class AnalysisMode { STANDALONE, MANAGED };
+
     std::shared_ptr<MemoryAnalysis> analysis;
     Racechecker checker;
     CheckerReportList reports;
     std::vector<std::pair<uint64_t, void*>> pendingLaunches;
-    explicit Harness(race::Limits limits = {})
-        : analysis(std::make_shared<MemoryAnalysis>(false, limits)), checker(limits, analysis)
+    explicit Harness(race::Limits limits = {}, AnalysisMode mode = AnalysisMode::STANDALONE)
+        : analysis(std::make_shared<MemoryAnalysis>(mode == AnalysisMode::MANAGED, limits)), checker(limits, analysis)
     {
         Launch(1);
     }
+    bool Send(AclsanCallbackDomain domain, AclsanCallbackId id, const void* data)
+    {
+        if (!analysis->Managed()) {
+            return checker.OnCallback(domain, id, data, reports);
+        }
+        bool accepted = false;
+        if (analysis->BeginCallback(domain, id, data)) {
+            accepted = checker.OnCallback(domain, id, data, reports);
+        }
+        analysis->EndCallback();
+        return accepted;
+    }
     void Launch(uint64_t id, void* stream = nullptr)
     {
+        constexpr uint32_t logicalGroupCount = 2;
+        constexpr uint32_t cubeCoresPerGroup = 1;
+        constexpr uint32_t vectorCoresPerGroup = 2;
         AclsanLaunchData l{};
         l.common.version = ACLSAN_API_VERSION;
         l.common.size = sizeof(l);
         l.launchId = id;
         l.stream = stream;
-        ASSERT_TRUE(checker.OnCallback(ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL, &l, reports));
-        constexpr uint32_t MIX_KERNEL_TYPE = 3;
+        l.numBlocks = logicalGroupCount;
+        ASSERT_TRUE(Send(ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL, &l));
         LaunchTopology topology{};
-        topology.kernelType = MIX_KERNEL_TYPE;
+        topology.kernelType = ACL_KERNEL_TYPE_MIX;
         topology.kernelTypeValid = true;
-        topology.aicRatio = 1;
-        topology.aivRatio = 2;
+        topology.aicRatio = cubeCoresPerGroup;
+        topology.aivRatio = vectorCoresPerGroup;
         topology.ratioValid = true;
-        topology.groupCount = 2;
+        topology.groupCount = logicalGroupCount;
         topology.groupCountValid = true;
         analysis->Synchronization()->OnKernelLaunch(id, topology, stream);
+        if (analysis->Managed()) {
+            const auto normalized = SyncLedger::NormalizeTopology(topology);
+            auto& launch = analysis->Get(id);
+            launch.expectedAicCount = normalized.expectedAicCount;
+            launch.expectedAivCount = normalized.expectedAivCount;
+        }
         pendingLaunches.emplace_back(id, stream);
     }
     void Add(const AclsanDeviceMemoryAccessData& a)
     {
-        ASSERT_TRUE(
-            checker.OnCallback(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_MEMORY_ACCESS, &a, reports));
+        ASSERT_TRUE(Send(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_MEMORY_ACCESS, &a));
     }
     void Add(const AclsanDeviceSyncData& a)
     {
-        ASSERT_TRUE(checker.OnCallback(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SYNC, &a, reports));
+        ASSERT_TRUE(Send(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SYNC, &a));
     }
     void Add(const AclsanDeviceBarrierData& a)
     {
-        ASSERT_TRUE(
-            checker.OnCallback(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_PIPE_BARRIER, &a, reports));
+        ASSERT_TRUE(Send(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_PIPE_BARRIER, &a));
     }
     void Sync(void* stream = nullptr, int result = 0)
     {
@@ -169,9 +193,8 @@ struct Harness {
                 completion.launchId = it->first;
                 completion.stream = stream;
                 frontier = std::max(frontier, completion.launchId);
-                ASSERT_TRUE(checker.OnCallback(
-                    ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE, &completion,
-                    reports));
+                ASSERT_TRUE(
+                    Send(ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE, &completion));
                 it = pendingLaunches.erase(it);
             }
         }
@@ -181,8 +204,7 @@ struct Harness {
         s.common.result = result;
         s.common.correlationId = frontier;
         s.stream = stream;
-        ASSERT_TRUE(
-            checker.OnCallback(ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END, &s, reports));
+        ASSERT_TRUE(Send(ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END, &s));
     }
 };
 
@@ -792,8 +814,9 @@ AclsanDeviceSyncData CrossSync(uint64_t seq, uint32_t physical, bool cube, bool 
 
 TEST(RacecheckTest, CrossMode1AndGlobalMode0KeepPhysicalGroupsDistinct)
 {
-    for (uint32_t mode : {0U, 1U}) {
-        Harness h;
+    for (const auto mode : {ACLSAN_DEVICE_SYNC_MODE_GLOBAL, ACLSAN_DEVICE_SYNC_MODE_GROUP_AIV}) {
+        const bool global = mode == ACLSAN_DEVICE_SYNC_MODE_GLOBAL;
+        Harness h({}, global ? Harness::AnalysisMode::MANAGED : Harness::AnalysisMode::STANDALONE);
         h.Add(CrossMemory(1, 18, false, true));
         for (uint32_t physical : {18U, 19U, 72U, 73U}) {
             h.Add(CrossSync(2, physical, false, true, mode));
@@ -802,7 +825,9 @@ TEST(RacecheckTest, CrossMode1AndGlobalMode0KeepPhysicalGroupsDistinct)
         h.Add(CrossMemory(4, 73, false, false));
         h.Sync();
         EXPECT_TRUE(h.checker.AnalysisComplete()) << h.checker.Summary();
-        EXPECT_EQ(h.reports.size(), mode == 0 ? 0U : 1U);
+        constexpr size_t noReports = 0;
+        constexpr size_t crossGroupRaceReports = 1;
+        EXPECT_EQ(h.reports.size(), global ? noReports : crossGroupRaceReports);
     }
 }
 
@@ -828,7 +853,8 @@ TEST(RacecheckTest, CrossCoreCallbackFormatsPreserveModeMatching)
         for (uint32_t mode : {0U, 1U, 2U, 4U}) {
             for (bool matching : {false, true}) {
                 SCOPED_TRACE(::testing::Message() << crossCoreFormat << '/' << mode << '/' << matching);
-                Harness h;
+                const bool global = mode == ACLSAN_DEVICE_SYNC_MODE_GLOBAL;
+                Harness h({}, global ? Harness::AnalysisMode::MANAGED : Harness::AnalysisMode::STANDALONE);
                 const auto addSync = [&](AclsanDeviceSyncData s) {
                     if (crossCoreFormat) {
                         s.header.sourceKind = ACLSAN_DEVICE_SOURCE_CROSS_CORE_SYNC;
@@ -1062,20 +1088,40 @@ TEST(RacecheckTest, CrossCounterRejectsModeChangeWithAccumulatedNotifications)
 
 TEST(RacecheckTest, CrossCounterModeSwitchResolvedByHandshakeOnAnotherFlag)
 {
+    constexpr uint64_t notificationFlag = 8;
+    constexpr uint64_t handshakeFlag = 9;
+    constexpr uint32_t cubeCore = 0;
+    constexpr uint32_t firstVectorCore = 18;
+    constexpr uint32_t secondVectorCore = 19;
+    constexpr uint64_t initialSequence = 1;
+    constexpr uint64_t groupWaitSequence = 2;
+    constexpr uint64_t handshakeSetSequence = 3;
+    constexpr uint64_t notificationWaitSequence = 4;
+    constexpr uint64_t readSequence = 5;
     Harness h;
-    h.Add(CrossMemory(1, 0, true, true));
-    for (uint32_t v : {18U, 19U}) {
-        h.Add(CrossSync(1, v, false, true, 1));
-        h.Add(CrossSync(2, v, false, false, 1));
-        h.Add(CrossSync(3, v, false, true, 2, 9));
-        h.Add(CrossSync(4, v, false, false, 2));
-        h.Add(CrossMemory(5, v, false, false));
+    h.Add(CrossMemory(initialSequence, cubeCore, true, true));
+    for (const auto vectorCore : {firstVectorCore, secondVectorCore}) {
+        h.Add(CrossSync(initialSequence, vectorCore, false, true, ACLSAN_DEVICE_SYNC_MODE_GROUP_AIV, notificationFlag));
+        auto groupWait =
+            CrossSync(groupWaitSequence, vectorCore, false, false, ACLSAN_DEVICE_SYNC_MODE_GROUP_AIV, notificationFlag);
+        // Each Vector core consumes the group notification before issuing the handshake SET.
+        groupWait.dstPipe = ACLSAN_DEVICE_PIPE_SCALAR;
+        h.Add(groupWait);
+        h.Add(CrossSync(
+            handshakeSetSequence, vectorCore, false, true, ACLSAN_DEVICE_SYNC_MODE_GROUP_AIC_AIV, handshakeFlag));
+        const auto notificationWait = CrossSync(
+            notificationWaitSequence, vectorCore, false, false, ACLSAN_DEVICE_SYNC_MODE_GROUP_AIC_AIV,
+            notificationFlag);
+        h.Add(notificationWait);
+        h.Add(CrossMemory(readSequence, vectorCore, false, false));
     }
-    auto handshake = CrossSync(2, 0, true, false, 2, 9);
+    auto handshake =
+        CrossSync(groupWaitSequence, cubeCore, true, false, ACLSAN_DEVICE_SYNC_MODE_GROUP_AIC_AIV, handshakeFlag);
     // The handshake must gate scalar issue of the following FIXPIPE notification.
     handshake.dstPipe = ACLSAN_DEVICE_PIPE_SCALAR;
     h.Add(handshake);
-    h.Add(CrossSync(3, 0, true, true, 2));
+    h.Add(
+        CrossSync(handshakeSetSequence, cubeCore, true, true, ACLSAN_DEVICE_SYNC_MODE_GROUP_AIC_AIV, notificationFlag));
     h.Sync();
     EXPECT_TRUE(h.checker.AnalysisComplete()) << h.checker.Summary();
     EXPECT_TRUE(h.reports.empty());

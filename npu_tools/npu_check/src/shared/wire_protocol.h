@@ -38,7 +38,8 @@ constexpr size_t MAX_RESULT_BYTES = SIZE_MAX;
 constexpr uint16_t FLAG_MORE = 1u << 0;                // 仅 Result 有效：同一报告还有续帧
 constexpr uint16_t FLAG_HAS_ERRORS = 1u << 1;          // 仅 Result 末帧有效：本次检查发现了问题
 constexpr uint16_t FLAG_TRUNCATED = 1u << 2;           // 仅 Result 末帧有效：报告因触及总长上限被截断
-constexpr uint16_t FLAG_ANALYSIS_INCOMPLETE = 1u << 3; // Result 末帧：检测覆盖不完整，已有诊断仍有效。
+constexpr uint16_t FLAG_ANALYSIS_INCOMPLETE = 1u << 3; // Result 末帧：检测覆盖不完整。
+constexpr uint16_t FLAG_ANALYSIS_NOTICE = 1u << 8;     // Result 末帧：报告附有检测不完整的原因。
 constexpr uint16_t FLAGS_RESERVED_MUST_UNDERSTAND = 0x00f0u; // bit 4-7
 constexpr uint16_t FLAGS_RESERVED_MUST_IGNORE = 0xff00u;     // bit 8-15
 

@@ -343,8 +343,58 @@ TEST(ToolManagerTest, ThreeToolsReportIndependentlyAndShareCallbacks)
     EXPECT_NE(result.text.find("tool=memcheck"), std::string::npos);
     EXPECT_NE(result.text.find("tool=synccheck"), std::string::npos);
     EXPECT_NE(result.text.find("tool=initcheck"), std::string::npos);
-    EXPECT_NE(result.text.find("Register mte2_source"), std::string::npos);
+    EXPECT_NE(result.text.find("ERROR:[INITCHECK] Register mte2_source"), std::string::npos);
+    EXPECT_EQ(result.flags & npucheck::ipc::FLAG_ANALYSIS_NOTICE, 0U);
     EXPECT_NE(result.flags & npucheck::ipc::FLAG_HAS_ERRORS, 0U);
+}
+
+TEST(ToolManagerTest, InitcheckDowngradesEarlierReportsWhenInitializationOrderIsUnknown)
+{
+    const auto session =
+        RunSession({"npu-check", "--tool", "initcheck", "/bin/true"}, false, false, false, false, false, true, [] {
+            AclsanLaunchData launch{};
+            launch.common.version = ACLSAN_API_VERSION;
+            launch.common.size = sizeof(launch);
+            launch.launchId = 2;
+            Emit(ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL, &launch);
+
+            AclsanDeviceMemoryAccessData memory{};
+            memory.header.version = ACLSAN_API_VERSION;
+            memory.header.size = sizeof(memory);
+            memory.header.launchId = launch.launchId;
+            memory.header.instrExecId = 1;
+            memory.header.flags = ACLSAN_DEVICE_EVENT_FLAG_EXACT;
+            memory.instructionId = 72;
+            memory.regDependencyMask0 = UINT64_C(1) << ACLSAN_DEVICE_REGISTER_MTE2_SOURCE;
+            Emit(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_MEMORY_ACCESS, &memory);
+
+            AclsanOperatorExecutionData completion{};
+            completion.common.version = ACLSAN_API_VERSION;
+            completion.common.size = sizeof(completion);
+            completion.launchId = launch.launchId;
+            Emit(ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE, &completion);
+        });
+    ASSERT_EQ(session.initialized, 0);
+    ASSERT_TRUE(session.error.empty()) << session.error;
+    ASSERT_NE(session.text.find("unordered_initialization=1"), std::string::npos) << session.text;
+    EXPECT_NE(session.text.find("WARNING:[INITCHECK] Register mte2_source"), std::string::npos);
+    EXPECT_EQ(session.text.find("ERROR:[INITCHECK]"), std::string::npos);
+    EXPECT_NE(session.text.find("INITCHECK SUMMARY: 0 errors, 1 warnings"), std::string::npos);
+    EXPECT_NE(session.text.find("ERROR SUMMARY: 0 errors"), std::string::npos);
+    EXPECT_NE(session.text.find("tool=initcheck errors=0 warnings=1 analysis_complete=false"), std::string::npos);
+    const std::string expectedNotice =
+        "npu_check WARNING: Initcheck analysis is incomplete because it could not determine the order of memory "
+        "reads and writes. Results may be inaccurate. "
+        "Rerun with \"--tool racecheck\" to check for data races.\n";
+    const auto noticePos = session.text.find(expectedNotice);
+    ASSERT_NE(noticePos, std::string::npos);
+    EXPECT_EQ(session.text.find(expectedNotice, noticePos + expectedNotice.size()), std::string::npos);
+    EXPECT_EQ(
+        session.text.find("Could not determine whether an initialization write precedes its read."), std::string::npos);
+    EXPECT_EQ(session.text.find("Initcheck analysis incomplete."), std::string::npos);
+    EXPECT_EQ(session.flags & npucheck::ipc::FLAG_HAS_ERRORS, 0U);
+    EXPECT_NE(session.flags & npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE, 0U);
+    EXPECT_NE(session.flags & npucheck::ipc::FLAG_ANALYSIS_NOTICE, 0U);
 }
 
 TEST(ToolManagerTest, ErrorFlagAggregatesEitherTool)

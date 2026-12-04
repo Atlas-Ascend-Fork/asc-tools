@@ -85,6 +85,35 @@ aclError Allocate(void** pointer, size_t bytes, aclrtMemMallocPolicy)
     return posix_memalign(pointer, alignof(aclsan::AclsanTraceBufferHeader), bytes) == 0 ? ACL_SUCCESS :
                                                                                            ACL_ERROR_BAD_ALLOC;
 }
+
+class PreparedTestLaunch {
+public:
+    PreparedTestLaunch(aclsan::PreparedTraceLaunch& prepared, aclrtFuncHandle function)
+        : prepared_(prepared), function_(function)
+    {}
+
+    PreparedTestLaunch(const PreparedTestLaunch&) = delete;
+    PreparedTestLaunch& operator=(const PreparedTestLaunch&) = delete;
+
+    ~PreparedTestLaunch()
+    {
+        if (!completed_) {
+            aclsan::CompleteTraceLaunch(std::move(prepared_), function_, nullptr, ACL_ERROR_FAILURE);
+        }
+    }
+
+    void Complete()
+    {
+        aclsan::CompleteTraceLaunch(std::move(prepared_), function_, nullptr, ACL_SUCCESS);
+        completed_ = true;
+    }
+
+private:
+    aclsan::PreparedTraceLaunch& prepared_;
+    aclrtFuncHandle function_;
+    bool completed_ = false;
+};
+
 class SimtUbRuntimeTest : public testing::Test {
 protected:
     AclsanSubscriberHandle subscriber = nullptr;
@@ -133,6 +162,7 @@ protected:
             aclsan::PrepareTraceLaunch(
                 function, blockCount, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::HOST_ARGS, prepared),
             ACL_SUCCESS);
+        PreparedTestLaunch launch(prepared, function);
         ASSERT_TRUE(prepared.instrumented);
         if (firstLaunchId == 0)
             firstLaunchId = prepared.launchId;
@@ -170,7 +200,7 @@ protected:
         }
         lastBuffer = prepared.deviceBuffer;
         failCopy = failAfterUpload;
-        aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_SUCCESS);
+        launch.Complete();
     }
 };
 // Exercise the real FIFO dispatch, including BEGIN-derived parameter context.
@@ -186,6 +216,7 @@ TEST_P(GridCounterRuntimeTest, OnlyFullyContainedCurrentCounterAccessesAreIntern
         aclsan::PrepareTraceLaunch(
             function, 1, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::HOST_ARGS, prepared, nullptr, true),
         ACL_SUCCESS);
+    PreparedTestLaunch launch(prepared, function);
     prepared.ubMetadata = {0x5000, 0x3000, 0, 3, ACLSAN_UB_METADATA_COMPILER | ACLSAN_UB_METADATA_STATIC};
     ASSERT_TRUE(aclsan::BuildSimtUbLayout(aclsan::SocVersion::DAV_3510, prepared.ubMetadata, prepared.ubLayout));
     constexpr size_t coreOffset = aclsan::ASCSAN_SIMT_SEGMENT_OFFSET + sizeof(aclsan::AclsanSimtTraceHeader) +
@@ -219,7 +250,7 @@ TEST_P(GridCounterRuntimeTest, OnlyFullyContainedCurrentCounterAccessesAreIntern
     }
     auto* control = reinterpret_cast<aclsan::AclsanSimtFifoWriteControl*>(core + aclsan::SimtFifoWriteOffset);
     control->writeSequence = 9;
-    aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_SUCCESS);
+    launch.Complete();
     EXPECT_TRUE(aclsan::CollectTraceStream(nullptr).Complete());
     const size_t firstUser = GetParam() == parameter ? 0U : 3U;
     ASSERT_EQ(gmAccesses.size(), firstUser + 4U);
@@ -403,6 +434,9 @@ protected:
             aclsan::RecordTraceBinaryFunctionLookup(binary, function, "SimtFifoTest");
         } else {
             const auto image = aclsan::test::MakeKernelArgumentSizeElf(sizeof(void*), vfType);
+            if (image.empty()) {
+                return nullptr;
+            }
             aclsan::RecordTraceBinaryLoadFromData(binary, true, sizeof(void*), image.data(), image.size());
             aclsan::RecordTraceBinaryFunctionLookup(binary, function, "FullFlowKernel");
         }
@@ -413,18 +447,16 @@ protected:
     {
         aclsan::PreparedTraceLaunch prepared{};
         const auto function = RegisterFifoFunction(vfType);
+        ASSERT_NE(function, nullptr);
         const bool pureSimt = vfType == ACLSAN_KERNEL_VF_TYPE_UNKNOWN;
         ASSERT_EQ(
             aclsan::PrepareTraceLaunch(
                 function, 1, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::HOST_ARGS, prepared, nullptr, pureSimt),
             ACL_SUCCESS);
+        PreparedTestLaunch launch(prepared, function);
         aclsan::AclsanTraceBufferHeader header{};
         aclsan::AclsanSimtTraceHeader simtHeader{};
-        const bool hasSimtHeader = ReadSimtHeader(prepared.hostBuffer, header, simtHeader);
-        if (!hasSimtHeader || simtHeader.version != aclsan::ASCSAN_SIMT_FIFO_VERSION) {
-            aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_ERROR_FAILURE);
-        }
-        ASSERT_TRUE(hasSimtHeader);
+        ASSERT_TRUE(ReadSimtHeader(prepared.hostBuffer, header, simtHeader));
         ASSERT_EQ(simtHeader.version, aclsan::ASCSAN_SIMT_FIFO_VERSION);
         constexpr size_t coreBytes = aclsan::ASCSAN_SIMT_CORE_BYTES;
         constexpr uint32_t vectorCore = aclsan::ASCSAN_AIC_CORES_PER_DIE;
@@ -465,7 +497,7 @@ protected:
             fifoCopy.rejectWrappedCopy = rejectWrappedCopy;
             fifoCopy.lossFlags = lossFlags;
         }
-        aclsan::CompleteTraceLaunch(std::move(prepared), function, nullptr, ACL_SUCCESS);
+        launch.Complete();
     }
     void CollectWrappedFifo(bool rejectWrappedCopy, uint32_t vfType = ACLSAN_KERNEL_VF_TYPE_UNKNOWN)
     {
@@ -510,6 +542,7 @@ TEST_F(SimtFifoRuntimeTest, SelectsOnlineFifoForSimtOnlyVf)
     };
     ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtMemcpy", skipUpload), ACL_SUCCESS);
     const auto function = RegisterFifoFunction(ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY);
+    ASSERT_NE(function, nullptr);
     aclsan::PreparedTraceLaunch prepared{};
     ASSERT_EQ(
         aclsan::PrepareTraceLaunch(function, 1, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::HOST_ARGS, prepared),
