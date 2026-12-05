@@ -128,7 +128,10 @@ bool ToolManager::ConfigureSanitizer(std::string& error)
     simdVfMemEvents_ = 0;
     simdVfSyncEvents_ = 0;
     simtVfMemEvents_ = 0;
-    memoryAnalysis_ = std::make_shared<MemoryAnalysis>(true);
+    const bool checkHostAccesses = std::any_of(configure_.tools.begin(), configure_.tools.end(), [](const auto& tool) {
+        return tool.toolId == npucheck::ipc::ToolId::MEMCHECK;
+    });
+    memoryAnalysis_ = std::make_shared<MemoryAnalysis>(true, race::Limits{}, checkHostAccesses);
     for (const auto& tool : configure_.tools) {
         auto checker = CreateChecker(tool.toolId, memoryAnalysis_);
         if (!checker) {

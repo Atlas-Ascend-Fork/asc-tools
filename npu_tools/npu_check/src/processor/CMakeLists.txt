@@ -52,7 +52,6 @@ add_library(npu_check_core STATIC
   checker/memory_global_history.cpp
   checker/memory_host.cpp
   checker/memory_host_checks.cpp
-  checker/memory_host_races.cpp
   checker/allocation_registry.cpp
   checker/memcheck.cpp
   checker/mem_state_tracker.cpp

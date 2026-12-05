@@ -152,7 +152,13 @@ aclError PrepareTraceLaunch(
 void CompleteTraceLaunch(
     PreparedTraceLaunch&& prepared, aclrtFuncHandle function, aclrtStream stream, aclError launchResult) noexcept;
 uint64_t CompletedLaunchBeforeFree(uint32_t deviceId) noexcept;
-uint64_t TraceStreamFrontier(const void* stream) noexcept;
+struct TraceStreamBoundary {
+    aclrtStream stream;
+    uint64_t launchId;
+};
+
+uint64_t TraceStreamFrontier(aclrtStream stream) noexcept;
+std::vector<TraceStreamBoundary> TraceDeviceFrontiers() noexcept;
 aclError MaterializeTraceHostInputs(PreparedTraceLaunch& prepared) noexcept;
 // 按 stream 收尾尚未由 completion 事件路径发布完成的 launch；同步成功后的兜底，避免遗留 launch 阻塞同流后续 launch。
 TraceCollectionResult CollectTraceStream(aclrtStream stream, bool executionComplete = true) noexcept;

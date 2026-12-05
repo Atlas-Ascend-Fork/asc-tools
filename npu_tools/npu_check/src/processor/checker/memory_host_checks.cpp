@@ -8,7 +8,6 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "checker/memcheck.h"
-#include "checker/initcheck.h"
 #include <chrono>
 
 namespace npucheck {
@@ -76,40 +75,6 @@ void Memcheck::OnHostMemory(const AclsanCallbackCommonData& common, CheckerRepor
         report.access = HostAccess(operand.evidence);
         report.allocation = HostAllocation(operand.resource.allocation);
         report.apiName = operand.evidence.apiName;
-        reports.emplace_back(std::move(report));
-        ++stats_.errors;
-    }
-}
-void Initcheck::OnHostMemory(const AclsanCallbackCommonData& common, CheckerReportList& reports)
-{
-    if (common.result != 0) {
-        ++stats_.failedHostWrites;
-        return;
-    }
-    for (const auto& operand : analysis_->HostOperations()) {
-        if (operand.evidence.mode != ACLSAN_DEVICE_MEMORY_ACCESS_READ)
-            continue;
-        if (operand.resource.status == RangeStatus::AMBIGUOUS) {
-            ++replayFailures_["host_initialization_unknown"];
-            continue;
-        }
-        if (operand.resource.status != RangeStatus::VALID)
-            continue;
-        if (!operand.initializationKnown) {
-            ++replayFailures_["host_initialization_unknown"];
-            continue;
-        }
-        if (operand.uninitializedBytes == 0)
-            continue;
-        NpuCheckInitcheckReport report;
-        report.common =
-            HostReport(ReportTool::INITCHECK, nextReportId_++, NpuCheckReportPattern::INITCHECK_API_READ_UNINITIALIZED);
-        report.access = HostAccess(operand.evidence);
-        report.allocation = HostAllocation(operand.resource.allocation);
-        report.uninitBytes = operand.uninitializedBytes;
-        report.firstUninitAddress = operand.firstUninitializedAddress;
-        report.firstUninitOffset = operand.firstUninitializedAddress - report.allocation.base;
-        report.initializedBytes = operand.evidence.bytes - operand.uninitializedBytes;
         reports.emplace_back(std::move(report));
         ++stats_.errors;
     }

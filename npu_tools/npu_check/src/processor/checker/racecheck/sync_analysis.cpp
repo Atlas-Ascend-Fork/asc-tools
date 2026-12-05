@@ -39,8 +39,6 @@ const std::vector<CallbackSpec>& Racechecker::GetSubscribedID() const
     static const std::vector<CallbackSpec> ids{
         {ACLSAN_CB_DOMAIN_RESOURCE, ACLSAN_CBID_RESOURCE_MEMORY_ALLOC},
         {ACLSAN_CB_DOMAIN_RESOURCE, ACLSAN_CBID_RESOURCE_MEMORY_FREE},
-        {ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_WRITE_END},
-        {ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_TRANSFER_END},
         {ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_MEMORY_ACCESS},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SYNC},
@@ -68,26 +66,6 @@ bool Racechecker::AcceptLaunch(uint64_t launchId)
     incomplete_ = true;
     ++reasons_["launch_budget"];
     return false;
-}
-
-bool Racechecker::HandleHostMemory(AclsanCallbackId cbid, const void* data, CheckerReportList& reports)
-{
-    const auto& common = *static_cast<const AclsanCallbackCommonData*>(data);
-    if (analysis_->IsLegacyMemcpy(cbid, common))
-        return true;
-    if (!analysis_->Managed() || common.result != 0) {
-        incomplete_ = true;
-        ++reasons_["host_operation_unavailable"];
-        return true;
-    }
-    hostEvents_ += analysis_->HostOperations().size();
-    std::set<std::string> reasons;
-    PublishConflicts(analysis_->HostConflicts(limits_, reasons), reports);
-    for (const auto& reason : reasons) {
-        incomplete_ = true;
-        ++reasons_[reason];
-    }
-    return true;
 }
 
 bool Racechecker::HandleStreamSynchronization(const void* data)
@@ -163,9 +141,6 @@ bool Racechecker::OnCallback(
     if (data == nullptr)
         return MarkMalformedCallback();
     analysis_->ObserveStandaloneSynchronization(domain, cbid, data);
-    if (domain == ACLSAN_CB_DOMAIN_MEMORY) {
-        return HandleHostMemory(cbid, data, reports);
-    }
     if (domain == ACLSAN_CB_DOMAIN_SYNCHRONIZE) {
         return HandleStreamSynchronization(data);
     }
@@ -1146,7 +1121,7 @@ std::string Racechecker::Summary() const
     const uint64_t warnings = warnings_ + raw_ + war_ + waw_ + atomic_ + analysis_->Ambiguities().size();
     s << "tool=racecheck errors=0 warnings=" << warnings
       << " analysis_complete=" << (AnalysisComplete() ? "true" : "false") << " launches=" << launchesCount_
-      << " host_operations=" << hostEvents_ << " raw=" << raw_ << " skipped_memory_events=" << skippedMemoryEvents_
+      << " raw=" << raw_ << " skipped_memory_events=" << skippedMemoryEvents_
       << " skipped_sync_events=" << skippedSyncEvents_ << " unsupported_ub_events=" << unsupportedUbEvents_
       << " war=" << war_ << " waw=" << waw_ << " atomic_semantic=" << atomic_ << " graph_nodes_peak=" << graphNodesPeak_
       << " graph_edges_peak=" << graphEdgesPeak_ << " graph_query_work_peak=" << graphQueryWorkPeak_

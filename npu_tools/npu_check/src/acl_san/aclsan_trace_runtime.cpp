@@ -264,7 +264,7 @@ struct TraceRuntimeState {
     std::map<LoadedImageKey, LoadedImageResource> loadedImages;
     std::map<LoadedImageKey, size_t> loadedImageLaunches;
     std::map<LoadedStreamKey, LoadedImageLaunchCounts> streamLoadedImageLaunches;
-    std::map<uintptr_t, uint64_t> streamFrontiers;
+    std::map<uintptr_t, std::map<uintptr_t, uint64_t>> streamFrontiers;
     uint64_t nextResourceId = 1;
 };
 
@@ -3262,7 +3262,8 @@ void CompleteTraceLaunch(
     try {
         TraceRuntimeState& state = State();
         std::lock_guard<std::mutex> lock(state.mutex);
-        state.streamFrontiers[reinterpret_cast<uintptr_t>(stream)] = pending->launchId;
+        state.streamFrontiers[reinterpret_cast<uintptr_t>(pending->context)][reinterpret_cast<uintptr_t>(stream)] =
+            pending->launchId;
     } catch (...) {
         std::lock_guard<std::mutex> lock(pending->mutex);
         FailTrace(*pending, "cannot record stream launch frontier");
@@ -3292,12 +3293,46 @@ uint64_t CompletedLaunchBeforeFree(uint32_t deviceId) noexcept
     return 0;
 }
 
-uint64_t TraceStreamFrontier(const void* stream) noexcept
+namespace {
+aclrtContext CurrentTraceContext() noexcept
 {
+    const auto getContext = reinterpret_cast<GetContextFunction>(dlsym(RTLD_DEFAULT, "aclrtGetCurrentContext"));
+    aclrtContext context = nullptr;
+    return getContext != nullptr && getContext(&context) == ACL_SUCCESS ? context : nullptr;
+}
+} // namespace
+
+uint64_t TraceStreamFrontier(aclrtStream stream) noexcept
+{
+    const aclrtContext context = CurrentTraceContext();
     TraceRuntimeState& state = State();
     std::lock_guard<std::mutex> lock(state.mutex);
-    const auto it = state.streamFrontiers.find(reinterpret_cast<uintptr_t>(stream));
-    return it == state.streamFrontiers.end() ? 0U : it->second;
+    const auto frontiers = state.streamFrontiers.find(reinterpret_cast<uintptr_t>(context));
+    if (frontiers == state.streamFrontiers.end()) {
+        return 0;
+    }
+    const auto it = frontiers->second.find(reinterpret_cast<uintptr_t>(stream));
+    return it == frontiers->second.end() ? 0U : it->second;
+}
+
+std::vector<TraceStreamBoundary> TraceDeviceFrontiers() noexcept
+{
+    try {
+        const aclrtContext context = CurrentTraceContext();
+        std::vector<TraceStreamBoundary> frontiers;
+        TraceRuntimeState& state = State();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        const auto streams = state.streamFrontiers.find(reinterpret_cast<uintptr_t>(context));
+        if (streams != state.streamFrontiers.end()) {
+            for (const auto& [stream, launchId] : streams->second) {
+                frontiers.push_back({reinterpret_cast<aclrtStream>(stream), launchId});
+            }
+        }
+        return frontiers;
+    } catch (...) {
+        TraceIntegrityMark(0, 0, true);
+        return {};
+    }
 }
 
 namespace {

@@ -1793,9 +1793,7 @@ bool Initcheck::OnCallback(
         return OnDeviceCallback(cbid, data, reports);
     }
     if (domain == ACLSAN_CB_DOMAIN_MEMORY && analysis_->Managed()) {
-        const auto& common = *static_cast<const AclsanCallbackCommonData*>(data);
-        if (!analysis_->IsLegacyMemcpy(cbid, common))
-            OnHostMemory(common, reports);
+        // Shared analysis records Host writes as initialization evidence for later launches.
         return true;
     }
     if (domain == ACLSAN_CB_DOMAIN_MEMORY && cbid == ACLSAN_CBID_MEMORY_TRANSFER_END) {

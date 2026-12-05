@@ -77,8 +77,9 @@ public:
         std::set<race::Storage> pageCommitted;
     };
     std::shared_ptr<MemoryState> state = std::make_shared<MemoryState>();
-    explicit MemoryAnalysis(bool managed = false, race::Limits limits = {})
+    explicit MemoryAnalysis(bool managed = false, race::Limits limits = {}, bool checkHostAccesses = true)
         : managed_(managed),
+          checkHostAccesses_(checkHostAccesses),
           limits_(limits),
           rangeBudget_(std::make_shared<race::RangeStorageBudget>(limits.LiveRangeIntervalBudget()))
     {}
@@ -126,22 +127,16 @@ public:
     struct HostAccess {
         HostAccessEvidence evidence;
         RangeResult resource;
-        bool initializationKnown = true;
-        uint64_t uninitializedBytes = 0, firstUninitializedAddress = 0;
     };
     const std::vector<HostAccess>& HostOperations() const { return hostOperations_; }
     bool IsLegacyMemcpy(AclsanCallbackId id, const AclsanCallbackCommonData& common) const;
-    race::HappensBeforeGraph::Relation CompareHostToLaunch(size_t hostNode, uint64_t launchId);
-    race::HappensBeforeGraph::Relation CompareHosts(size_t first, size_t second);
-    std::vector<NpuCheckRacecheckReport> HostConflicts(const race::Limits& limits, std::set<std::string>& reasons);
-    std::vector<NpuCheckRacecheckReport> CrossLaunchHostConflicts(
-        uint64_t launchId, const race::Limits& limits, std::set<std::string>& reasons);
     void CommitLaunch(uint64_t launchId);
     std::vector<NpuCheckRacecheckReport> CrossLaunchConflicts(
         uint64_t launchId, const race::Limits& limits, std::set<std::string>& reasons);
 
 private:
     bool managed_;
+    bool checkHostAccesses_;
     const race::Limits limits_;
     std::shared_ptr<race::RangeStorageBudget> rangeBudget_;
     std::vector<race::DependencyGraph::AmbiguousNotification> ambiguities_;
@@ -178,9 +173,7 @@ private:
     std::vector<NpuCheckSynccheckReport> synchronizationReports_;
     std::set<uint64_t> invalidSynchronization_;
     std::vector<HostAccess> hostOperations_;
-    std::set<uint32_t> uncertainInitializationDevices_;
     void HostOperand(uint32_t device, uint64_t address, uint64_t bytes, uint32_t mode, const char* apiName);
-    void QueryHostInitialization(HostAccess& access);
     struct InitializationQuery {
         Launch& launch;
         race::DependencyGraph& dependency;

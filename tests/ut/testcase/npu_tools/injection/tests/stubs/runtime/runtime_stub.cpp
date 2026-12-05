@@ -26,7 +26,7 @@
 
 namespace {
 
-constexpr std::size_t kRuntimeApiCount = 35;
+constexpr std::size_t kRuntimeApiCount = 36;
 constexpr std::size_t kSocNameCapacity = 64;
 constexpr char kDefaultSocName[] = "Ascend950PR_9599";
 
@@ -195,6 +195,8 @@ aclError RealAclrtResetDevice(std::int32_t deviceId)
     return ACL_SUCCESS;
 }
 
+aclError RealAclrtSynchronizeDevice() { return ACL_SUCCESS; }
+
 aclError RealAclrtSynchronizeStream(aclrtStream) { return ACL_SUCCESS; }
 
 aclError RealAclrtSynchronizeStreamWithTimeout(aclrtStream, std::int32_t) { return ACL_SUCCESS; }
@@ -297,6 +299,8 @@ std::array<RuntimeEntry, kRuntimeApiCount> g_runtimeEntries = {{
     {"aclrtDestroyStream", ToGenericFunction(&RealAclrtDestroyStream), ToGenericFunction(&RealAclrtDestroyStream)},
     {"aclrtSetDevice", ToGenericFunction(&RealAclrtSetDevice), ToGenericFunction(&RealAclrtSetDevice)},
     {"aclrtResetDevice", ToGenericFunction(&RealAclrtResetDevice), ToGenericFunction(&RealAclrtResetDevice)},
+    {"aclrtSynchronizeDevice", ToGenericFunction(&RealAclrtSynchronizeDevice),
+     ToGenericFunction(&RealAclrtSynchronizeDevice)},
     {"aclrtSynchronizeStream", ToGenericFunction(&RealAclrtSynchronizeStream),
      ToGenericFunction(&RealAclrtSynchronizeStream)},
     {"aclrtBinaryGetFunctionByEntry", ToGenericFunction(&RealAclrtBinaryGetFunctionByEntry),

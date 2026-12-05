@@ -62,6 +62,7 @@ constexpr const char* kRuntimeApiNames[ACL_RT_API_MAX] = {
     "aclrtBinaryLoadFromFile",
     "aclrtResetDeviceForce",
     "aclrtLaunchKernelWithConfig",
+    "aclrtSynchronizeDevice",
 };
 
 std::mutex g_initMutex;
@@ -327,6 +328,19 @@ extern "C" aclError aclrtMemsetHook(void* devPtr, size_t maxCount, int32_t value
     }
     const aclError result = callback(devPtr, maxCount, value, count);
     LogHookResult("aclrtMemset", id, result);
+    return result;
+}
+
+extern "C" aclError aclrtSynchronizeDeviceHook(void)
+{
+    constexpr aclrtApiId id = ACL_RT_API_aclrtSynchronizeDevice;
+    const auto callback = GetDispatchTarget<aclrtSynchronizeDeviceFunc>(id);
+    if (callback == nullptr) {
+        LogMissingCallback("aclrtSynchronizeDevice", id);
+        return ACL_ERROR_UNINITIALIZE;
+    }
+    const aclError result = callback();
+    LogHookResult("aclrtSynchronizeDevice", id, result);
     return result;
 }
 
@@ -633,6 +647,7 @@ aclApiTable& GetAclApiTable()
             FunctionToAddress(&aclrtBinaryLoadFromFileHook),
             FunctionToAddress(&aclrtResetDeviceForceHook),
             FunctionToAddress(&aclrtLaunchKernelWithConfigHook),
+            FunctionToAddress(&aclrtSynchronizeDeviceHook),
         },
         {},
         {},
@@ -839,6 +854,12 @@ extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtMemcpyCallbacks
 extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtMemsetCallbacks(aclrtMemsetFunc callback)
 {
     return RegisterCallback(ACL_RT_API_aclrtMemset, FunctionToAddress(callback));
+}
+
+extern "C" ACL_TOOL_INJECTION_EXPORT int32_t
+acltoolRegisterAclrtSynchronizeDeviceCallbacks(aclrtSynchronizeDeviceFunc callback)
+{
+    return RegisterCallback(ACL_RT_API_aclrtSynchronizeDevice, FunctionToAddress(callback));
 }
 
 extern "C" ACL_TOOL_INJECTION_EXPORT int32_t

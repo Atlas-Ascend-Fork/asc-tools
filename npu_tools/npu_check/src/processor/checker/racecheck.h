@@ -65,7 +65,6 @@ private:
     class LaunchProcessor;
     bool MarkMalformedCallback();
     bool AcceptLaunch(uint64_t launchId);
-    bool HandleHostMemory(AclsanCallbackId cbid, const void* data, CheckerReportList& reports);
     bool HandleStreamSynchronization(const void* data);
     bool HandleOperatorCompletion(const void* data, CheckerReportList& reports);
     bool HandleLaunch(const void* data);
@@ -84,7 +83,7 @@ private:
     std::map<uint64_t, Launch> launches_;
     std::set<uint64_t> finished_;
     std::map<std::string, uint64_t> reasons_;
-    uint64_t launchesCount_ = 0, hostEvents_ = 0;
+    uint64_t launchesCount_ = 0;
     uint64_t skippedMemoryEvents_ = 0, skippedSyncEvents_ = 0;
     uint64_t warnings_ = 0;
     uint64_t unsupportedUbEvents_ = 0;
