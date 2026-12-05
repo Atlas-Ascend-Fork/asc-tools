@@ -37,6 +37,7 @@ typedef aclError (*aclrtBinaryLoadFromFileFunc)(
 typedef aclError (*aclrtFreeFunc)(void* devPtr);
 typedef aclError (*aclrtMemcpyFunc)(void* dst, size_t destMax, const void* src, size_t count, aclrtMemcpyKind kind);
 typedef aclError (*aclrtMemsetFunc)(void* devPtr, size_t maxCount, int32_t value, size_t count);
+typedef aclError (*aclrtSynchronizeDeviceFunc)(void);
 typedef aclError (*aclrtSynchronizeStreamFunc)(aclrtStream stream);
 typedef aclError (*aclrtSynchronizeStreamWithTimeoutFunc)(aclrtStream stream, int32_t timeout);
 typedef aclError (*aclrtBinaryLoadFromDataFunc)(
@@ -105,6 +106,7 @@ typedef enum {
     ACL_RT_API_aclrtBinaryLoadFromFile = 29,
     ACL_RT_API_aclrtResetDeviceForce = 30,
     ACL_RT_API_aclrtLaunchKernelWithConfig = 31,
+    ACL_RT_API_aclrtSynchronizeDevice = 32,
     ACL_RT_API_MAX
 } aclrtApiId;
 
@@ -129,6 +131,7 @@ ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtBinaryLoadFromFile, aclrtBinaryLoad
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtFree, aclrtFree);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtMemcpy, aclrtMemcpy);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtMemset, aclrtMemset);
+ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtSynchronizeDevice, aclrtSynchronizeDevice);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtSynchronizeStream, aclrtSynchronizeStream);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtSynchronizeStreamWithTimeout, aclrtSynchronizeStreamWithTimeout);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtBinaryLoadFromData, aclrtBinaryLoadFromData);

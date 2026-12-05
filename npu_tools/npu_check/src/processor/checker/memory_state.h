@@ -175,7 +175,6 @@ public:
     };
     std::vector<GlobalAccess> globalAccesses;
     bool globalHistoryComplete = true;
-    std::vector<HostAccessEvidence> hostAccesses;
     std::unique_ptr<AccessHistory> NewAccessHistory() const { return std::make_unique<AccessHistory>(); }
 
 private:

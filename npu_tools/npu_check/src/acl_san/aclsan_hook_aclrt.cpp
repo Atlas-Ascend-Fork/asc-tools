@@ -1372,6 +1372,25 @@ aclError aclrtLaunchSIMTKernelWithArgsArrayHook(
     return LaunchKernelWithArgsArray(func, numBlocks, stream, config, args, apiName, launch, true);
 }
 
+aclError aclrtSynchronizeDeviceHook() noexcept
+{
+    constexpr const char* apiName = "aclrtSynchronizeDevice";
+    const auto original =
+        GetOriginalRuntimeFunction<aclrtSynchronizeDeviceFunc>(ACL_RT_API_aclrtSynchronizeDevice, apiName);
+    const auto frontiers = aclsan::TraceDeviceFrontiers();
+    const aclError result = original();
+    if (result != ACL_SUCCESS) {
+        return result;
+    }
+    // Publish the order on the calling thread. The trace worker settles launches independently.
+    for (const auto& frontier : frontiers) {
+        auto callbackData = MakeSynchronizeData(apiName, frontier.stream, result);
+        callbackData.common.correlationId = frontier.launchId;
+        aclsan::AclsanCallbackDispatcher::DispatchSynchronizeEnd(callbackData);
+    }
+    return result;
+}
+
 // DONE
 aclError aclrtSynchronizeStreamHook(aclrtStream stream) noexcept
 {
@@ -1538,7 +1557,7 @@ constexpr RuntimeHookBinding MakeRuntimeHookBinding(const char* hookName) noexce
 }
 
 // aclrtApiId + acl_tool_inject提供的注册aclrt的函数 + 我们实现的hook函数
-const std::array<RuntimeHookBinding, 19> RUNTIME_HOOK_BINDINGS = {{
+const std::array<RuntimeHookBinding, 20> RUNTIME_HOOK_BINDINGS = {{
     MakeRuntimeHookBinding<ACL_RT_API_aclrtMemset, acltoolRegisterAclrtMemsetCallbacks, aclrtMemsetHook>("aclrtMemset"),
     MakeRuntimeHookBinding<ACL_RT_API_aclrtMemcpy, acltoolRegisterAclrtMemcpyCallbacks, aclrtMemcpyHook>("aclrtMemcpy"),
     MakeRuntimeHookBinding<
@@ -1573,6 +1592,9 @@ const std::array<RuntimeHookBinding, 19> RUNTIME_HOOK_BINDINGS = {{
         ACL_RT_API_aclrtMallocAlign32, acltoolRegisterAclrtMallocAlign32Callbacks, aclrtMallocAlign32Hook>(
         "aclrtMallocAlign32"),
     MakeRuntimeHookBinding<ACL_RT_API_aclrtFree, acltoolRegisterAclrtFreeCallbacks, aclrtFreeHook>("aclrtFree"),
+    MakeRuntimeHookBinding<
+        ACL_RT_API_aclrtSynchronizeDevice, acltoolRegisterAclrtSynchronizeDeviceCallbacks, aclrtSynchronizeDeviceHook>(
+        "aclrtSynchronizeDevice"),
     MakeRuntimeHookBinding<
         ACL_RT_API_aclrtSynchronizeStream, acltoolRegisterAclrtSynchronizeStreamCallbacks, aclrtSynchronizeStreamHook>(
         "aclrtSynchronizeStream"),

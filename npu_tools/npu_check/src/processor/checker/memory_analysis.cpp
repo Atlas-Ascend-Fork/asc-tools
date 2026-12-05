@@ -80,8 +80,6 @@ bool MemoryAnalysis::HostEvent(AclsanCallbackDomain domain, AclsanCallbackId id,
         return RecordSynchronization(*static_cast<const AclsanSynchronizeData*>(data), std::this_thread::get_id());
     }
     if (common.result != 0) {
-        if (domain == ACLSAN_CB_DOMAIN_MEMORY)
-            complete_ = false;
         return true;
     }
     if (domain == ACLSAN_CB_DOMAIN_RESOURCE && id == ACLSAN_CBID_RESOURCE_MEMORY_FREE && common.correlationId != 0) {

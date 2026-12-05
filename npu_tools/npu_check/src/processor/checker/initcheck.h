@@ -114,7 +114,6 @@ private:
     bool OnRegisterState(const AclsanDeviceRegisterStateData& data);
     bool OnMemoryAccess(const AclsanDeviceMemoryAccessData& data, CheckerReportList& reports);
     void ReportMissingRegisters(const AclsanDeviceMemoryAccessData& data, uint64_t missing, CheckerReportList& reports);
-    void OnHostMemory(const AclsanCallbackCommonData& common, CheckerReportList& reports);
     bool OnHostWrite(const AclsanMemoryWriteData& data);
     void OnAllocation(const AclsanResourceData& data);
     void OnFree(const AclsanResourceData& data);

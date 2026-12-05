@@ -509,9 +509,6 @@ void MemoryAnalysis::CommitLaunch(uint64_t launchId)
         std::set<std::string> reasons;
         auto& dependency = Graph(launchId, limits_, reasons);
         if (!reasons.empty()) {
-            for (const auto& access : Get(launchId).memory)
-                if (MemoryAccessWrites(access.accessMode) || access.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_UNKNOWN)
-                    uncertainInitializationDevices_.insert(access.header.deviceId);
             return;
         }
         for (const auto& access : dependency.accesses) {
@@ -522,7 +519,6 @@ void MemoryAnalysis::CommitLaunch(uint64_t launchId)
                        RangeStatus::VALID;
             });
             if (!valid) {
-                uncertainInitializationDevices_.insert(access.data.header.deviceId);
                 continue;
             }
             for (auto range : access.ranges)

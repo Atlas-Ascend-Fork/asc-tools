@@ -179,11 +179,15 @@ TEST(UnifiedMemoryTest, UnknownUbLayoutDoesNotSuppressAnIndependentGmRead)
     EXPECT_TRUE(s.initialization.AnalysisComplete()) << s.initialization.Summary();
     ASSERT_TRUE(s.reports.empty());
 
-    s.Transfer(ACLSAN_MEMORY_TRANSFER_DEVICE_TO_HOST, 0x10000, 0x20000, 4);
+    s.Launch(2);
+    s.Memory(
+        2, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000, 4);
+    s.Sync();
     ASSERT_EQ(s.reports.size(), 1U);
     const auto& report = std::get<NpuCheckInitcheckReport>(s.reports.front());
-    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_API_READ_UNINITIALIZED);
+    EXPECT_EQ(report.firstUninitAddress, 0x10000U);
     EXPECT_EQ(report.uninitBytes, 4U);
+    EXPECT_TRUE(s.initialization.AnalysisComplete()) << s.initialization.Summary();
 }
 TEST(UnifiedMemoryTest, UnitFlagReusesOneGraphForBothCheckers)
 {
@@ -780,18 +784,14 @@ TEST(UnifiedMemoryTest, ReverseCheckerOrderPreservesPartialUnitFlagInitializatio
     EXPECT_EQ(s.analysis->GraphBuilds(), 1U);
 }
 
-TEST(UnifiedMemoryTest, D2hChecksOnlyTheInitializedSourceBytes)
+TEST(UnifiedMemoryTest, D2hDoesNotCheckSourceInitialization)
 {
     Session s;
     s.Allocate();
     s.Transfer(ACLSAN_MEMORY_TRANSFER_HOST_TO_DEVICE, 0x8000, 0x10000, 256);
     s.Transfer(ACLSAN_MEMORY_TRANSFER_DEVICE_TO_HOST, 0x10000, 0x8000, 512);
-    ASSERT_EQ(s.reports.size(), 1U);
-    const auto& report = std::get<NpuCheckInitcheckReport>(s.reports.front());
-    EXPECT_EQ(report.common.pattern, NpuCheckReportPattern::INITCHECK_API_READ_UNINITIALIZED);
-    EXPECT_EQ(report.uninitBytes, 256U);
-    EXPECT_EQ(report.firstUninitAddress, 0x10100U);
-    EXPECT_EQ(report.common.flags & kNpuCheckReportCommonHasExecContext, 0U);
+    EXPECT_TRUE(s.reports.empty());
+    EXPECT_TRUE(s.initialization.AnalysisComplete());
 }
 TEST(UnifiedMemoryTest, D2dChecksBothResourcesAndPublishesItsActualWrite)
 {
@@ -799,11 +799,12 @@ TEST(UnifiedMemoryTest, D2dChecksBothResourcesAndPublishesItsActualWrite)
     s.Allocate();
     s.Allocate(0x20000, 2);
     s.Transfer(ACLSAN_MEMORY_TRANSFER_DEVICE_TO_DEVICE, 0x10000, 0x20000, 512);
-    ASSERT_EQ(s.reports.size(), 1U); // The source has not been initialized.
-    EXPECT_EQ(std::get<NpuCheckInitcheckReport>(s.reports.front()).uninitBytes, 512U);
-    s.reports.clear();
-    s.Transfer(ACLSAN_MEMORY_TRANSFER_DEVICE_TO_HOST, 0x20000, 0x8000, 512);
-    EXPECT_TRUE(s.reports.empty()); // Initialization checking does not propagate value taint.
+    EXPECT_TRUE(s.reports.empty());
+    s.Launch(1);
+    s.Memory(
+        1, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x20000, 512);
+    s.Sync();
+    EXPECT_TRUE(s.reports.empty());
     s.Transfer(ACLSAN_MEMORY_TRANSFER_DEVICE_TO_DEVICE, 0x10ff0, 0x20ff0, 32);
     ASSERT_EQ(s.reports.size(), 2U);
     for (const auto& report : s.reports)
@@ -824,7 +825,7 @@ TEST(UnifiedMemoryTest, StreamCompletionMakesKernelWriteVisibleToD2h)
     EXPECT_TRUE(s.initialization.AnalysisComplete()) << s.initialization.Summary();
     EXPECT_TRUE(s.race.AnalysisComplete()) << s.race.Summary();
 }
-TEST(UnifiedMemoryTest, D2hBeforeCompletionIsUnknownForInitialization)
+TEST(UnifiedMemoryTest, D2hBeforeCompletionDoesNotInvalidateLaunchAnalysis)
 {
     Session s;
     s.Allocate();
@@ -836,17 +837,23 @@ TEST(UnifiedMemoryTest, D2hBeforeCompletionIsUnknownForInitialization)
         1, 1, ACLSAN_DEVICE_PIPE_MTE3, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, 0x10000, 512);
     s.Sync();
     EXPECT_TRUE(s.reports.empty());
-    EXPECT_FALSE(s.initialization.AnalysisComplete());
+    EXPECT_TRUE(s.initialization.AnalysisComplete());
+    EXPECT_TRUE(s.race.AnalysisComplete());
 }
-TEST(UnifiedMemoryTest, FailedTransferCannotPublishInitializationOrHistory)
+TEST(UnifiedMemoryTest, FailedTransferCannotPublishInitialization)
 {
     Session s;
     s.Allocate();
     s.Transfer(ACLSAN_MEMORY_TRANSFER_HOST_TO_DEVICE, 0x8000, 0x10000, 512, 1);
-    EXPECT_TRUE(s.analysis->state->hostAccesses.empty());
-    EXPECT_FALSE(s.analysis->Complete());
-    EXPECT_FALSE(s.initialization.AnalysisComplete());
+    EXPECT_TRUE(s.analysis->HostOperations().empty());
     EXPECT_FALSE(s.bounds.AnalysisComplete());
+    s.Launch(1);
+    s.Memory(
+        1, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000, 512);
+    s.Sync();
+    ASSERT_EQ(s.reports.size(), 1U);
+    EXPECT_EQ(std::get<NpuCheckInitcheckReport>(s.reports.front()).uninitBytes, 512U);
+    EXPECT_TRUE(s.initialization.AnalysisComplete());
 }
 TEST(UnifiedMemoryTest, FailedSynchronizationFlushesDiagnosticsWithoutCompletionEdge)
 {
@@ -881,7 +888,7 @@ TEST(UnifiedMemoryTest, HostPointerOnAnotherDeviceIsUnknownRatherThanOutOfBounds
     s.Allocate(0x10000, 1, 2);
     s.Transfer(ACLSAN_MEMORY_TRANSFER_DEVICE_TO_HOST, 0x10000, 0x8000, 32);
     EXPECT_TRUE(s.reports.empty());
-    EXPECT_FALSE(s.analysis->Complete());
+    EXPECT_TRUE(s.analysis->Complete());
     EXPECT_FALSE(s.bounds.AnalysisComplete());
 }
 TEST(UnifiedMemoryTest, UntrackedHostOperandCannotCreateFalseBoundsOrInitializationProof)
@@ -891,10 +898,13 @@ TEST(UnifiedMemoryTest, UntrackedHostOperandCannotCreateFalseBoundsOrInitializat
     s.Transfer(ACLSAN_MEMORY_TRANSFER_HOST_TO_DEVICE, 0x10000, 0x8000, 32);
     // Runtime could infer D2H from these addresses even when the argument says H2D.
     EXPECT_TRUE(s.reports.empty());
-    EXPECT_FALSE(s.analysis->Complete());
-    s.Transfer(ACLSAN_MEMORY_TRANSFER_DEVICE_TO_HOST, 0x10000, 0x8000, 32);
-    EXPECT_TRUE(s.reports.empty());
-    EXPECT_FALSE(s.initialization.AnalysisComplete());
+    EXPECT_FALSE(s.bounds.AnalysisComplete());
+    s.Launch(1);
+    s.Memory(
+        1, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000, 32);
+    s.Sync();
+    ASSERT_EQ(s.reports.size(), 1U);
+    EXPECT_EQ(std::get<NpuCheckInitcheckReport>(s.reports.front()).uninitBytes, 32U);
 }
 TEST(UnifiedMemoryTest, InitcheckAloneCannotCertifyReadWithUnorderedFree)
 {
