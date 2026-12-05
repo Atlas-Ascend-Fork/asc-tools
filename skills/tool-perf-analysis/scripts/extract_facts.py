@@ -51,6 +51,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import statistics
@@ -140,9 +141,10 @@ def parse_float(v):
     if s in ("", "NA", "N/A", "-", "None", "nan"):
         return None
     try:
-        return float(s)
+        value = float(s)
     except ValueError:
         return None
+    return value if math.isfinite(value) else None
 
 
 def ratio_to_pct(v):

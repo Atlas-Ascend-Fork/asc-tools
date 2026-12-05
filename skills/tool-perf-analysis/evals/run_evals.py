@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import csv
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -675,6 +676,90 @@ def case_e() -> None:
     check("E: generated-report cache regressions", r.returncode == 0)
 
 
+def case_f():
+    print("== F. 非有限 CSV 指标保持缺失且 facts 为标准 JSON ==")
+    fixture = HERE / "fixtures" / "msopprof_abs"
+    variants = [
+        ("5.8", 5.8),
+        ("0", 0.0),
+        ("1e-3", 0.001),
+        ("nan", None),
+        ("NaN", None),
+        ("NAN", None),
+        ("+nan", None),
+        ("-NaN", None),
+        ("inf", None),
+        ("+inf", None),
+        ("-inf", None),
+        ("Infinity", None),
+        ("+Infinity", None),
+        ("-Infinity", None),
+        ("1e309", None),
+        ("-1e309", None),
+        ("NA", None),
+        ("N/A", None),
+        ("", None),
+    ]
+
+    def reject_constant(value):
+        raise ValueError(f"non-finite JSON constant: {value}")
+
+    baseline = None
+    with tempfile.TemporaryDirectory(prefix="evals-finite-") as temporary:
+        root = Path(temporary)
+        for index, (token, expected) in enumerate(variants):
+            prof = root / f"prof-{index}"
+            shutil.copytree(fixture, prof)
+            opinfo = prof / "OpBasicInfo.csv"
+            with opinfo.open(encoding="utf-8", newline="") as stream:
+                reader = csv.DictReader(stream)
+                fields, rows = reader.fieldnames, list(reader)
+            for row in rows:
+                row["Task Duration(us)"] = token
+            with opinfo.open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(rows)
+            output = root / f"facts-{index}.json"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SKILL / "scripts" / "extract_facts.py"),
+                    "--prof",
+                    str(prof),
+                    "--soc",
+                    "a2",
+                    "-o",
+                    str(output),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            facts, detail = None, result.stderr[-300:]
+            try:
+                facts = json.loads(
+                    output.read_text(encoding="utf-8"),
+                    parse_constant=reject_constant,
+                )
+            except (OSError, ValueError) as error:
+                detail = str(error)
+            if index == 0 and facts is not None:
+                baseline = facts["scalars"]
+            wanted = dict(baseline or {})
+            if expected is None:
+                wanted.pop("task_duration_us", None)
+            else:
+                wanted["task_duration_us"] = expected
+            check(
+                f"F: {token!r} 标准 JSON 与有限/缺失标量",
+                result.returncode == 0
+                and baseline is not None
+                and facts is not None
+                and facts["scalars"] == wanted,
+                detail,
+            )
+
+
 def main() -> int:
     print(f"tool-perf-analysis evals（ops-tune = {OPS_TUNE}）")
     case_a()
@@ -683,6 +768,7 @@ def main() -> int:
     case_c()
     case_d()
     case_e()
+    case_f()
     print(
         f"\n{'=' * 50}\nPASS {PASS} / FAIL {FAIL}" + (f" / SKIP {SKIP}" if SKIP else "")
     )
