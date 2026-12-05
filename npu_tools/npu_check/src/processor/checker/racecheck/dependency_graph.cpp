@@ -769,6 +769,20 @@ private:
         std::vector<Access> expanded;
     };
 
+    // FIX transfers valid rows but performs the unit action on the full final
+    // FP32 NZ fractal. Round each contiguous run independently to preserve gaps.
+    static uint64_t UnitEnd(const Access& access, const Interval& range)
+    {
+        constexpr uint64_t fractalBytes = 16 * 16 * sizeof(float);
+        const auto& data = access.data;
+        if (data.header.pipeline != ACLSAN_DEVICE_PIPE_FIXPIPE || data.dataBits != 32 ||
+            range.begin % fractalBytes != 0 || range.end % (16 * sizeof(float)) != 0) {
+            return range.end;
+        }
+        const auto extra = (fractalBytes - range.end % fractalBytes) % fractalBytes;
+        return extra <= UINT64_MAX - range.end ? range.end + extra : range.end;
+    }
+
     void CollectUnitBoundaries(UnitPartition& partition)
     {
         // Adjacent hardware units with identical access membership have identical
@@ -782,13 +796,15 @@ private:
                 if (range.begin < range.end) {
                     boundaries.insert(range.begin / unitBytes);
                     boundaries.insert((range.end - 1) / unitBytes + 1);
+                    boundaries.insert((UnitEnd(access, range) - 1) / unitBytes + 1);
                 }
             }
         }
     }
 
     void AddUnitFragment(
-        UnitPartition& partition, const Access& access, size_t start, const SharedRanges& ranges, bool unit)
+        UnitPartition& partition, const Access& access, size_t start, const SharedRanges& ranges, bool unit,
+        bool syncOnly = false)
     {
         const auto& a = access.data;
         const auto key = Key(a);
@@ -806,7 +822,9 @@ private:
             AddEdge(start, node, HappensBeforeGraph::Reason::InstructionBoundary);
             AddEdge(node, access.node, HappensBeforeGraph::Reason::InstructionBoundary);
         }
-        partition.expanded.push_back(Access{a, node, ranges});
+        if (!syncOnly) {
+            partition.expanded.push_back(Access{a, node, ranges});
+        }
         if (unit && fresh) {
             auto& q =
                 partition
@@ -884,6 +902,16 @@ private:
             }
             for (const auto& range : access.ranges) {
                 PartitionUnitRange(partition, access, start->second, range);
+                const auto end = UnitEnd(access, range);
+                if (end > range.end && end - range.end >= unitBytes) {
+                    SharedRanges tail;
+                    if (rangeStorage_.Admit({Interval{end - unitBytes, end}}, tail) != RangeStorageStatus::Complete) {
+                        reasons.insert("range_storage_budget");
+                        graphExhausted = true;
+                        return;
+                    }
+                    AddUnitFragment(partition, access, start->second, tail, true, true);
+                }
             }
         }
     }
