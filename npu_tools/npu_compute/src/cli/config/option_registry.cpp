@@ -150,29 +150,35 @@ void OptionRegistry::Parse(int argc, char** argv, CliConfig& config, std::vector
     }
 }
 
+std::string FormatOptionHelp(const OptionSpec& option)
+{
+    constexpr std::size_t description_column = 34;
+    const std::string continuation_indent(description_column, ' ');
+    std::string syntax = option.short_name == '\0' ? "      " : std::string("  -") + option.short_name + ", ";
+    syntax += option.long_name;
+    if (option.arity == OptionArity::RequiredValue) {
+        syntax += option.value_name.empty() ? " arg" : " <" + option.value_name + ">";
+    }
+    std::string result = syntax;
+    result.append(syntax.size() < description_column ? description_column - syntax.size() : 1, ' ');
+    std::istringstream description(option.help);
+    std::string line;
+    std::getline(description, line);
+    result += line + '\n';
+    while (std::getline(description, line)) {
+        result += continuation_indent + line + '\n';
+    }
+    return result;
+}
+
 std::string OptionRegistry::HelpText() const
 {
-    constexpr std::size_t description_column = 29;
-    const std::string continuation_indent(description_column, ' ');
     std::string result;
     for (const auto& option : options_) {
         if (!result.empty()) {
             result += '\n';
         }
-        std::string syntax = option.short_name == '\0' ? "      " : std::string("  -") + option.short_name + ", ";
-        syntax += option.long_name;
-        if (option.arity == OptionArity::RequiredValue) {
-            syntax += " arg";
-        }
-        result += syntax;
-        result.append(syntax.size() < description_column ? description_column - syntax.size() : 1, ' ');
-        std::istringstream description(option.help);
-        std::string line;
-        std::getline(description, line);
-        result += line + '\n';
-        while (std::getline(description, line)) {
-            result += continuation_indent + line + '\n';
-        }
+        result += FormatOptionHelp(option);
     }
     return result;
 }

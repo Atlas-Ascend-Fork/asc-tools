@@ -42,7 +42,17 @@ def test_list_sets_and_errors_do_not_launch(tmp_path):
     expected = ""
     for name, members in (
         ("basic", basic),
-        ("full", [*basic, "ResourceConflictRatio", "PmSampling", "Roofline"]),
+        (
+            "full",
+            [
+                *basic,
+                "ResourceConflictRatio",
+                "PmSampling",
+                "Roofline",
+                "Occupancy",
+                "SourceCounter",
+            ],
+        ),
     ):
         expected += (
             name
@@ -63,7 +73,10 @@ def test_list_sets_and_errors_do_not_launch(tmp_path):
     assert result.stderr == ""
     assert list(tmp_path.iterdir()) == []
     for arguments, message in (
-        (["--list-sets", str(APP)], "use --list-sets as a standalone command."),
+        (
+            ["--list-sets", str(APP)],
+            "Use --list-sets by itself, without a target program or other options.",
+        ),
         (["--list-sets=basic"], "--list-sets does not take a value."),
         (
             ["--set="],

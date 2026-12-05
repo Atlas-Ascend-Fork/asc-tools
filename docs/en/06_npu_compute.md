@@ -68,83 +68,84 @@ source ${INSTALL_DIR}/set_env.sh
 
 ## Command Format and Options
 
-`npu-compute` supports two usage modes: performance data collection and report unpacking.
+> [!NOTE]
+> Replace values enclosed in angle brackets `<>`.<br>
+> Items enclosed in square brackets `[]` are optional.
 
-### Command Format
+<!-- Documentation maintenance. Group commands and options by usage. Use descriptive placeholders and keep allowed values, defaults, and constraints in the description column. Verify them against the CLI implementation and tests. -->
 
-Collect performance data:
+Choose one operation per command from the sections below. You can list available metrics, collect performance data, or unpack a report.
+
+Use `-h` or `--help` on its own or with other tool options to display help. The tool still reports option parsing errors when displaying help.
+
+### Show Help
+
+```text
+npu-compute <option>
+```
+
+| Option syntax | Repeatable | Description |
+| :--- | :--- | :--- |
+| `-h`, `--help` | Yes | Displays command usage and options. |
+
+### List Available Metrics
+
+```text
+npu-compute <option>
+```
+
+| Option syntax | Repeatable | Description |
+| :--- | :--- | :--- |
+| `--list-sections` | No | Lists supported Section names. |
+| `--list-sets` | No | Lists supported Sets and the Sections in each Set. |
+
+Use either `--list-sections` or `--list-sets` by itself.
+
+### Collect Performance Data
 
 ```text
 npu-compute [options] [--] <program> [program-arguments]
 ```
 
-Unpack an existing report:
+| Placeholder | Description |
+| :--- | :--- |
+| `[options]` | Collection options listed below. Place them before the target program. |
+| `[--]` | Optional separator before the target program. Required if the program name starts with `-`. |
+| `<program>` | Target program. Use an absolute path, a relative path, or a command name. If you use a command name, the program must be discoverable through `PATH`. |
+| `[program-arguments]` | Arguments for the target program. The tool passes everything after the program to it unchanged. |
+
+| Option syntax | Repeatable | Description |
+| :--- | :--- | :--- |
+| `--section <section-name>` | Yes | Selects a Section to collect.<br>Specify a case-sensitive Section name. Run `npu-compute --list-sections` or see [Metrics](#metrics) for supported names. Repeat `--section` for each group, as in `--section Memory --section L2Cache`. |
+| `--set <set-name>` | Yes | Selects a predefined Set of Sections to collect. This is equivalent to selecting each Section in the Set with `--section`.<br>Accepted values: `basic`, `full`. Names are case-sensitive.<br>In `kernel` mode, `basic` is the default if neither `--set` nor `--section` is specified. |
+| `--replay-mode <mode>` | No | Selects how the tool replays the workload.<br>Accepted values: `kernel`, `application`. Default: `kernel`.<br>In `application` mode, select only `--section Communication`. See [Replay Modes](#replay-modes). |
+| `--cache-control <mode>` | No | Controls L2 cache handling for `kernel` replay.<br>Accepted values: `all`, `none`. Default: `none`.<br>`all` enables L2 cache flushing before supported replay passes.<br>`none` disables L2 cache flushing. See [Controlling the L2 Cache](#controlling-the-l2-cache). |
+| `--no-pack` | No | Writes raw results to a unique result subdirectory without creating a `.npu-rep` report. |
+| `-o <output-path>`, `--export <output-path>` | No | Sets where collection results are saved.<br>See [Output Path Rules](#output-path-rules) for report path and directory requirements. |
+
+#### Output Path Rules
+
+- When packaging a report, specify a file path ending in `.npu-rep` or an existing directory. The parent directory of the report file must already exist. The tool does not overwrite existing files. If you omit `--export`, the tool saves the report in the current directory.
+- With `--no-pack`, specify an existing parent directory. The tool creates a unique result subdirectory inside it. If you omit `--export`, the tool uses the current directory as the parent.
+
+### Unpack a Report
 
 ```text
 npu-compute --import <report-file> [--export <directory>]
 ```
 
-| Placeholder           | Description                                                                                                                                                                    |
-| :-------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `[options]`           | Tool options. Must precede the target program. See [Options](#options).                                                                                                        |
-| `[--]`                | Optional separator placed before the target program to separate tool options from the target program and its arguments. Required when the target program name starts with `-`. |
-| `<program>`           | Target program. Can be specified using an absolute path, a relative path, or a command name; when a command name is used, the program must be discoverable through `PATH`.     |
-| `[program-arguments]` | Arguments passed unchanged to the target program.                                                                                                                              |
-| `<report-file>`       | Path to an existing `.npu-rep` report.                                                                                                                                         |
-| `<directory>`         | Existing directory that receives the unpacked results.                                                                                                                         |
+| Option syntax | Repeatable | Description |
+| :--- | :--- | :--- |
+| `-i <report-file>`, `--import <report-file>` | No | Unpacks an existing report.<br>Specify the path to an existing `.npu-rep` report. |
+| `-o <directory>`, `--export <directory>` | No | Sets where unpacked results are saved.<br>Specify an existing directory. If you omit this option, the tool uses the current directory. The tool creates a unique result subdirectory there and does not overwrite existing result directories. |
 
-Everything after the target program is passed to it as arguments.
-
-> [!NOTE]
-> Replace values enclosed in angle brackets `<>`.<br>
-> Items enclosed in square brackets `[]` are optional.
-
-### Options
-
-<!-- Documentation maintenance. Use descriptive placeholders for arguments. Keep allowed values, defaults, and constraints in the description column. Verify options and defaults against the CLI implementation and tests. -->
-
-| Option syntax                                | Applicable mode | Repeatable | Description                                                                                                                                                      |
-| :------------------------------------------- | :-------------- | :--------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-h`, `--help`                               | All             | Yes        | Displays help.                                                                                                                                                   |
-| `--list-sections`                            | Query           | No         | Lists supported Section names.                                                                                                                                   |
-| `--list-sets`                                | Query           | No         | Lists `basic`, `full`, and the Sections in each Set.                                                                                                             |
-| `--section <section-name>`                   | Collect         | Yes        | Selects a Section by its case-sensitive name. See [Metrics](#metrics) for available names.                                                                       |
-| `--set <set-name>`                           | Collect         | Yes        | Selects the case-sensitive Set `basic` or `full`, with `basic` as the default. Selecting a Set is equivalent to selecting each of its Sections with `--section`. |
-| `--replay-mode <mode>`                       | Collect         | No         | Selects either `kernel` mode or `application` mode. The default is `kernel` mode. See [Replay Modes](#replay-modes).                                             |
-| `--no-pack`                                  | Collect         | No         | Outputs the original result files without packaging them into a `.npu-rep` report.                                                                               |
-| `--cache-control <mode>`                     | Collect         | No         | [Controls L2 cache handling](#controlling-the-l2-cache) in `kernel` mode. Accepts `all` or `none`, with `none` as the default.                                   |
-| `-i <report-file>`, `--import <report-file>` | Unpack          | No         | Unpacks the specified `.npu-rep` report.                                                                                                                         |
-| `-o <output-path>`, `--export <output-path>` | Collect, Unpack | No         | Specifies the output location. See [Output Path Rules](#output-path-rules).                                                                                      |
-
-Combination rules:
-
-- A command can use options from only one mode, as shown in the Applicable mode column.
-  - Query: accepts only one query option.
-  - Unpack: accepts only `--import` (required) and `--export` (optional).
-  - Collect: requires a target program; collect-mode options are optional.
-- `--help` takes precedence over other options: when combined with other valid options, only help is shown.
-
-#### Output Path Rules
-
-<!-- Documentation maintenance. Keep output path rules in this section and link to them from the option table. -->
-
-- Collection: specifies a report file path ending in `.npu-rep` or an existing directory. The parent directory of the report file must already exist, and existing files are not overwritten. If the option is not used, the report is saved in the current directory.
-- Collection with `--no-pack`: accepts only an existing parent directory, creates a unique result subdirectory, and generates no `.npu-rep` file. Without `--export`, the current directory is used.
-- Unpacking: specifies an existing directory for the unpacked results. The tool creates a unique result subdirectory inside it and does not overwrite existing result directories. If the option is not used, the results are saved in a new result subdirectory under the current directory.
-
-Use the following commands to view help and the currently supported Sections and sets:
-
-```bash
-npu-compute --help
-npu-compute --list-sections
-npu-compute --list-sets
-```
+To unpack a report, use `--import` alone or with `--export` as the only additional option.
 
 ## Performance Data Collection
 
 <!-- Documentation maintenance. Cover metric selection, replay modes, and cache options here. Keep scenario-specific commands and result descriptions in their relevant subsections. -->
 
-The tool runs the target program and collects the selected metrics. After successful collection, it generates a `.npu-rep` report by default. For target program syntax and arguments, see [Command Format](#command-format). For chip support and program requirements, see [Constraints](#constraints).
+The tool runs the target program and collects the selected metrics. After successful collection, it generates a `.npu-rep` report by default. For target program syntax and arguments, see [Collect Performance Data](#collect-performance-data). For chip support and program requirements, see [Constraints](#constraints).
 
 ### Selecting Metrics
 
@@ -292,26 +293,25 @@ To view a Chrome Trace timeline, open `chrome://tracing` in Chrome, select **Loa
 
 A report can contain the following files:
 
-| File                                                                                                            | Section                                                                                                          | Replay mode                       | Content                                                                                                                                                                                                                                                                                                                                                                             |
-| :-------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- | :-------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`app_communication_summary.jsonl`](appendix/npu_compute_performance_data/app_communication_summary.md)         | `Communication`                                                                                                  | `application` mode                | Compute, communication, and overlap durations per device. Generated when a device is identified.                                                                                                                                                                                                                                                                                    |
-| [`CommunicationTrace.json`](appendix/npu_compute_performance_data/communication_trace.md)                       | `Communication`                                                                                                  | `application` mode                | Communication and compute timeline in Chrome Trace format.                                                                                                                                                                                                                                                                                                                          |
-| [`HardwareInfo.jsonl`](appendix/npu_compute_performance_data/hardware_info.md)                                  | Any supported Section                                                                                            | `kernel` mode, `application` mode | Host and NPU hardware information.                                                                                                                                                                                                                                                                                                                                                  |
-| `objdump.txt`                                                                                                   | `PmSampling` or `SourceCounter`                                                                                  | `kernel` mode                     | Original operator disassembly. Both Sections share a single file when selected together. Compile with `-lineinfo` to include source line information.                                                                                                                                                                                                                               |
-| <a name="task-and-block-occupancy-timeline"></a> `AiCoreOccupancy.json`                                         | Any `kernel` mode Section                                                                                        | `kernel` mode                     | [Task and block occupancy timeline](appendix/npu_compute_performance_data/aicore_occupancy.md) in Chrome Trace format, with replay identifiers and raw system counter values.                                                                                                                                                                                                              |
-| [`PipeTrace.json`](appendix/npu_compute_performance_data/pipe_trace.md)                                         | `Pipeline`                                                                                                       | `kernel` mode                     | Pipeline activity timeline in Chrome Trace format.                                                                                                                                                                                                                                                                                                                                  |
-| `SimtWarpOccupancy.json`                                                                                        | `Occupancy`                                                                                                      | `kernel` mode                     | [SIMT Warp activity timeline](appendix/npu_compute_performance_data/simt_warp_occupancy.md) in Chrome Trace format. Generated when valid Warp records are available.                                                                                                                                                                                                                |
-| <a name="sqlite-database"></a> `summary.db`                                                                     | Sections that generate CSV files, `PmSampling`, or `SourceCounter`                                               | `kernel` mode                     | Stores performance data in tables. The tool generates it when data from a valid CSV is written to the database or collection for `PmSampling` or `SourceCounter` completes. See [Performance Database](appendix/npu_compute_performance_data/summary_db.md) for the tables it contains.                                                                                             |
-| `summary.jsonl`                                                                                                 | Any supported Section                                                                                            | `kernel` mode, `application` mode | In `kernel` mode, records a performance summary, [performance hints](appendix/npu_compute_performance_data/summary_jsonl.md#performancehints), and an operator overview. In `application` mode, records a [basic summary](appendix/npu_compute_performance_data/summary_jsonl.md#per-kernel-summary) for each successful Kernel invocation whose name and device can be identified. |
-| `symbolizer.json`                                                                                               | `PmSampling`                                                                                                     | `kernel` mode                     | Function and inline information for sampled addresses.                                                                                                                                                                                                                                                                                                                              |
-| [`<Section-name>.csv`](appendix/npu_compute_performance_data/npu_compute_performance_data.md#section-csv-files) | `ArithmeticUtilization`, `L2Cache`, `Memory`, `MemoryL0`, `MemoryUB`, `PipeUtilization`, `ResourceConflictRatio` | `kernel` mode                     | Metric data for the Section. Generated when metric data is collected.                                                                                                                                                                                                                                                                                                               |
+| File | Section | Replay mode | Content |
+| :--- | :--- | :--- | :--- |
+| <a name="task-and-block-occupancy-timeline"></a> [`AiCoreOccupancy.json`](appendix/npu_compute_performance_data/aicore_occupancy.md) | Any `kernel` mode Section | `kernel` mode | Task and block occupancy timeline in Chrome Trace format, with replay identifiers and raw system counter values. |
+| [`app_communication_summary.jsonl`](appendix/npu_compute_performance_data/app_communication_summary.md) | `Communication` | `application` mode | Compute, communication, and overlap durations per device. Generated when a device is identified. |
+| [`CommunicationTrace.json`](appendix/npu_compute_performance_data/communication_trace.md) | `Communication` | `application` mode | Communication and compute timeline in Chrome Trace format. |
+| [`HardwareInfo.jsonl`](appendix/npu_compute_performance_data/hardware_info.md) | Any supported Section | `kernel` mode, `application` mode | Host and NPU hardware information. |
+| `objdump.txt` | `PmSampling` or `SourceCounter` | `kernel` mode | Original operator disassembly. Both Sections share a single file when selected together. Compile with `-lineinfo` to include source line information. |
+| [`PipeTrace.json`](appendix/npu_compute_performance_data/pipe_trace.md) | `Pipeline` | `kernel` mode | Pipeline activity timeline in Chrome Trace format. |
+| [`SimtWarpOccupancy.json`](appendix/npu_compute_performance_data/simt_warp_occupancy.md) | `Occupancy` | `kernel` mode | SIMT Warp activity timeline in Chrome Trace format. Generated when valid Warp records are available. |
+| <a name="sqlite-database"></a> [`summary.db`](appendix/npu_compute_performance_data/summary_db.md) | Sections that generate CSV files, `PmSampling`, or `SourceCounter` | `kernel` mode | Stores performance data in tables. The tool generates it when data from a valid CSV is written to the database or collection for `PmSampling` or `SourceCounter` completes. |
+| [`summary.jsonl`](appendix/npu_compute_performance_data/summary_jsonl.md) | Any supported Section | `kernel` mode, `application` mode | In `kernel` mode, records a performance summary, performance hints, and an operator overview. In `application` mode, records a basic summary for each successful Kernel invocation whose name and device can be identified. |
+| `symbolizer.json` | `PmSampling` | `kernel` mode | Function and inline information for sampled addresses. |
+| [`<Section-name>.csv`](appendix/npu_compute_performance_data/npu_compute_performance_data.md#section-csv-files) | `ArithmeticUtilization`, `L2Cache`, `Memory`, `MemoryL0`, `MemoryUB`, `PipeUtilization`, `ResourceConflictRatio` | `kernel` mode | Metric data for the Section. Generated when metric data is collected. |
 
 `Pipeline` uses sampling to generate the pipeline diagram, independent of the number of cores enabled; even when all cores are enabled, the diagram shows data for at most six sampled Groups.
 
 `summary.jsonl` stores Roofline data in a record whose `category` is `Roofline`. For field definitions and plotting formulas, see [Roofline data](appendix/npu_compute_performance_data/summary_jsonl.md#roofline).
 
 `NA` in a CSV means that no valid value was collected for that metric; other metrics remain available.
-
 ### Unpacking a Report
 
 Use `--import` to specify an existing `.npu-rep` report. The tool unpacks it into a result directory and prints the directory path.
@@ -392,8 +392,7 @@ Each collection command profiles one Kernel in one process. The target program m
 <a name="collecting-a-simt-warp-timeline"></a>
 
 - The `Occupancy` Section collects the SIMT Warp activity timeline. If the tool confirms that the operator has no SIMT instructions, it skips Warp collection and can exit successfully even when this is the only Section selected. If the operator may contain SIMT instructions and the tool obtains no valid Warp records, collection fails when this is the only Section selected. With other Sections selected, the tool reports that the Warp report is missing and retains the other successful results.
-- Hardware limits collection of the `Pipeline` Section to one process at a time on each device. If multiple processes collect this Section concurrently on the same device, only one produces output normally. Collection fails for the other processes.
-- The `PmSampling` Section shares a hardware constraint with the `Pipeline` Section. When a process collects the `PmSampling` Section, other processes on the same device cannot collect either Section concurrently. Concurrent collection may leave samples missing or cause collection to fail.
+- The `Pipeline` and `PmSampling` Sections share a hardware resource constraint. On the same device, at most one process can collect either Section at a time. When multiple processes collect either Section concurrently, one process normally produces output and the others may fail. `PmSampling` collection may also produce incomplete samples.
 - The `PmSampling` Section helps analyze stalls in SIMT instructions during operator execution. Hardware sampling is periodic. If the SIMT code in an operator runs for too short a time, it may finish between sampling instants, leaving no valid samples and an empty `PcSampling` table. The tool retains successful results from other Sections.
 - The `SourceCounter` Section collects SIMT UB bank conflicts only when SIMT threads use `__ubuf__` pointers to read or write UB data shared by a thread block directly. For SIMD VF, these metrics cover recognized vector UB accesses that use `asc_load` to read UB data into vector registers or `asc_store` to write vector register data back to UB.
 - When collecting the `Pipeline` Section or the `PmSampling` Section for a SIMT operator, `noinline` `__aicore__` functions are not supported, including `printf` and `asc_dump`.

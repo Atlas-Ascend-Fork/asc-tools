@@ -1,4 +1,4 @@
-# PipeUtilization（计算和搬运单元耗时占比）
+# PipeUtilization.csv
 
 `PipeUtilization.csv`记录流水活跃时间、周期占比、活跃带宽及指令缓存未命中率。活跃带宽以对应流水的活跃时间为分母。部分带宽依赖`Memory`或`MemoryUB`数据，缺少对应数据时记为`NA`。
 

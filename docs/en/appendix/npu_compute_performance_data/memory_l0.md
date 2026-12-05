@@ -1,4 +1,4 @@
-# MemoryL0 (L0 read and write bandwidth)
+# MemoryL0.csv
 
 `MemoryL0.csv` records AIC L0 read and write bandwidth.
 

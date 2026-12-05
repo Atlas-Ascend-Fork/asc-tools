@@ -1,20 +1,20 @@
-# 性能数据库（`summary.db`）
+# summary.db
 
 <a name="sqlite数据库"></a>
 
-`summary.db`采用SQLite格式，与原CSV位于同一结果目录。下表列出各表的数据来源和字段说明。
+性能数据库`summary.db`采用SQLite格式，与原始CSV文件位于同一结果目录。下表列出各表的数据来源和字段说明。
 
 | 数据表 | 数据来源 | 内容 |
 |---|---|---|
-| `ArithmeticUtilization` | 同名CSV | [ArithmeticUtilization](arithmetic_utilization.md)。 |
+| `ArithmeticUtilization` | 同名CSV | [ArithmeticUtilization](arithmetic_utilization.md) |
 | `FieldUnitMap` | 带单位映射的数据表或成功写入的CSV记录。 | `field_name`保存字段名，`unit`保存单位。无单位时为SQL `NULL`。 |
-| `L2Cache` | 同名CSV | [L2Cache](l2_cache.md)。 |
-| `Memory` | 同名CSV | [Memory](memory.md)。 |
-| `MemoryL0` | 同名CSV | [MemoryL0](memory_l0.md)。 |
-| `MemoryUB` | 同名CSV | [MemoryUB](memory_ub.md)。 |
+| `L2Cache` | 同名CSV | [L2Cache](l2_cache.md) |
+| `Memory` | 同名CSV | [Memory](memory.md) |
+| `MemoryL0` | 同名CSV | [MemoryL0](memory_l0.md) |
+| `MemoryUB` | 同名CSV | [MemoryUB](memory_ub.md) |
 | `PcSampling` | `PmSampling` Section | 按SIMT指令地址汇总八种等待或阻塞状态的采样计数。见[PC采样状态说明](#pcsamplingpc采样状态累计计数)。 |
-| `PipeUtilization` | 同名CSV | [PipeUtilization](pipe_utilization.md)。 |
-| `ResourceConflictRatio` | 同名CSV | [ResourceConflictRatio](resource_conflict_ratio.md)。 |
+| `PipeUtilization` | 同名CSV | [PipeUtilization](pipe_utilization.md) |
+| `ResourceConflictRatio` | 同名CSV | [ResourceConflictRatio](resource_conflict_ratio.md) |
 | `SourceCounter` | `SourceCounter` Section | 按原始指令地址汇总的执行计数和访存指标，见[SourceCounter指标说明](#sourcecounter)。 |
 
 ## PcSampling（PC采样状态累计计数）

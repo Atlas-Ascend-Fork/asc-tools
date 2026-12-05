@@ -72,87 +72,88 @@ source ${INSTALL_DIR}/set_env.sh
 
 ## 命令格式与选项
 
-`npu-compute`支持性能数据采集和报告解包两种使用方式。
+> [!NOTE]说明
+> 尖括号 `<>` 内为需要替换的值。<br>
+> 方括号 `[]` 内为可选项。
 
-### 命令格式
+<!--
+文档维护说明
+按使用场景组织命令和选项。用有含义的尖括号占位符表示参数，将枚举值、默认值和约束放在说明列。
+交付前对照 CLI 实现和测试核对命令、默认值和表格。
+-->
 
-采集性能数据：
+每条命令选择下列一种用法，可查询可用指标、采集性能数据或解包已有报告。
+
+可以单独使用 `-h` 或 `--help`，也可以与其他工具选项一起使用。显示帮助时，工具仍会报告选项解析错误。
+
+### 查看帮助
+
+```text
+npu-compute <option>
+```
+
+| 选项格式 | 可重复 | 说明 |
+| :--- | :--- | :--- |
+| `-h`、`--help` | 是 | 显示命令用法和选项说明。 |
+
+### 查询可用指标
+
+```text
+npu-compute <option>
+```
+
+| 选项格式 | 可重复 | 说明 |
+| :--- | :--- | :--- |
+| `--list-sections` | 否 | 列出支持的指标组名称。 |
+| `--list-sets` | 否 | 列出支持的指标组集合及各集合包含的 Section。 |
+
+单独使用 `--list-sections` 或 `--list-sets`。
+
+### 采集性能数据
 
 ```text
 npu-compute [options] [--] <program> [program-arguments]
 ```
 
-解包已有报告：
+| 占位符 | 说明 |
+| :--- | :--- |
+| `[options]` | 下表中的采集选项，必须位于目标程序之前。 |
+| `[--]` | 放在目标程序前的可选分隔符。目标程序名称以 `-` 开头时必须添加。 |
+| `<program>` | 目标程序，可以使用绝对路径、相对路径或命令名指定。使用命令名时，目标程序必须能够通过 `PATH` 环境变量找到。 |
+| `[program-arguments]` | 目标程序的参数。目标程序后的所有内容均原样传递给它。 |
+
+| 选项格式 | 可重复 | 说明 |
+| :--- | :--- | :--- |
+| `--section <section-name>` | 是 | 选择要采集的指标组。<br>指定区分大小写的指标组名称。运行 `npu-compute --list-sections` 或查看[性能指标](#性能指标)获取支持的名称。选择多个指标组时分别指定，例如 `--section Memory --section L2Cache`。 |
+| `--set <set-name>` | 是 | 选择要采集的预定义指标组集合。等价于分别用 `--section` 选择集合中的各指标组。<br>可选值：`basic`、`full`。名称区分大小写。<br>在 `kernel` 模式下，省略 `--set` 和 `--section` 时默认使用 `basic`。 |
+| `--replay-mode <mode>` | 否 | 选择采集时的重放方式。<br>可选值：`kernel`、`application`。默认值：`kernel`。<br>使用 `application` 模式时，仅选择 `--section Communication`。详见[重放模式](#重放模式)。 |
+| `--cache-control <mode>` | 否 | 控制 `kernel` 模式下的 L2 缓存处理。<br>可选值：`all`、`none`。默认值：`none`。<br>`all` 在支持缓存清理的重放轮次开始前启用 L2 缓存清理。<br>`none` 禁用 L2 缓存清理。详见[控制 L2 缓存](#控制l2缓存)。 |
+| `--no-pack` | 否 | 将原始结果写入唯一的结果子目录，不生成 `.npu-rep` 报告。 |
+| `-o <output-path>`、`--export <output-path>` | 否 | 设置采集结果的输出位置。<br>报告路径和目录要求见[输出路径规则](#输出路径规则)。 |
+
+#### 输出路径规则
+
+- 打包采集时，指定以 `.npu-rep` 结尾的报告文件路径或已有目录。报告文件的父目录必须已存在，且工具不会覆盖已有文件。省略 `--export` 时，报告保存在当前目录。
+- 使用 `--no-pack` 时，指定已有父目录，工具会在其中创建唯一的结果子目录。省略 `--export` 时，使用当前目录作为父目录。
+
+### 解包已有报告
 
 ```text
 npu-compute --import <report-file> [--export <directory>]
 ```
 
-| 占位符                | 说明                                                                                                   |
-| :-------------------- | :----------------------------------------------------------------------------------------------------- |
-| `[options]`           | 工具选项，必须位于目标程序之前，见[选项](#选项)。                                                      |
-| `[--]`                | 可选分隔符，放在目标程序前，用于分隔工具选项和目标程序及其参数。目标程序名称以`-`开头时必须添加。      |
-| `<program>`           | 目标程序，可以使用绝对路径、相对路径或命令名指定；使用命令名时，该程序必须能够通过`PATH`环境变量找到。 |
-| `[program-arguments]` | 原样传递给目标程序的参数。                                                                             |
-| `<report-file>`       | 已有`.npu-rep`报告文件的路径。                                                                         |
-| `<directory>`         | 保存解包结果的已有目录。                                                                               |
+| 选项格式 | 可重复 | 说明 |
+| :--- | :--- | :--- |
+| `-i <report-file>`、`--import <report-file>` | 否 | 解包已有报告。<br>指定已有 `.npu-rep` 报告的路径。 |
+| `-o <directory>`、`--export <directory>` | 否 | 设置解包结果的输出位置。<br>指定已有目录。省略该选项时使用当前目录。工具会在其中创建唯一的结果子目录，不会覆盖已有结果目录。 |
 
-目标程序后的所有内容均作为程序参数传递。
-
-> [!NOTE]说明
-> 尖括号`<>`内为需要替换的值。<br>
-> 方括号`[]`内为可选项。
-
-### 选项
-
-<!--
-文档维护说明
-用有含义的尖括号占位符表示参数，将枚举值、默认值和约束放在说明列。
-交付前对照CLI实现和测试核对命令、默认值和表格。
--->
-
-| 选项格式                                     | 适用模式   | 可重复 | 说明                                                                                                    |
-| :------------------------------------------- | :--------- | :----- | :------------------------------------------------------------------------------------------------------ |
-| `-h`、`--help`                               | 全部       | 是     | 显示帮助信息。                                                                                          |
-| `--list-sections`                            | 查询       | 否     | 列出支持的指标组名称。                                                                                  |
-| `--list-sets`                                | 查询       | 否     | 列出`basic`、`full`及其包含的Section。                                                                  |
-| `--section <section-name>`                   | 采集       | 是     | 按名称选择指标组，区分大小写。可用名称见[性能指标](#性能指标)。                                         |
-| `--set <set-name>`                           | 采集       | 是     | 选择指标组集合：`basic`或`full`，区分大小写，默认`basic`。等价于分别用`--section`选择集合中的各指标组。 |
-| `--replay-mode <mode>`                       | 采集       | 否     | 支持`kernel`模式和`application`模式，默认为`kernel`模式。详见[重放模式](#重放模式)。                    |
-| `--no-pack`                                  | 采集       | 否     | 不打包`.npu-rep`，直接输出原始结果。                                                                    |
-| `--cache-control <mode>`                     | 采集       | 否     | [控制L2缓存](#控制l2缓存)，可选`all`或`none`，默认`none`。仅适用于`kernel`模式。                        |
-| `-i <report-file>`、`--import <report-file>` | 解包       | 否     | 解包指定的`.npu-rep`报告。                                                                              |
-| `-o <output-path>`、`--export <output-path>` | 采集、解包 | 否     | 指定输出位置。可用路径见[输出路径规则](#输出路径规则)。                                                 |
-
-组合规则：
-
-- 一条命令只能使用“适用模式”列中同一模式的选项。
-  - 查询：只接受一个查询选项。
-  - 解包：只接受`--import`（必需）和`--export`（可选）。
-  - 采集：必须指定目标程序，采集模式选项按需使用。
-- `--help`优先于其他选项：与其他有效选项组合时只显示帮助。
-
-#### 输出路径规则
-
-<!-- 文档维护说明：在此集中说明输出路径规则，选项表链接到本节。 -->
-
-- 采集：指定以`.npu-rep`结尾的报告文件路径或已有目录。报告文件的父目录必须已存在，且不会覆盖已有文件。不使用该选项时，报告保存在当前目录。
-- 配合`--no-pack`采集：仅接受已有父目录，在其中创建唯一结果子目录，不生成`.npu-rep`文件；省略`--export`时使用当前目录。
-- 解包：指定保存解包结果的已有目录，工具会在其中创建唯一的结果子目录，不会覆盖已有结果目录。不使用该选项时，解包结果保存在当前目录下新建的结果子目录中。
-
-使用以下命令查看帮助和当前支持的指标组、集合：
-
-```bash
-npu-compute --help
-npu-compute --list-sections
-npu-compute --list-sets
-```
+解包时单独使用 `--import`，也可以只额外指定 `--export`。
 
 ## 性能数据采集
 
 <!-- 文档维护说明：本节说明如何选择指标、重放模式和缓存选项，具体场景的采集命令和结果说明放在专项章节。 -->
 
-工具运行指定的目标程序并采集所选指标，采集成功后默认生成`.npu-rep`报告。目标程序的指定方式和参数传递规则见[命令格式](#命令格式)，芯片支持范围和目标程序要求见[约束说明](#约束说明)。
+工具运行指定的目标程序并采集所选指标，采集成功后默认生成`.npu-rep`报告。目标程序的指定方式和参数传递规则见[采集性能数据](#采集性能数据)，芯片支持范围和目标程序要求见[约束说明](#约束说明)。
 
 ### 选择指标
 
@@ -290,7 +291,7 @@ npu-compute: directory= <parent-directory>/report_<timestamp-ms>_<8-lowercase-he
 
 <!-- 文档维护说明：移动或精简报告说明时保留已有锚点。交付前核对链接并运行`git diff --check`。 -->
 
-`.npu-rep`报告可直接使用可视化工具查看（参见[可视化工具使用说明](https://gitcode.com/opdevtools/plugin_release/blob/dev/docs/user_guide.md)），也可解包后查看其中的采集文件。
+`.npu-rep`报告可直接使用可视化工具查看（参见[可视化工具使用说明](https://gitcode.com/opdevtools/plugin_release/blob/main/docs/user_guide.md)），也可解包后查看其中的采集文件。
 
 查看Chrome Trace格式的时间线时，在Chrome地址栏打开`chrome://tracing`，选择**Load**并加载结果目录中的JSON文件。
 
@@ -300,26 +301,25 @@ npu-compute: directory= <parent-directory>/report_<timestamp-ms>_<8-lowercase-he
 
 报告可包含以下文件：
 
-| 文件                                                                                                          | Section                                                                                                          | 重放模式                        | 内容                                                                                                                                                                                                                                                                            |
-| :------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------------- | :------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [`app_communication_summary.jsonl`](appendix/npu_compute_performance_data/app_communication_summary.md)       | `Communication`                                                                                                  | `application`模式               | 各设备的计算耗时、通信耗时和重叠时长。识别到设备时生成。                                                                                                                                                                                                                        |
-| [`CommunicationTrace.json`](appendix/npu_compute_performance_data/communication_trace.md)                     | `Communication`                                                                                                  | `application`模式               | 通信与计算时间线，采用Chrome Trace格式。                                                                                                                                                                                                                                        |
-| [`HardwareInfo.jsonl`](appendix/npu_compute_performance_data/hardware_info.md)                                | 任意支持的Section                                                                                                | `kernel`模式、`application`模式 | 主机和NPU硬件信息。                                                                                                                                                                                                                                                             |
-| `objdump.txt`                                                                                                 | `PmSampling`或`SourceCounter`                                                                                    | `kernel`模式                    | 原始算子程序的反汇编。同时选择两个Section时共用一份文件。使用`-lineinfo`编译时可显示源码行号。                                                                                                                                                                                  |
-| <a name="task与block占用时间线"></a> `AiCoreOccupancy.json`                                                   | 任意`kernel`模式的Section                                                                                        | `kernel`模式                    | [task与block占用时间线](appendix/npu_compute_performance_data/aicore_occupancy.md)，采用Chrome Trace格式，保留重放标识和原始系统计数器值。                                                                                                                                             |
-| [`PipeTrace.json`](appendix/npu_compute_performance_data/pipe_trace.md)                                       | `Pipeline`                                                                                                       | `kernel`模式                    | 流水活动时间线，采用Chrome Trace格式。                                                                                                                                                                                                                                          |
-| `SimtWarpOccupancy.json`                                                                                      | `Occupancy`                                                                                                      | `kernel`模式                    | [SIMT Warp活动时间线](appendix/npu_compute_performance_data/simt_warp_occupancy.md)，采用Chrome Trace格式。采集到有效Warp记录时生成。                                                                                                                                           |
-| <a name="sqlite数据库"></a> `summary.db`                                                                      | 生成CSV的Section，或`PmSampling`、`SourceCounter`                                                                | `kernel`模式                    | 按表保存性能数据。有效CSV的数据成功写入数据库，或完成`PmSampling`、`SourceCounter`任一项采集时生成。所含数据表见[性能数据库](appendix/npu_compute_performance_data/summary_db.md)。                                                                                             |
-| `summary.jsonl`                                                                                               | 任意支持的Section                                                                                                | `kernel`模式、`application`模式 | `kernel`模式记录性能汇总、[性能提示](appendix/npu_compute_performance_data/summary_jsonl.md#performancehints)和算子概览。`application`模式为每次名称和设备可确定的成功核函数调用各生成一份[基础摘要](appendix/npu_compute_performance_data/summary_jsonl.md#逐kernel基础摘要)。 |
-| `symbolizer.json`                                                                                             | `PmSampling`                                                                                                     | `kernel`模式                    | 采样地址对应的函数和内联调用信息。                                                                                                                                                                                                                                              |
-| [`<Section-name>.csv`](appendix/npu_compute_performance_data/npu_compute_performance_data.md#section-csv文件) | `ArithmeticUtilization`、`L2Cache`、`Memory`、`MemoryL0`、`MemoryUB`、`PipeUtilization`、`ResourceConflictRatio` | `kernel`模式                    | 对应Section的指标数据。采集到指标数据时生成。                                                                                                                                                                                                                                   |
+| 文件 | Section | 重放模式 | 内容 |
+| :--- | :--- | :--- | :--- |
+| <a name="task与block占用时间线"></a> [`AiCoreOccupancy.json`](appendix/npu_compute_performance_data/aicore_occupancy.md) | 任意`kernel`模式的Section | `kernel`模式 | task与block占用时间线，采用Chrome Trace格式，保留重放标识和原始系统计数器值。 |
+| [`app_communication_summary.jsonl`](appendix/npu_compute_performance_data/app_communication_summary.md) | `Communication` | `application`模式 | 各设备的计算耗时、通信耗时和重叠时长。识别到设备时生成。 |
+| [`CommunicationTrace.json`](appendix/npu_compute_performance_data/communication_trace.md) | `Communication` | `application`模式 | 通信与计算时间线，采用Chrome Trace格式。 |
+| [`HardwareInfo.jsonl`](appendix/npu_compute_performance_data/hardware_info.md) | 任意支持的Section | `kernel`模式、`application`模式 | 主机和NPU硬件信息。 |
+| `objdump.txt` | `PmSampling`或`SourceCounter` | `kernel`模式 | 原始算子程序的反汇编。同时选择两个Section时共用一份文件。使用`-lineinfo`编译时可显示源码行号。 |
+| [`PipeTrace.json`](appendix/npu_compute_performance_data/pipe_trace.md) | `Pipeline` | `kernel`模式 | 流水活动时间线，采用Chrome Trace格式。 |
+| [`SimtWarpOccupancy.json`](appendix/npu_compute_performance_data/simt_warp_occupancy.md) | `Occupancy` | `kernel`模式 | SIMT Warp活动时间线，采用Chrome Trace格式。采集到有效Warp记录时生成。 |
+| <a name="sqlite数据库"></a> [`summary.db`](appendix/npu_compute_performance_data/summary_db.md) | 生成CSV的Section，或`PmSampling`、`SourceCounter` | `kernel`模式 | 按表保存性能数据。有效CSV的数据成功写入数据库，或完成`PmSampling`、`SourceCounter`任一项采集时生成。 |
+| [`summary.jsonl`](appendix/npu_compute_performance_data/summary_jsonl.md) | 任意支持的Section | `kernel`模式、`application`模式 | `kernel`模式记录性能汇总、性能提示和算子概览。`application`模式为每次名称和设备可确定的成功核函数调用各生成一份基础摘要。 |
+| `symbolizer.json` | `PmSampling` | `kernel`模式 | 采样地址对应的函数和内联调用信息。 |
+| [`<Section-name>.csv`](appendix/npu_compute_performance_data/npu_compute_performance_data.md#section-csv文件) | `ArithmeticUtilization`、`L2Cache`、`Memory`、`MemoryL0`、`MemoryUB`、`PipeUtilization`、`ResourceConflictRatio` | `kernel`模式 | 对应Section的指标数据。采集到指标数据时生成。 |
 
 `Pipeline` Section基于采样机制生成流水图，与用户启用的核数无直接关系；即使启用全部核，流水图最多展示6个采样Group的数据。
 
 `Roofline`数据保存在`summary.jsonl`中`category`为`Roofline`的记录里。字段含义和绘图方法见[Roofline数据说明](appendix/npu_compute_performance_data/summary_jsonl.md#roofline)。
 
 CSV中的`NA`表示该项指标未采集到有效值，其他指标仍可正常查看。
-
 ### 报告解包
 
 使用`--import`指定已有的`.npu-rep`报告，工具将其解包到结果目录并输出该目录路径。
@@ -400,8 +400,7 @@ npu-compute --import ./reports/profile.npu-rep --export ./restored
 <a name="采集simt-warp时间线"></a>
 
 - `Occupancy` Section用于采集SIMT Warp活动时间线。确认算子不含SIMT指令时，工具正常跳过Warp采集，单独选择该Section也可成功退出。如果算子可能包含SIMT指令但未获得有效Warp记录，单独采集该Section会失败。与其他Section同采时，工具提示Warp报告缺失并保留其他成功结果。
-- `Pipeline` Section受硬件限制。同一NPU上，多个进程同时采集该Section时，只有一个进程能正常输出，其余进程采集失败。
-- `PmSampling` Section受硬件限制。同一NPU上，采集该Section时，其他进程不能同时采集`PmSampling` Section或`Pipeline` Section。并发采集可能导致采样数据缺失或采集失败。
+- `Pipeline` 和 `PmSampling` Section 受同一硬件资源限制。同一NPU上，同一时刻最多一个进程可以采集这两个Section中的任意一个。多个进程并发采集时，通常只有一个进程能正常输出，其余进程可能采集失败；`PmSampling` 还可能出现采样数据缺失。
 - `PmSampling` Section用于分析SIMT指令的阻塞情况。硬件按周期采样，SIMT代码执行时间过短时可能错过采样时刻，导致`PcSampling`表为空。工具仍会保留其他Section的成功结果。
 - `SourceCounter` Section的SIMT UB Bank冲突指标仅支持SIMT线程通过`__ubuf__`指针直接读写线程块共享的UB数据。SIMD VF的对应指标仅支持可识别的向量UB读写形式，也就是通过`asc_load`从UB读入向量寄存器，或通过`asc_store`从向量寄存器写回UB。
 - 为SIMT算子采集`Pipeline` Section或`PmSampling` Section时，不支持使用`noinline`的`__aicore__`函数，例如`printf`和`asc_dump`。

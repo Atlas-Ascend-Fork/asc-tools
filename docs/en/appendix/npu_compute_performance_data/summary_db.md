@@ -1,20 +1,20 @@
-# Performance Database (`summary.db`)
+# summary.db
 
 <a name="sqlite-database"></a>
 
-`summary.db` uses the SQLite format and is stored in the same result directory as the original CSV files. The following table describes the source and contents of each table.
+The `summary.db` performance database uses the SQLite format and is stored in the same result directory as the original CSV files. The following table describes the source and contents of each table.
 
 | Table | Data source | Content |
 |---|---|---|
-| `ArithmeticUtilization` | CSV with the same name | [ArithmeticUtilization](arithmetic_utilization.md). |
+| `ArithmeticUtilization` | CSV with the same name | [ArithmeticUtilization](arithmetic_utilization.md) |
 | `FieldUnitMap` | Tables with unit mappings or CSV records in the database. | `field_name` stores the column name, and `unit` stores its unit or SQL `NULL` if it has no unit. |
-| `L2Cache` | CSV with the same name | [L2Cache](l2_cache.md). |
-| `Memory` | CSV with the same name | [Memory](memory.md). |
-| `MemoryL0` | CSV with the same name | [MemoryL0](memory_l0.md). |
-| `MemoryUB` | CSV with the same name | [MemoryUB](memory_ub.md). |
+| `L2Cache` | CSV with the same name | [L2Cache](l2_cache.md) |
+| `Memory` | CSV with the same name | [Memory](memory.md) |
+| `MemoryL0` | CSV with the same name | [MemoryL0](memory_l0.md) |
+| `MemoryUB` | CSV with the same name | [MemoryUB](memory_ub.md) |
 | `PcSampling` | `PmSampling` Section | Sample counts for eight wait or stall states, grouped by SIMT instruction address. See [PC Sampling States](#pcsampling-pc-sampling-state-totals). |
-| `PipeUtilization` | CSV with the same name | [PipeUtilization](pipe_utilization.md). |
-| `ResourceConflictRatio` | CSV with the same name | [ResourceConflictRatio](resource_conflict_ratio.md). |
+| `PipeUtilization` | CSV with the same name | [PipeUtilization](pipe_utilization.md) |
+| `ResourceConflictRatio` | CSV with the same name | [ResourceConflictRatio](resource_conflict_ratio.md) |
 | `SourceCounter` | `SourceCounter` Section | Execution counts and memory metrics aggregated by original instruction address. See [SourceCounter metrics](#sourcecounter). |
 
 ## PcSampling (PC sampling state totals)

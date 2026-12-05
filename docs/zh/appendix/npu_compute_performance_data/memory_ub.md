@@ -1,4 +1,4 @@
-# MemoryUB（UB读写带宽）
+# MemoryUB.csv
 
 `MemoryUB.csv`记录AIV的UB读写带宽。
 

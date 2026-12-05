@@ -1,4 +1,4 @@
-# Memory (Memory bandwidth and transfer volume)
+# Memory.csv
 
 `Memory.csv` records read and write bandwidth, data volumes, and transfer instruction metrics for main memory, L1, and UB.
 

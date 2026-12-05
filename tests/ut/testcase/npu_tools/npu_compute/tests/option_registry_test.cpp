@@ -84,13 +84,13 @@ int TestRegisteredHelp()
     quiet.help = "Suppress output.";
     builder.Add(quiet);
     CHECK(
-        first.HelpText() == "  -v, --verbose              Show 100% of details.\n"
-                            "                             Second line.\n");
+        first.HelpText() == "  -v, --verbose                   Show 100% of details.\n"
+                            "                                  Second line.\n");
     CHECK(
-        builder.Build().HelpText() == "  -v, --verbose              Show 100% of details.\n"
-                                      "                             Second line.\n\n"
-                                      "  -s, --save-to arg          Save results.\n\n"
-                                      "      --quiet                Suppress output.\n");
+        builder.Build().HelpText() == "  -v, --verbose                   Show 100% of details.\n"
+                                      "                                  Second line.\n\n"
+                                      "  -s, --save-to arg               Save results.\n\n"
+                                      "      --quiet                     Suppress output.\n");
     CHECK(OptionRegistryBuilder{}.Build().HelpText().empty());
     return 0;
 }

@@ -420,8 +420,10 @@ int TestSets()
     CHECK(Parse({"npu-compute", "--list-sets", "--"}, &config, &errors));
     CHECK(config.list_sets && config.program.empty());
     CHECK(!Parse({"npu-compute", "--list-sets", "--", "--app"}, &config, &errors));
-    CHECK(errors == std::vector<std::string>{"use --list-sets as a standalone command."});
+    CHECK(errors == std::vector<std::string>{"Use --list-sets by itself, without a target program or other options."});
     CHECK(Parse({"npu-compute", "--list-sets"}, &config, &errors));
+    CHECK(!Parse({"npu-compute", "--list-sets", "--list-sections"}, &config, &errors));
+    CHECK(errors == std::vector<std::string>{"Use either --list-sections or --list-sets by itself."});
     for (const auto& args : std::vector<std::vector<std::string>>{
              {"--set"},
              {"--set="},
@@ -432,7 +434,6 @@ int TestSets()
              {"--set", "basic", "--import", "x.npu-rep"},
              {"--list-sets", "--list-sets"},
              {"--list-sets=basic"},
-             {"--list-sets", "--list-sections"},
              {"--list-sets", "--set", "basic"},
              {"--list-sets", "--section", "Memory"},
              {"--list-sets", "--replay-mode", "kernel"},
@@ -527,14 +528,20 @@ int TestSeparatorValidation()
          {std::vector<std::string>{"npu-compute", "--section", "Memory", "--"},
           std::vector<std::string>{"npu-compute", "--section", "Memory", "--", "", "--help"}}) {
         CHECK(!Parse(arguments, &config, &errors));
-        CHECK(errors == std::vector<std::string>{"collection requires a target program after the tool options."});
+        CHECK(
+            errors == std::vector<std::string>{"Collection requires a target program after the collection options. "
+                                               "Use --import to unpack a report."});
         CHECK(!config.show_help && config.program.empty());
     }
     CHECK(config.program_arguments == std::vector<std::string>{"--help"});
     CHECK(!Parse({"npu-compute", "--import", "report.npu-rep", "--", "./app"}, &config, &errors));
-    CHECK(errors == std::vector<std::string>{"Use --import alone or with --export as the only additional option."});
+    CHECK(
+        errors == std::vector<std::string>{
+                      "Use --import <report-file> alone or with --export <directory> as the only additional option."});
     CHECK(!Parse({"npu-compute", "--list-sections", "--", "./app"}, &config, &errors));
-    CHECK(errors == std::vector<std::string>{"use --list-sections as a standalone command."});
+    CHECK(
+        errors ==
+        std::vector<std::string>{"Use --list-sections by itself, without a target program or other options."});
     CHECK(Parse({"npu-compute", "--list-sections", "--"}, &config, &errors));
     CHECK(config.list_sections && config.program.empty());
     CHECK(Parse({"npu-compute", "--help", "--"}, &config, &errors));
@@ -585,13 +592,21 @@ int TestCombinationValidationOrder()
     CHECK(!Parse({"npu-compute", "--export", "result.npu-rep"}, &config, &errors));
     CHECK(errors == std::vector<std::string>{"--export requires a collection command or --import."});
     CHECK(!Parse({"npu-compute"}, &config, &errors));
-    CHECK(errors == std::vector<std::string>{"collection requires a target program after the tool options."});
+    CHECK(
+        errors == std::vector<std::string>{"Collection requires a target program after the collection options. "
+                                           "Use --import to unpack a report."});
     CHECK(!Parse({"npu-compute", "--section", "Memory"}, &config, &errors));
-    CHECK(errors == std::vector<std::string>{"collection requires a target program after the tool options."});
+    CHECK(
+        errors == std::vector<std::string>{"Collection requires a target program after the collection options. "
+                                           "Use --import to unpack a report."});
     CHECK(!Parse({"npu-compute", "--list-sections", "--import", "report.npu-rep", "./app"}, &config, &errors));
-    CHECK(errors == std::vector<std::string>{"Use --import alone or with --export as the only additional option."});
+    CHECK(
+        errors == std::vector<std::string>{
+                      "Use --import <report-file> alone or with --export <directory> as the only additional option."});
     CHECK(!Parse({"npu-compute", "--import", "report.npu-rep", "./app"}, &config, &errors));
-    CHECK(errors == std::vector<std::string>{"Use --import alone or with --export as the only additional option."});
+    CHECK(
+        errors == std::vector<std::string>{
+                      "Use --import <report-file> alone or with --export <directory> as the only additional option."});
     CHECK(Parse({"npu-compute", "--import", "report.npu-rep"}, &config, &errors));
     CHECK(errors.empty());
     CHECK(Parse({"npu-compute", "--help", "--export", "result.npu-rep"}, &config, &errors));
@@ -611,7 +626,7 @@ int TestHelpText()
     CHECK(std::fclose(stream) == 0);
     CHECK(usage.find("[options] [--] <program> [program-arguments]") != std::string::npos);
     CHECK(usage.find("Optional '--' separates") == std::string::npos);
-    CHECK(usage.find("Optional separator between npu-compute options and the program.") != std::string::npos);
+    CHECK(usage.find("Optional separator before the target program.") != std::string::npos);
     CHECK(usage.find("Required if the program name starts with '-'.") != std::string::npos);
     CHECK(usage.find("force-overwrite") == std::string::npos);
     CHECK(usage.find("-o, --export") != std::string::npos);
@@ -637,7 +652,7 @@ static int RunSuiteMain()
 
 TEST(NpuComputeCli, Main) { ASSERT_EQ(RunSuiteMain(), 0) << "NpuComputeCli reported failure"; }
 
-TEST(NpuComputeCli, HelpDefinesEachOptionOnce)
+TEST(NpuComputeCli, HelpGroupsOptionsByUsage)
 {
     FILE* stream = std::tmpfile();
     ASSERT_NE(stream, nullptr);
@@ -645,36 +660,44 @@ TEST(NpuComputeCli, HelpDefinesEachOptionOnce)
     ASSERT_EQ(std::fflush(stream), 0);
     const std::string usage = ReadStream(stream);
     EXPECT_EQ(std::fclose(stream), 0);
-    for (const char* option :
-         {"--help", "--list-sections", "--list-sets", "--set", "--section", "--replay-mode", "--import", "--export"}) {
-        std::istringstream lines(usage);
-        std::string line;
-        unsigned definitions = 0;
-        while (std::getline(lines, line)) {
-            const auto start = line.find_first_not_of(' ');
-            if (start != 2 && start != 6) {
-                continue;
-            }
-            std::istringstream words(line);
-            std::string name;
-            words >> name;
-            if (name.size() == 3 && name.front() == '-' && name.back() == ',') {
-                words >> name;
-            }
-            if (name == option) {
-                ++definitions;
-            }
-        }
-        EXPECT_EQ(definitions, 1U) << option;
-    }
+    EXPECT_EQ(
+        usage.find("npu-compute analyzes NPU application performance. It runs the target\n"
+                   "program, collects selected metrics, and generates or unpacks reports.\n\n"),
+        0U);
+    EXPECT_EQ(usage.find("Usage:"), std::string::npos);
+    const auto help = usage.find("Show help:\n  npu-compute <option>\n");
+    const auto metrics = usage.find("List available metrics:\n  npu-compute <option>\n");
+    const auto collect = usage.find("Collect performance data:\n");
+    const auto unpack = usage.find("Unpack a report:\n");
+    ASSERT_NE(unpack, std::string::npos);
+    EXPECT_LT(help, metrics);
+    EXPECT_LT(metrics, collect);
+    EXPECT_LT(collect, unpack);
+    EXPECT_NE(usage.find("-h, --help                      Display command usage and options.\n"), std::string::npos);
+    EXPECT_NE(
+        usage.find("--list-sections             List supported Section names accepted by --section.\n"),
+        std::string::npos);
+    EXPECT_NE(
+        usage.find("--list-sets                 List supported Sets and the Sections in each Set.\n"),
+        std::string::npos);
     EXPECT_EQ(usage.find("No section is selected by default"), std::string::npos);
     EXPECT_EQ(usage.find("Required for collection."), std::string::npos);
     EXPECT_EQ(usage.find("file path"), std::string::npos);
-    EXPECT_NE(usage.find("Defaults to basic when no set or section is given."), std::string::npos);
-    EXPECT_NE(usage.find("Import and unpack a report generated by npu-compute."), std::string::npos);
-    EXPECT_NE(usage.find("Use --import alone or with --export as the only additional option."), std::string::npos);
-    EXPECT_NE(usage.find("--export specifies the directory where the report is unpacked."), std::string::npos);
-    EXPECT_NE(usage.find("file or directory"), std::string::npos);
+    EXPECT_NE(usage.find("Accepted values: basic, full. Names are case-sensitive."), std::string::npos);
+    EXPECT_NE(
+        usage.find("Accepted values: kernel, application. Default: kernel.\n"
+                   "                                  In application mode, select only --section Communication.\n\n"),
+        std::string::npos);
+    EXPECT_NE(
+        usage.find("Accepted values: all, none. Default: none.\n"
+                   "                                  all enables L2 cache flushing before supported replay passes.\n"
+                   "                                  none disables L2 cache flushing.\n\n"),
+        std::string::npos);
+    EXPECT_NE(usage.find("npu-compute --section Memory --section L2Cache ./app\n"), std::string::npos);
+    EXPECT_NE(usage.find("--import <report-file> [--export <directory>]"), std::string::npos);
+    EXPECT_NE(usage.find("Specify the path to an existing .npu-rep report."), std::string::npos);
+    EXPECT_NE(usage.find("-o, --export <output-path>"), std::string::npos);
+    EXPECT_NE(usage.find("-o, --export <directory>"), std::string::npos);
 
     CliConfig config;
     std::vector<std::string> errors;
@@ -756,7 +779,8 @@ TEST(NpuComputeCli, ImportCombinationsUseConsistentGuidance)
              {"npu-compute", "--import", "report.npu-rep", "--export", "restored", "--list-sets"}}) {
         EXPECT_FALSE(Parse(arguments, &config, &errors));
         EXPECT_EQ(
-            errors, std::vector<std::string>{"Use --import alone or with --export as the only additional option."});
+            errors, std::vector<std::string>{"Use --import <report-file> alone or with --export <directory> "
+                                             "as the only additional option."});
     }
     EXPECT_TRUE(Parse({"npu-compute", "--import", "report.npu-rep", "--help"}, &config, &errors));
     EXPECT_TRUE(errors.empty());
@@ -819,7 +843,7 @@ TEST(NpuComputeCli, NoPackRejectsIncompatibleModesAndValues)
     EXPECT_NE(errors.front().find("cannot be combined with --import"), std::string::npos);
     for (const char* option : {"--list-sections", "--list-sets"}) {
         EXPECT_FALSE(Parse({"npu-compute", "--no-pack", option}, &config, &errors));
-        EXPECT_NE(errors.front().find("standalone"), std::string::npos);
+        EXPECT_NE(errors.front().find("by itself"), std::string::npos);
     }
     EXPECT_FALSE(Parse({"npu-compute", "--no-pack", "--no-pack", "app"}, &config, &errors));
     EXPECT_NE(errors.front().find("only be specified once"), std::string::npos);

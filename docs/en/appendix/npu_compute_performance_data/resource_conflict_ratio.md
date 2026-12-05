@@ -1,4 +1,4 @@
-# ResourceConflictRatio (Resource conflict and wait ratios)
+# ResourceConflictRatio.csv
 
 `ResourceConflictRatio.csv` records wait-cycle ratios for compute and transfer units and the fraction of Vector cycles with resource conflicts.
 

@@ -38,7 +38,10 @@ struct OptionSpec {
     std::function<void(CliConfig&)> on_seen;
     std::function<void(const std::string&, CliConfig&, std::vector<std::string>&)> apply;
     std::string help;
+    std::string value_name;
 };
+std::string FormatOptionHelp(const OptionSpec& option);
+
 struct OptionMatch {
     std::size_t option_id;
     bool has_inline_value = false;
