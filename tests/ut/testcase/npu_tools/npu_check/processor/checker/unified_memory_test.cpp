@@ -191,8 +191,12 @@ TEST(UnifiedMemoryTest, UnitFlagReusesOneGraphForBothCheckers)
     s.Launch(1);
     s.Memory(
         1, 1, ACLSAN_DEVICE_PIPE_MATRIX, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, 0, 512, 3);
+    // Publish the second unit covered by FIX synchronization without filling gaps in the first unit.
     s.Memory(
-        1, 2, ACLSAN_DEVICE_PIPE_FIXPIPE, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0, 512, 3);
+        1, 2, ACLSAN_DEVICE_PIPE_MATRIX, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, 512, 512,
+        3);
+    s.Memory(
+        1, 3, ACLSAN_DEVICE_PIPE_FIXPIPE, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0, 512, 3);
     s.Sync();
     EXPECT_TRUE(s.reports.empty());
     EXPECT_TRUE(s.initialization.AnalysisComplete()) << s.initialization.Summary();
@@ -206,8 +210,12 @@ TEST(UnifiedMemoryTest, UnitFlagDoesNotInitializeUnwrittenBytesInItsHardwareUnit
     s.Launch(1);
     s.Memory(
         1, 1, ACLSAN_DEVICE_PIPE_MATRIX, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, 0, 256, 3);
+    // Publish the second unit covered by FIX synchronization without filling gaps in the first unit.
     s.Memory(
-        1, 2, ACLSAN_DEVICE_PIPE_FIXPIPE, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0, 512, 3);
+        1, 2, ACLSAN_DEVICE_PIPE_MATRIX, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, 512, 512,
+        3);
+    s.Memory(
+        1, 3, ACLSAN_DEVICE_PIPE_FIXPIPE, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0, 512, 3);
     s.Sync();
     ASSERT_EQ(s.reports.size(), 1U);
     const auto& report = std::get<NpuCheckInitcheckReport>(s.reports.front());
@@ -758,8 +766,12 @@ TEST(UnifiedMemoryTest, ReverseCheckerOrderPreservesPartialUnitFlagInitializatio
     s.Launch(1);
     s.Memory(
         1, 1, ACLSAN_DEVICE_PIPE_MATRIX, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, 0, 256, 3);
+    // Publish the second unit covered by FIX synchronization without filling gaps in the first unit.
     s.Memory(
-        1, 2, ACLSAN_DEVICE_PIPE_FIXPIPE, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0, 512, 3);
+        1, 2, ACLSAN_DEVICE_PIPE_MATRIX, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, 512, 512,
+        3);
+    s.Memory(
+        1, 3, ACLSAN_DEVICE_PIPE_FIXPIPE, ACLSAN_DEVICE_MEMORY_SPACE_L0C, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0, 512, 3);
     s.Sync();
     ASSERT_EQ(s.reports.size(), 1U);
     EXPECT_EQ(std::get<NpuCheckInitcheckReport>(s.reports.front()).uninitBytes, 256U);
