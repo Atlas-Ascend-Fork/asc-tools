@@ -178,6 +178,7 @@ struct DeferredVariant {
     PatchedFile file;
     aclError status = ACL_ERROR_FAILURE;
     bool attempted = false;
+    bool bishengFailed = false;
     bool registered = false;
     int32_t deviceId = -1;
     uint32_t traceOffset = 0;
@@ -677,11 +678,8 @@ aclError aclrtBinaryLoadFromDataHook(
         return original(data, length, options, binHandle);
     }
 
-    uint32_t probePlan = 0;
-    {
-        const std::shared_lock<std::shared_mutex> planLock(aclsan::ActiveProbePlanMutex());
-        probePlan = aclsan::SnapshotActiveProbePlan();
-    }
+    const aclsan::InstrumentationAttempt attempt;
+    const uint32_t probePlan = attempt.ProbePlan();
     if (probePlan == 0) {
         const aclError result = original(data, length, options, binHandle);
         if (result == ACL_SUCCESS && binHandle != nullptr) {
@@ -706,10 +704,13 @@ aclError aclrtBinaryLoadFromDataHook(
     if (instrumentation.status == aclsan::BinaryInstrumentationStatus::Instrumented) {
         result = instrumentation.consumerStatus;
         loadedPatched = result == ACL_SUCCESS;
-    } else if (instrumentation.status == aclsan::BinaryInstrumentationStatus::Failed) {
-        result = instrumentation.strict != 0 ? ACL_ERROR_FAILURE : original(data, length, options, binHandle);
-    } else {
+    } else if (instrumentation.status == aclsan::BinaryInstrumentationStatus::Skipped) {
         result = original(data, length, options, binHandle);
+    } else if (instrumentation.status == aclsan::BinaryInstrumentationStatus::BishengFailed) {
+        attempt.ReportBishengFailure();
+        result = original(data, length, options, binHandle);
+    } else {
+        result = instrumentation.strict != 0 ? ACL_ERROR_FAILURE : original(data, length, options, binHandle);
     }
     if (result == ACL_SUCCESS && binHandle != nullptr) {
         aclsan::RecordTraceBinaryLoadFromData(
@@ -764,11 +765,8 @@ aclError aclrtBinaryLoadFromFileHook(const char* path, aclrtBinaryLoadOptions* o
     if (g_binaryLoadInProgress) {
         return original(path, options, binary);
     }
-    uint32_t plan = 0;
-    {
-        const std::shared_lock<std::shared_mutex> lock(aclsan::ActiveProbePlanMutex());
-        plan = aclsan::SnapshotActiveProbePlan();
-    }
+    const aclsan::InstrumentationAttempt attempt;
+    const uint32_t plan = attempt.ProbePlan();
     if (plan == 0) {
         return original(path, options, binary);
     }
@@ -821,6 +819,14 @@ aclError aclrtBinaryLoadFromFileHook(const char* path, aclrtBinaryLoadOptions* o
         const BinaryLoadGuard guard;
         const auto result = aclsan::InstrumentRuntimeBinary(
             image.data(), image.size(), plan, soc(), runtime, &LoadInstrumentedFile, &context);
+        if (result.status == aclsan::BinaryInstrumentationStatus::BishengFailed) {
+            attempt.ReportBishengFailure();
+            const aclError status = original(normalizedPath.c_str(), options, binary);
+            if (status == ACL_SUCCESS) {
+                aclsan::RecordTraceBinaryLoadFromData(*binary, false, 0, image.data(), image.size());
+            }
+            return status;
+        }
         if (result.status != aclsan::BinaryInstrumentationStatus::Instrumented) {
             return ACL_ERROR_FAILURE;
         }
@@ -925,6 +931,7 @@ aclError BuildDeferredVariant(
         selected.source->fromFile ? &LoadInstrumentedFile : &LoadInstrumentedBinary,
         selected.source->fromFile ? static_cast<void*>(&fileContext) : static_cast<void*>(&dataContext),
         selected.byEntry ? &selected.entry : nullptr, traceOffset, argumentMode != 0, argumentMode == 0);
+    variant.bishengFailed = result.status == aclsan::BinaryInstrumentationStatus::BishengFailed;
     variant.status =
         result.status == aclsan::BinaryInstrumentationStatus::Instrumented ? result.consumerStatus : ACL_ERROR_FAILURE;
     if (variant.status == ACL_SUCCESS) {
@@ -965,11 +972,8 @@ aclError PrepareDeferredLaunch(
         if (launch.source->closing) {
             return ACL_ERROR_INVALID_PARAM;
         }
-        uint32_t plan;
-        {
-            std::shared_lock<std::shared_mutex> lock(aclsan::ActiveProbePlanMutex());
-            plan = aclsan::SnapshotActiveProbePlan();
-        }
+        const aclsan::InstrumentationAttempt attempt;
+        const uint32_t plan = attempt.ProbePlan();
         if (plan == 0) {
             return ACL_SUCCESS;
         }
@@ -999,6 +1003,12 @@ aclError PrepareDeferredLaunch(
             if (buildStatus != ACL_SUCCESS) {
                 return buildStatus;
             }
+        }
+        if (variant.bishengFailed) {
+            attempt.ReportBishengFailure();
+            // Keep the original function alive until Runtime has submitted the launch.
+            launch.lock = std::move(lifecycleLock);
+            return ACL_SUCCESS;
         }
         if (variant.status == ACL_SUCCESS) {
             if (!variant.registered) {

@@ -236,7 +236,7 @@ public:
 
     // 权威报告的输出通道：原样写出，不加 "npu_check: " 前缀，也不拆行。报告是给人读的
     // 多行文本，逐行加前缀只会破坏渲染器精心排好的版式。
-    void Report(const std::string& text)
+    void Report(const std::string& text, bool showOnConsole)
     {
         if (text.empty()) {
             return;
@@ -245,7 +245,7 @@ public:
         // 指定了 --log-file 时报告只入文件，不再打屏（2.3.5 报告出口表）。两处都写会让
         // 用户在终端和文件里各读到一份，重定向采集时还会重复计数。应用自身的
         // stdout/stderr 不受影响，仍照常转发。
-        if (!log_.is_open()) {
+        if (showOnConsole && !log_.is_open()) {
             WriteFd(STDOUT_FILENO, text.data(), text.size());
             if (text.back() != '\n') {
                 const char newline = '\n';
@@ -523,6 +523,11 @@ void LogResultSummary(const ResultSummary& summary)
 // 输出，都不需要额外提示。
 std::string ScreenNotice(const ResultSummary& summary)
 {
+    if (summary.instrumentationFailed) {
+        const char* subject = summary.singleTool ? ipc::ToolName(*summary.singleTool) : "analysis";
+        return std::string("npu_check: ERROR: ") + subject +
+               " incomplete because the Bisheng compiler failed during kernel instrumentation.";
+    }
     switch (summary.outcome) {
         case Outcome::INFRA_FAILED:
             return "npu_check: tool execution failed; check the plog for details";
@@ -672,6 +677,8 @@ struct ReceivedReport {
     std::atomic<bool> resultTruncated{false};
     std::atomic<bool> analysisIncomplete{false};
     std::atomic<bool> hasAnalysisNotice{false};
+    std::atomic<bool> instrumentationFailed{false};
+    std::atomic<bool> summaryOnly{false};
     std::atomic<uint64_t> resultFrames{0};
     std::atomic<bool> protocolComplete;
 };
@@ -724,6 +731,8 @@ void ReceiveReport(
             received.resultTruncated = (frame.flags & npucheck::ipc::FLAG_TRUNCATED) != 0;
             received.analysisIncomplete = (frame.flags & npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE) != 0;
             received.hasAnalysisNotice = (frame.flags & npucheck::ipc::FLAG_ANALYSIS_NOTICE) != 0;
+            received.instrumentationFailed = (frame.flags & npucheck::ipc::FLAG_INSTRUMENTATION_FAILED) != 0;
+            received.summaryOnly = (frame.flags & npucheck::ipc::FLAG_SUMMARY_ONLY) != 0;
             received.resultComplete = true;
             break;
         }
@@ -776,11 +785,13 @@ int FinishApplication(
             "[UDS] phase=result frames=%llu bytes=%zu truncated=%d has_errors=%d",
             static_cast<unsigned long long>(received.resultFrames.load()), received.result.size(),
             static_cast<int>(received.resultTruncated.load()), static_cast<int>(received.resultHasErrors.load()));
-        output.Report(received.result);
+        const bool hideSummary = received.instrumentationFailed.load() && received.summaryOnly.load();
+        output.Report(received.result, !hideSummary);
         if (received.resultTruncated.load()) {
             output.Sanitizer("report truncated: the diagnostic buffer reached its size limit", true);
         }
-        if (received.analysisIncomplete.load() && !received.hasAnalysisNotice.load()) {
+        if (received.analysisIncomplete.load() && !received.hasAnalysisNotice.load() &&
+            !received.instrumentationFailed.load()) {
             output.Sanitizer("analysis incomplete: some device accesses could not be checked", true);
         }
     } else if (handshake) {
@@ -793,6 +804,10 @@ int FinishApplication(
     }
 
     summary.truncated = received.resultTruncated.load();
+    summary.instrumentationFailed = received.instrumentationFailed.load();
+    if (options.tools.size() == 1) {
+        summary.singleTool = options.tools.front().toolId;
+    }
     summary.childExit = childStatusAvailable ? FormatChildExit(childStatus) : "unknown";
     int exitCode = 0;
     if (!handshake || !received.protocolComplete.load() || !received.resultComplete.load() || !childStatusAvailable) {

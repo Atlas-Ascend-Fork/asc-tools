@@ -27,12 +27,14 @@ std::map<aclrtFuncHandle, std::pair<aclrtBinHandle, uint64_t>> functions;
 std::map<aclrtBinHandle, bool> alive;
 std::map<aclrtBinHandle, size_t> references;
 std::atomic<size_t> loads{0}, launches{0}, unloads{0};
+size_t bishengFailures = 0;
 std::atomic<int> syncResult{0};
 std::atomic<int> unloadResult{0};
 std::atomic<int> lookupResult{0};
 std::atomic<int> launchResult{0};
 thread_local uintptr_t contextValue = 0xabc;
 aclrtBinHandle parent = nullptr;
+aclrtFuncHandle fallbackFunction = nullptr;
 std::string filePath;
 bool fileMode = false;
 bool returnNullBinary = false;
@@ -76,7 +78,7 @@ aclError Load(const void*, size_t, const aclrtBinaryLoadOptions* options, aclrtB
 {
     assert(options && options->numOpt == 1);
     assert(
-        (options->options[0].type == ACL_RT_BINARY_LOAD_OPT_LAZY_LOAD && options->options[0].value.isLazyLoad == 1) ||
+        options->options[0].type == ACL_RT_BINARY_LOAD_OPT_LAZY_LOAD ||
         (options->options[0].type == ACL_RT_BINARY_LOAD_OPT_MAGIC &&
          options->options[0].value.magic == ACL_RT_BINARY_MAGIC_ELF_AICORE));
     if (returnNullBinary) {
@@ -126,6 +128,12 @@ aclError Launch(
     aclrtPlaceHolderInfo*, size_t)
 {
     std::lock_guard<std::mutex> lock(mutex);
+    if (function == fallbackFunction) {
+        assert(functions.at(function).first == parent && alive.at(parent));
+        assert(args == nullptr && bytes == 0);
+        ++launches;
+        return launchResult;
+    }
     assert(functions.at(function).first != parent && alive.at(functions.at(function).first));
     assert(bytes == 24 && args != nullptr);
     void* trace = nullptr;
@@ -136,6 +144,10 @@ aclError Launch(
 }
 aclError ArrayLaunch(void* function, uint32_t blocks, aclrtStream stream, aclrtLaunchKernelCfg* cfg, void** args)
 {
+    if (function == fallbackFunction) {
+        assert(args == nullptr);
+        return Launch(function, blocks, stream, cfg, nullptr, 0, nullptr, 0);
+    }
     char packed[24]{};
     std::memcpy(packed + 16, args[0], sizeof(void*));
     return Launch(function, blocks, stream, cfg, packed, sizeof(packed), nullptr, 0);
@@ -160,6 +172,9 @@ aclError AllocateTrace(void** address, size_t bytes, aclrtMemMallocPolicy)
 aclError Sync(aclrtStream) { return syncResult; }
 void Callback(void*, AclsanCallbackDomain domain, AclsanCallbackId id, const void* data)
 {
+    if (domain == ACLSAN_CB_DOMAIN_ERROR && id == ACLSAN_CBID_ERROR_BISHENG_INSTRUMENTATION_FAILED) {
+        ++bishengFailures;
+    }
     if (unloadOnLaunchFailure && domain == ACLSAN_CB_DOMAIN_LAUNCH && id == ACLSAN_CBID_LAUNCH_KERNEL) {
         const auto& launch = *static_cast<const AclsanLaunchData*>(data);
         assert(launch.common.result != ACL_SUCCESS);
@@ -176,6 +191,33 @@ size_t TuneCount(const std::string& key)
             ++count;
     }
     return count;
+}
+
+void CheckEagerBishengFallback(aclrtStream stream)
+{
+    const auto image = aclsan::test::MakeKernelArgumentSizeElf(16);
+    aclrtBinaryLoadOption option{ACL_RT_BINARY_LOAD_OPT_LAZY_LOAD, {0}};
+    aclrtBinaryLoadOptions options{&option, 1};
+    const auto tunes = TuneCount("");
+    assert(setenv("DBI_FAKE_FAIL", "bisheng-tune", 1) == 0);
+    if (fileMode) {
+        char path[] = "/tmp/aclsan-eager-fallback-XXXXXX";
+        const int fd = mkstemp(path);
+        assert(fd >= 0 && write(fd, image.data(), image.size()) == static_cast<ssize_t>(image.size()));
+        assert(close(fd) == 0);
+        assert(aclrtBinaryLoadFromFile(path, &options, &parent) == ACL_SUCCESS);
+        assert(unlink(path) == 0);
+    } else {
+        assert(aclrtBinaryLoadFromData(image.data(), image.size(), &options, &parent) == ACL_SUCCESS);
+    }
+    assert(unsetenv("DBI_FAKE_FAIL") == 0);
+    assert(TuneCount("") == tunes + 1);
+    assert(aclrtBinaryGetFunctionByEntry(parent, 0, &fallbackFunction) == ACL_SUCCESS);
+    assert(aclrtLaunchKernelWithHostArgs(fallbackFunction, 1, stream, nullptr, nullptr, 0, nullptr, 0) == ACL_SUCCESS);
+    fallbackFunction = nullptr;
+    assert(aclrtSynchronizeStream(stream) == ACL_SUCCESS);
+    assert(aclrtBinaryUnLoad(parent) == ACL_SUCCESS);
+    assert(unloads == loads);
 }
 } // namespace
 
@@ -277,11 +319,18 @@ int main(int argc, char**)
     const auto launchesBeforeTuneFailure = launches.load();
     const auto tunesBeforeTuneFailure = TuneCount("<--tiling-key=18446744073709551615>");
     contextValue = 0xbad;
+    fallbackFunction = large;
     assert(setenv("DBI_FAKE_FAIL", "bisheng-tune", 1) == 0);
-    assert(aclrtLaunchKernelWithHostArgs(large, 1, stream, nullptr, nullptr, 0, nullptr, 0) != ACL_SUCCESS);
+    assert(aclrtLaunchKernelWithHostArgs(large, 1, stream, nullptr, nullptr, 0, nullptr, 0) == ACL_SUCCESS);
+    assert(aclrtLaunchKernelWithArgsArray(large, 1, stream, nullptr, nullptr) == ACL_SUCCESS);
     assert(unsetenv("DBI_FAKE_FAIL") == 0);
-    assert(launches == launchesBeforeTuneFailure);
-    assert(TuneCount("<--tiling-key=18446744073709551615>") == tunesBeforeTuneFailure + 1);
+    constexpr aclError fallbackRuntimeError = 83;
+    launchResult = fallbackRuntimeError;
+    assert(aclrtLaunchKernelWithHostArgs(large, 1, stream, nullptr, nullptr, 0, nullptr, 0) == fallbackRuntimeError);
+    launchResult = ACL_SUCCESS;
+    fallbackFunction = nullptr;
+    assert(launches == launchesBeforeTuneFailure + 3);
+    assert(TuneCount("<--tiling-key=18446744073709551615>") == tunesBeforeTuneFailure + 2);
     contextValue = 0xabc;
     const auto before = launches.load();
     assert(aclrtLaunchKernelWithHostArgs(missing, 1, stream, nullptr, nullptr, 0, nullptr, 0) != 0);
@@ -415,6 +464,8 @@ int main(int argc, char**)
         assert(unloads == loads);
     }
     launchResult = 0;
+    CheckEagerBishengFallback(stream);
     assert(aclsanUnsubscribe(subscriber) == ACLSAN_STATUS_SUCCESS);
+    assert(bishengFailures == 1);
     return 0;
 }

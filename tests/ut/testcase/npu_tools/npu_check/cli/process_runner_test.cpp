@@ -117,6 +117,20 @@ TEST(ProcessRunnerTest, ScreenNoticeOnlyDescribesActionableFailures)
     summary.outcome = Outcome::FORWARDED;
     EXPECT_TRUE(ScreenNotice(summary).empty());
 }
+
+TEST(ProcessRunnerTest, ScreenNoticeReportsBishengInstrumentationFailureAsOneLine)
+{
+    ResultSummary summary;
+    summary.outcome = Outcome::FORWARDED;
+    summary.childExit = "0";
+    summary.instrumentationFailed = true;
+    summary.singleTool = ipc::ToolId::MEMCHECK;
+
+    EXPECT_EQ(
+        ScreenNotice(summary),
+        "npu_check: ERROR: memcheck incomplete because the Bisheng compiler failed during kernel instrumentation.");
+}
+
 TEST(ProcessRunnerTest, InvalidLogPathDoesNotStartApplicationOrCreateDirectories)
 {
     const auto directory =

@@ -34,7 +34,8 @@ struct BinaryInstrumentationConfig {
     std::vector<std::string> tuneArgs;
 };
 
-enum class BinaryInstrumentationStatus : uint32_t { Skipped, Instrumented, Failed };
+// BishengFailed identifies the compiler failure in runtime instrumentation results.
+enum class BinaryInstrumentationStatus : uint32_t { Skipped, Instrumented, Failed, BishengFailed };
 
 struct BinaryInstrumentationResult {
     BinaryInstrumentationStatus status = BinaryInstrumentationStatus::Skipped;

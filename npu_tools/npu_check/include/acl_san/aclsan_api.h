@@ -121,6 +121,10 @@ typedef enum AclsanCallbackIdLaunch {
     ACLSAN_CBID_LAUNCH_INVALID = 0x7fffffff
 } AclsanCallbackIdLaunch;
 
+typedef enum AclsanCallbackIdError {
+    ACLSAN_CBID_ERROR_BISHENG_INSTRUMENTATION_FAILED = 1,
+} AclsanCallbackIdError;
+
 typedef enum AclsanCallbackIdOperatorExecution {
     // 一个算子（launch）的设备侧 trace 已采集完成，属于该 launch 的 cbdata 已全部派发。
     // 回调数据为 AclsanOperatorExecutionData，launchId 与 AclsanLaunchData.launchId 对应。

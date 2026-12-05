@@ -340,7 +340,9 @@ RuntimeBinaryInstrumentationResult InstrumentRuntimeBinary(
         const BinaryInstrumentationResult result = InstrumentBinary(config, data, length, runner, runnerData);
         if (result.status == BinaryInstrumentationStatus::Failed) {
             ReportInstrumentationFailure(result);
-            return {result.status, config.strict ? 1U : 0U, 0, 0};
+            const auto status = result.stage == "bisheng-tune" ? BinaryInstrumentationStatus::BishengFailed :
+                                                                 BinaryInstrumentationStatus::Failed;
+            return {status, config.strict ? 1U : 0U, 0, 0};
         }
         if (result.status == BinaryInstrumentationStatus::Skipped) {
             return {result.status, config.strict ? 1U : 0U, 0, 0};
