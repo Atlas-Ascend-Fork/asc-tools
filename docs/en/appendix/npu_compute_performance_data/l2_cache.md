@@ -1,4 +1,4 @@
-# L2Cache (L2 cache access counts and hit rates)
+# L2Cache.csv
 
 <!-- Documentation maintenance. List each L2 cache metric by its CSV column name and in column order. Keep shared field definitions in the common reference. -->
 

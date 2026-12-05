@@ -1,6 +1,6 @@
-# HardwareInfo（主机和设备信息）
+# HardwareInfo.jsonl
 
-`HardwareInfo.jsonl`每行一个JSON对象。每组快照依次包含一条主机记录`Host Info`和四条设备记录`Device Info`、`CPU Information`、`AI Core Information`、`Memory Information`。`kernel`模式报告保存首次启动时观察到的设备快照。多设备报告可包含每个已观察设备的快照。
+`HardwareInfo.jsonl`记录主机和NPU硬件信息，每行保存一个JSON对象。每组快照依次包含一条主机记录`Host Info`和四条设备记录`Device Info`、`CPU Information`、`AI Core Information`、`Memory Information`。`kernel`模式报告保存首次启动时观察到的设备快照。多设备报告可包含每个已观察设备的快照。
 
 设备编号已知时，四类设备记录均在`category`之后保存逻辑`Device Id`。同一进程的结果中，可用该编号关联[逐Kernel基础摘要](summary_jsonl.md#逐kernel基础摘要)和[设备级通信摘要](app_communication_summary.md)。
 

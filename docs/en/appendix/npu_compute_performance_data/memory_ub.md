@@ -1,4 +1,4 @@
-# MemoryUB (UB read and write bandwidth)
+# MemoryUB.csv
 
 `MemoryUB.csv` records AIV UB read and write bandwidth.
 

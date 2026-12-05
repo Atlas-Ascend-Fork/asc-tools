@@ -86,18 +86,21 @@ void ValidateImportOptions(const CliConfig& config, std::vector<std::string>* er
     }
     if (config.list_sets || config.list_sections || config.replay_mode_specified || config.cache_control_specified ||
         !config.sections.empty() || !config.program.empty()) {
-        AddError("Use --import alone or with --export as the only additional option.", errors);
+        AddError(
+            "Use --import <report-file> alone or with --export <directory> as the only additional option.", errors);
     }
 }
 
 void ValidateListingOptions(const CliConfig& config, std::vector<std::string>* errors)
 {
-    if (config.no_pack || (config.list_sets && config.list_sections) || config.replay_mode_specified ||
-        config.cache_control_specified || config.export_path || !config.sections.empty() || !config.program.empty()) {
-        AddError(
-            config.list_sets ? "use --list-sets as a standalone command." :
-                               "use --list-sections as a standalone command.",
-            errors);
+    if (config.list_sets && config.list_sections) {
+        AddError("Use either --list-sections or --list-sets by itself.", errors);
+        return;
+    }
+    if (config.no_pack || config.replay_mode_specified || config.cache_control_specified || config.export_path ||
+        !config.sections.empty() || !config.program.empty()) {
+        const char* option = config.list_sets ? "--list-sets" : "--list-sections";
+        AddError(std::string("Use ") + option + " by itself, without a target program or other options.", errors);
     }
 }
 
@@ -123,7 +126,9 @@ void ValidateCollectionOptions(const CliConfig& config, std::vector<std::string>
     }
     ValidateReplayOptions(config, errors);
     if (config.program.empty()) {
-        AddError("collection requires a target program after the tool options.", errors);
+        AddError(
+            "Collection requires a target program after the collection options. Use --import to unpack a report.",
+            errors);
     }
 }
 
@@ -157,26 +162,27 @@ void RegisterSectionOptions(OptionRegistryBuilder& builder)
 {
     auto help = FlagOption("--help", 'h', &CliConfig::show_help, RepeatPolicy::Allow);
     help.protect_from_value = true;
-    help.help = "Show help information.";
+    help.help = "Display command usage and options.";
     builder.Add(std::move(help));
     OptionSpec section;
     section.long_name = "--section";
     section.arity = OptionArity::RequiredValue;
+    section.value_name = "section-name";
     section.missing_message = "--section requires a section name. Use --list-sections to see supported names.";
     section.apply = [missing = section.missing_message](
                         const std::string& value, CliConfig& config, std::vector<std::string>& errors) {
         AddSection(value, missing.c_str(), &config, &errors);
     };
-    section.help = "Select a metric group by name (case-sensitive).\n"
-                   "Use --list-sections to see supported names.\n"
+    section.help = "Select a Section to collect.\n"
                    "May be combined with --set.\n"
-                   "Defaults to basic when no set or section is given.\n"
-                   "Specify different groups separately:\n"
-                   "  --section Memory --section L2Cache";
+                   "Run npu-compute --list-sections to see supported\n"
+                   "Section names. Names are case-sensitive.\n"
+                   "Repeat --section for each group, for example:\n"
+                   "  npu-compute --section Memory --section L2Cache ./app";
     builder.Add(std::move(section));
 
     auto list = FlagOption("--list-sections", '\0', &CliConfig::list_sections, RepeatPolicy::Once);
-    list.help = "List supported section names.";
+    list.help = "List supported Section names accepted by --section.";
     builder.Add(std::move(list));
 }
 
@@ -185,6 +191,7 @@ void RegisterSetOptions(OptionRegistryBuilder& builder)
     OptionSpec set;
     set.long_name = "--set";
     set.arity = OptionArity::RequiredValue;
+    set.value_name = "set-name";
     set.missing_message = "--set requires a set name. Use --list-sets to see supported names.";
     set.apply = [missing = set.missing_message](
                     const std::string& value, CliConfig& config, std::vector<std::string>& errors) {
@@ -208,29 +215,30 @@ void RegisterSetOptions(OptionRegistryBuilder& builder)
             AddSection(section, missing.c_str(), &config, &errors);
         }
     };
-    set.help = "Select a predefined section set: basic or full.\n"
+    set.help = "Select a predefined Set of Sections to collect.\n"
                "May be repeated or combined with --section.\n"
                "Sections are deduplicated in first-occurrence order.\n"
-               "Defaults to basic when no set or section is given.";
+               "Accepted values: basic, full. Names are case-sensitive.\n"
+               "In kernel mode, basic is the default if neither\n"
+               "--set nor --section is specified.";
     builder.Add(std::move(set));
 
     auto list_sets = FlagOption("--list-sets", '\0', &CliConfig::list_sets, RepeatPolicy::Once);
-    list_sets.help = "List supported section sets and their sections.";
+    list_sets.help = "List supported Sets and the Sections in each Set.";
     builder.Add(std::move(list_sets));
 }
 
 void RegisterReplayOptions(OptionRegistryBuilder& builder)
 {
     auto no_pack = FlagOption("--no-pack", '\0', &CliConfig::no_pack, RepeatPolicy::Once);
-    no_pack.help = "Keep original collection files in a unique directory\n"
-                   "instead of generating .npu-rep. Cannot use --import.\n"
-                   "--export must be an existing parent directory.\n"
-                   "Default parent: current directory.";
+    no_pack.help = "Write raw results to a unique subdirectory without\n"
+                   "creating a .npu-rep report.";
     builder.Add(std::move(no_pack));
 
     OptionSpec replay;
     replay.long_name = "--replay-mode";
     replay.arity = OptionArity::RequiredValue;
+    replay.value_name = "mode";
     replay.repeat = RepeatPolicy::Once;
     replay.missing_message = "--replay-mode requires a mode. Supported values: kernel, application.";
     replay.on_seen = [](CliConfig& config) { config.replay_mode_specified = true; };
@@ -244,11 +252,9 @@ void RegisterReplayOptions(OptionRegistryBuilder& builder)
                                 "unsupported replay mode '" + value + "'. Supported values: kernel, application.");
         }
     };
-    replay.help =
-        "Replay mode: kernel or application. Default: kernel.\n"
-        "Application requires --section Communication.\n"
-        "Device reset is optional. Explicitly call aclFinalize after synchronizing application work and joining "
-        "device-using threads.";
+    replay.help = "Select how the tool replays the workload.\n"
+                  "Accepted values: kernel, application. Default: kernel.\n"
+                  "In application mode, select only --section Communication.";
     builder.Add(std::move(replay));
 }
 
@@ -257,6 +263,7 @@ void RegisterCacheOption(OptionRegistryBuilder& builder)
     OptionSpec cache;
     cache.long_name = "--cache-control";
     cache.arity = OptionArity::RequiredValue;
+    cache.value_name = "mode";
     cache.repeat = RepeatPolicy::Once;
     cache.missing_message = "--cache-control requires a mode. Supported values: all, none.";
     cache.on_seen = [](CliConfig& config) { config.cache_control_specified = true; };
@@ -270,20 +277,23 @@ void RegisterCacheOption(OptionRegistryBuilder& builder)
                                 "unsupported cache control mode '" + value + "'. Supported values: all, none.");
         }
     };
-    cache.help = "L2 cache control before each kernel replay.\n"
-                 "Values: all (flush), none (retain). Default: none.";
+    cache.help = "Control L2 cache handling for kernel replay.\n"
+                 "Accepted values: all, none. Default: none.\n"
+                 "all enables L2 cache flushing before supported replay passes.\n"
+                 "none disables L2 cache flushing.";
     builder.Add(std::move(cache));
 }
 
 void RegisterPathOptions(OptionRegistryBuilder& builder)
 {
     auto add_path = [&builder](
-                        const char* name, char alias, const char* missing, const char* empty,
+                        const char* name, char alias, const char* value_name, const char* missing, const char* empty,
                         std::optional<std::string> CliConfig::*field, const char* help_text) {
         OptionSpec option;
         option.long_name = name;
         option.short_name = alias;
         option.arity = OptionArity::RequiredValue;
+        option.value_name = value_name;
         option.repeat = RepeatPolicy::Once;
         option.missing_message = missing;
         option.help = help_text;
@@ -297,21 +307,19 @@ void RegisterPathOptions(OptionRegistryBuilder& builder)
         builder.Add(std::move(option));
     };
     add_path(
-        "--import", 'i', "--import expects a report file, but no file was provided.",
+        "--import", 'i', "report-file", "--import expects a report file, but no file was provided.",
         "--import expects a report file, but no file was specified.", &CliConfig::import_path,
-        "Import and unpack a report generated by npu-compute.\n"
-        "Use --import alone or with --export as the only additional option.\n"
-        "--export specifies the directory where the report is unpacked.");
+        "Unpack a report. Use alone or with --export.\n"
+        "Specify the path to an existing .npu-rep report.");
     add_path(
-        "--export", 'o', "--export requires an output path: a report file or directory.",
+        "--export", 'o', "output-path", "--export requires an output path: a report file or directory.",
         "--export requires a non-empty output path.", &CliConfig::export_path,
-        "Specify the output file or directory.\n"
-        "Collection: a new .npu-rep file or an existing\n"
-        "  directory. The parent directory must exist.\n"
-        "With --no-pack: an existing parent directory only.\n"
-        "Import: an existing directory for unpacking.\n"
-        "Default location: current directory.\n"
-        "Existing files are not overwritten.");
+        "Set where collection results are saved.\n"
+        "The default location is the current directory.\n"
+        "Existing files are not overwritten.\n"
+        "Use a new .npu-rep path with an existing parent\n"
+        "directory, or use an existing directory.\n"
+        "With --no-pack, specify an existing parent directory.");
 }
 
 OptionRegistry RegisterOptions()
@@ -364,18 +372,70 @@ void PrintUsage(FILE* stream, const char* program)
     if (stream == nullptr) {
         return;
     }
+    const char* name = program == nullptr ? "npu-compute" : program;
+    const auto registry = RegisterOptions();
+    const auto& options = registry.Options();
+    const auto option = [&](const char* long_name) -> const OptionSpec& {
+        return *std::find_if(options.begin(), options.end(), [long_name](const OptionSpec& item) {
+            return item.long_name == long_name;
+        });
+    };
+
     std::fprintf(
         stream,
-        "Usage: %s [options] [--] <program> [program-arguments]\n"
-        "\n",
-        program == nullptr ? "npu-compute" : program);
-    const auto registry = RegisterOptions();
-    std::fputs(registry.HelpText().c_str(), stream);
-    std::fputs(
+        "%s analyzes NPU application performance. It runs the target\n"
+        "program, collects selected metrics, and generates or unpacks reports.\n"
         "\n"
-        "      --                     Optional separator between npu-compute options and the program.\n"
-        "                             Required if the program name starts with '-'.\n\n",
+        "For each command, choose one operation: list available metrics, collect\n"
+        "performance data, or unpack a report. Use -h or --help to display help.\n"
+        "\n"
+        "Show help:\n"
+        "  %s <option>\n",
+        name, name);
+    std::fputs(FormatOptionHelp(option("--help")).c_str(), stream);
+
+    std::fprintf(stream, "\nList available metrics:\n  %s <option>\n", name);
+    std::fputs(FormatOptionHelp(option("--list-sections")).c_str(), stream);
+    std::fputs(FormatOptionHelp(option("--list-sets")).c_str(), stream);
+    std::fputs("  Use either --list-sections or --list-sets by itself.\n", stream);
+
+    std::fprintf(
+        stream,
+        "\n"
+        "Collect performance data:\n"
+        "  Run the target program and collect NPU performance data.\n"
+        "  %s [options] [--] <program> [program-arguments]\n"
+        "\n",
+        name);
+    for (const char* long_name : {"--section", "--set", "--replay-mode", "--cache-control", "--no-pack", "--export"}) {
+        std::fputs(FormatOptionHelp(option(long_name)).c_str(), stream);
+        std::fputc('\n', stream);
+    }
+    std::fputs(
+        "      --                          Optional separator before the target program.\n"
+        "                                  Required if the program name starts with '-'.\n"
+        "\n"
+        "  Tool options must precede the target program. All arguments after the\n"
+        "  program are passed to it unchanged.\n"
+        "\n",
         stream);
+
+    std::fprintf(
+        stream,
+        "Unpack a report:\n"
+        "  Extract result files from an existing .npu-rep report.\n"
+        "  %s --import <report-file> [--export <directory>]\n"
+        "  To unpack a report, use --import alone or with --export as the only additional option.\n"
+        "\n",
+        name);
+    std::fputs(FormatOptionHelp(option("--import")).c_str(), stream);
+    std::fputc('\n', stream);
+    auto unpack_export = option("--export");
+    unpack_export.value_name = "directory";
+    unpack_export.help = "Set where the tool creates the unpacked result\n"
+                         "subdirectory. The default is the current directory.\n"
+                         "Specify an existing directory.";
+    std::fputs(FormatOptionHelp(unpack_export).c_str(), stream);
 }
 
 void PrintSections(FILE* stream)

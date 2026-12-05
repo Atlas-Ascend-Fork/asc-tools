@@ -1,4 +1,4 @@
-# MemoryL0（L0读写带宽）
+# MemoryL0.csv
 
 `MemoryL0.csv`记录AIC的L0读写带宽。
 

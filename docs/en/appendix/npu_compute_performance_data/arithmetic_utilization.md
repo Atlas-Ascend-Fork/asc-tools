@@ -1,4 +1,4 @@
-# ArithmeticUtilization (Cube and Vector instruction utilization and counts)
+# ArithmeticUtilization.csv
 
 `ArithmeticUtilization.csv` records active-cycle ratios for Cube and Vector instructions and counts of Cube instructions.
 

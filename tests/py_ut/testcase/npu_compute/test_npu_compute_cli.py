@@ -20,6 +20,10 @@ BUILD_DIR = Path(
 )
 BIN_DIR = Path(os.environ.get("NPU_COMPUTE_TEST_BIN_DIR", str(BUILD_DIR / "bin")))
 CLI = BIN_DIR / "npu-compute"
+HELP_INTRO = (
+    "npu-compute analyzes NPU application performance. It runs the target\n"
+    "program, collects selected metrics, and generates or unpacks reports."
+)
 SECTIONS = [
     "PipeUtilization",
     "Memory",
@@ -86,22 +90,31 @@ def test_help_lists_only_the_public_command_line_options():
     result = run_cli("--help")
 
     assert result.returncode == 0
-    assert "npu-compute [options] [--] [program] [program-arguments]" in result.stdout
-    assert "Optional '--' separates" not in result.stdout
-    assert (
-        result.stdout.count(
-            "Optional separator between npu-compute options and the program."
-        )
-        == 1
+    assert "Usage:" not in result.stdout
+    assert result.stdout.startswith(
+        f"{HELP_INTRO}\n\n"
+        "For each command, choose one operation: list available metrics, collect\n"
+        "performance data, or unpack a report. Use -h or --help to display help.\n\n"
+        "Show help:\n"
+        "  npu-compute <option>\n"
+        "  -h, --help                      Display command usage and options.\n\n"
+        "List available metrics:\n"
+        "  npu-compute <option>\n"
+        "      --list-sections             List supported Section names accepted by --section.\n"
+        "      --list-sets                 List supported Sets and the Sections in each Set.\n"
+        "  Use either --list-sections or --list-sets by itself.\n\n"
+        "Collect performance data:\n"
     )
+    assert "Optional '--' separates" not in result.stdout
+    assert result.stdout.count("Optional separator before the target program.") == 1
     assert "Required if the program name starts with '-'." in result.stdout
     for option in (
-        "-h, --help",
-        "--section",
-        "--list-sections",
-        "--replay-mode",
-        "-i, --import",
-        "-o, --export",
+        "--section <section-name>",
+        "--set <set-name>",
+        "--replay-mode <mode>",
+        "--cache-control <mode>",
+        "-i, --import <report-file>",
+        "-o, --export <output-path>",
     ):
         assert option in result.stdout
     for obsolete_option in ("--target", "--session", "--metric", "--dry-run"):
@@ -121,7 +134,7 @@ def test_help_with_valid_tool_options_exits_zero(arguments, tmp_path):
     result = run_cli(*arguments, cwd=tmp_path)
 
     assert result.returncode == 0
-    assert result.stdout.count("Usage:") == 1
+    assert result.stdout.count(HELP_INTRO) == 1
     assert result.stderr == ""
     assert list(tmp_path.iterdir()) == []
 
@@ -160,7 +173,7 @@ def test_help_with_valid_tool_options_exits_zero(arguments, tmp_path):
             ),
             [
                 "unsupported section name 'Invalid'. Names are case-sensitive; use --list-sections to see supported names.",
-                "unsupported replay mode 'invalid'. Supported value: kernel.",
+                "unsupported replay mode 'invalid'. Supported values: kernel, application.",
             ],
         ),
     ],
@@ -169,14 +182,14 @@ def test_help_reports_all_option_errors(arguments, expected_errors, tmp_path):
     result = run_cli(*arguments, cwd=tmp_path)
 
     assert result.returncode == 2
-    assert result.stdout.count("Usage:") == 1
+    assert result.stdout.count(HELP_INTRO) == 1
     assert result.stderr.splitlines() == [
         f"[ERROR] npu-compute: {message}" for message in expected_errors
     ]
     assert list(tmp_path.iterdir()) == []
 
 
-def test_help_prints_all_errors_before_usage_and_does_not_run_program(tmp_path):
+def test_help_prints_all_errors_before_help_and_does_not_run_program(tmp_path):
     marker = tmp_path / "target-ran"
     result = run_cli_with_combined_output(
         "--bad-one",
@@ -189,7 +202,7 @@ def test_help_prints_all_errors_before_usage_and_does_not_run_program(tmp_path):
     )
 
     assert result.returncode == 2
-    assert result.stdout.count("Usage:") == 1
+    assert result.stdout.count(HELP_INTRO) == 1
     assert result.stdout.index(
         "unknown option '--bad-one'. Use --help to see supported options."
     ) < result.stdout.index(
@@ -197,7 +210,7 @@ def test_help_prints_all_errors_before_usage_and_does_not_run_program(tmp_path):
     )
     assert result.stdout.index(
         "unknown option '--bad-two'. Use --help to see supported options."
-    ) < result.stdout.index("Usage:")
+    ) < result.stdout.index(HELP_INTRO)
     assert not marker.exists()
     assert list(tmp_path.iterdir()) == []
 
@@ -234,13 +247,14 @@ def test_list_sections_outputs_only_ids_in_alphabetical_order():
     [
         ("--list-sections", "--help"),
         ("--help", "--list-sections"),
+        ("--list-sections", "--list-sets", "-h"),
     ],
 )
 def test_help_takes_precedence_over_list_sections(arguments, tmp_path):
     result = run_cli(*arguments, cwd=tmp_path)
 
     assert result.returncode == 0
-    assert result.stdout.count("Usage:") == 1
+    assert result.stdout.count(HELP_INTRO) == 1
     assert result.stderr == ""
     assert not any(line in SECTIONS for line in result.stdout.splitlines())
     assert list(tmp_path.iterdir()) == []
@@ -381,7 +395,7 @@ def test_pr_prototype_options_are_rejected(obsolete_option):
 @pytest.mark.parametrize("tail", [[], ["kernel"], ["invalid"], [""], ["--help"]])
 def test_missing_value_records_option_occurrence(option, tail):
     missing = {
-        "--replay-mode": "--replay-mode requires a mode. Supported value: kernel.",
+        "--replay-mode": "--replay-mode requires a mode. Supported values: kernel, application.",
         "--import": "--import expects a report file, but no file was provided.",
         "--export": "--export requires an output path: a report file or directory.",
     }[option]
@@ -396,7 +410,7 @@ def test_missing_value_records_option_occurrence(option, tail):
         "[ERROR] npu-compute: " + missing,
         "[ERROR] npu-compute: " + second,
     ]
-    assert "Usage:" in result.stdout
+    assert result.stdout.startswith(HELP_INTRO)
 
 
 def test_replay_missing_value_preserves_other_error_order():
@@ -457,7 +471,7 @@ def test_separator_launches_dash_named_program(program, argv_app, tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
-    assert "Usage:" not in result.stdout
+    assert HELP_INTRO not in result.stdout
     assert received_arguments(result) == arguments
     assert not (tmp_path / "app-owned").exists()
 
@@ -495,9 +509,12 @@ def test_optional_separator_preserves_application_arguments(
         (("-o",), "--export requires an output path:"),
         (
             ("--import", "missing.npu-rep"),
-            "Use --import alone or with --export as the only additional option.",
+            "Use --import <report-file> alone or with --export <directory> as the only additional option.",
         ),
-        (("--list-sections",), "use --list-sections as a standalone command."),
+        (
+            ("--list-sections",),
+            "Use --list-sections by itself, without a target program or other options.",
+        ),
         (("--bad",), "unknown option '--bad'"),
     ],
 )
@@ -583,33 +600,65 @@ def test_help_does_not_read_import_file(tmp_path):
     result = run_cli("--import", "app", "--help", cwd=tmp_path)
     assert result.returncode == 0
     assert result.stderr == ""
-    assert result.stdout.count("Usage:") == 1
+    assert result.stdout.count(HELP_INTRO) == 1
     assert list(tmp_path.iterdir()) == []
 
 
-def test_help_has_one_definition_per_option():
+def test_help_groups_options_by_usage():
     result = run_cli("--help")
     assert result.returncode == 0
-    definitions = []
-    for line in result.stdout.splitlines():
-        if len(line) - len(line.lstrip()) not in (2, 6):
-            continue
-        words = line.split()
-        if words:
-            definitions.append(words[1] if words[0].endswith(",") else words[0])
-    for option in [
-        "--help",
-        "--list-sets",
-        "--list-sections",
-        "--set",
-        "--section",
-        "--replay-mode",
-        "--import",
-        "--export",
-    ]:
-        assert definitions.count(option) == 1
-    assert "No section is selected by default" not in result.stdout
-    assert "file path" not in result.stdout
+    collection, unpacking = result.stdout.split("\nCollect performance data:\n", 1)[
+        1
+    ].split("\nUnpack a report:\n", 1)
+    assert "npu-compute [options] [--] <program> [program-arguments]" in collection
+    assert "npu-compute --import <report-file> [--export <directory>]" in unpacking
+    assert (
+        "To unpack a report, use --import alone or with --export as the only additional option."
+        in unpacking
+    )
+    assert [
+        line.strip().split("  ", 1)[0]
+        for line in collection.splitlines()
+        if line.startswith(("      --", "  -o,"))
+    ] == [
+        "--section <section-name>",
+        "--set <set-name>",
+        "--replay-mode <mode>",
+        "--cache-control <mode>",
+        "--no-pack",
+        "-o, --export <output-path>",
+        "--",
+    ]
+    assert [
+        line.strip().split("  ", 1)[0]
+        for line in unpacking.splitlines()
+        if line.lstrip().startswith(("-i,", "-o,"))
+    ] == [
+        "-i, --import <report-file>",
+        "-o, --export <directory>",
+    ]
+    assert (
+        "Run npu-compute --list-sections to see supported\n"
+        "                                  Section names. Names are case-sensitive.\n"
+        "                                  Repeat --section for each group, for example:\n"
+        "                                    npu-compute --section Memory --section L2Cache ./app\n"
+    ) in collection
+    assert "Accepted values: basic, full. Names are case-sensitive.\n" in collection
+    assert (
+        "Accepted values: kernel, application. Default: kernel.\n"
+        "                                  In application mode, select only --section Communication.\n\n"
+    ) in collection
+    assert (
+        "Control L2 cache handling for kernel replay.\n"
+        "                                  Accepted values: all, none. Default: none.\n"
+        "                                  all enables L2 cache flushing before supported replay passes.\n"
+        "                                  none disables L2 cache flushing.\n\n"
+    ) in collection
+    assert "With --no-pack, specify an existing parent directory.\n\n" in collection
+    assert "Specify the path to an existing .npu-rep report.\n\n" in unpacking
+    assert unpacking.endswith(
+        "                                  Specify an existing directory.\n"
+    )
 
 
 @pytest.mark.parametrize(

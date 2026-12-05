@@ -1,4 +1,4 @@
-# ArithmeticUtilization（Cube及Vector指令占比和数量）
+# ArithmeticUtilization.csv
 
 `ArithmeticUtilization.csv`记录Cube和Vector指令的活跃周期占比及Cube指令数。
 

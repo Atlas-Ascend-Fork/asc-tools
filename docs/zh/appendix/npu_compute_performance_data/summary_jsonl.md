@@ -1,4 +1,4 @@
-# summary.jsonl（性能汇总和算子基础信息）
+# summary.jsonl
 
 <a name="summarysection汇总和算子基础信息"></a>
 
@@ -8,7 +8,7 @@
 保留主文档和工具参考引用的锚点。交付前核对字段含义和链接，并运行`git diff --check`。
 -->
 
-`summary.jsonl`每行保存一个JSON对象。两种模式都用`OpInfoSummary`记录单次Kernel调用的基础指标。
+`summary.jsonl`记录性能汇总和算子基础信息，每行保存一个JSON对象。两种模式都用`OpInfoSummary`记录单次Kernel调用的基础指标。
 
 | 模式 | 每份摘要的内容 |
 |---|---|

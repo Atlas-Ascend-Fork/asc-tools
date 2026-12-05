@@ -197,6 +197,8 @@ int TestInvalidTargetsAndSources()
 
     CHECK(!ResolveReportTargetWithSources("report.rep", sources, &target, &error));
     CHECK(!error.empty());
+    CHECK(!ResolveReportTargetWithSources(".npu-rep", sources, &target, &error));
+    CHECK(error.find("expects a new .npu-rep file") != std::string::npos);
     CHECK(!ResolveReportTargetWithSources("missing/report.npu-rep", sources, &target, &error));
     CHECK(error.find("missing") != std::string::npos);
     CHECK(!ResolveReportTargetWithSources(std::string(), sources, &target, &error));

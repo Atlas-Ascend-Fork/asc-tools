@@ -1,10 +1,10 @@
-# summary.jsonl (Performance summary and operator information)
+# summary.jsonl
 
 <a name="summary-section-summaries-and-operator-information"></a>
 
 <!-- Documentation maintenance. Preserve data scopes, formulas, units, thresholds, and missing-value semantics when shortening the summary, performance hints, and Roofline sections. Keep anchors referenced by the main guide and tool documentation. Check field definitions and links and run `git diff --check` before submitting changes. -->
 
-`summary.jsonl` stores one JSON object per line. Both modes use `OpInfoSummary` to report the basic metrics for one Kernel invocation.
+`summary.jsonl` records performance summaries and operator information, with one JSON object per line. Both modes use `OpInfoSummary` to report the basic metrics for one Kernel invocation.
 
 | Mode | Contents of each summary |
 |---|---|

@@ -1,6 +1,6 @@
-# HardwareInfo (host and device information)
+# HardwareInfo.jsonl
 
-`HardwareInfo.jsonl` stores one JSON object per line. Each snapshot contains one host record, `Host Info`, followed by four device records in order, `Device Info`, `CPU Information`, `AI Core Information`, and `Memory Information`. In `kernel` mode, the report stores a snapshot of the device observed at the first launch. A multi-device report can contain one snapshot per observed device.
+`HardwareInfo.jsonl` records host and NPU hardware information, with one JSON object per line. Each snapshot contains one host record, `Host Info`, followed by four device records in order, `Device Info`, `CPU Information`, `AI Core Information`, and `Memory Information`. In `kernel` mode, the report stores a snapshot of the device observed at the first launch. A multi-device report can contain one snapshot per observed device.
 
 When known, the logical `Device Id` appears after `category` in each of the four device records. Within the same process's results, this ID links the snapshot to the [per-Kernel summaries](summary_jsonl.md#per-kernel-summary) and the [device communication summary](app_communication_summary.md).
 

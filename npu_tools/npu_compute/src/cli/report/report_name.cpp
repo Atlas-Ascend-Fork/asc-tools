@@ -126,7 +126,7 @@ bool SystemRandomBytes(std::array<uint8_t, kReportRandomIdBytes>* value, void*, 
 bool HasReportSuffix(const boost::filesystem::path& path)
 {
     const std::string value = path.filename().string();
-    return value.size() >= sizeof(REPORT_SUFFIX) - 1U &&
+    return value.size() > sizeof(REPORT_SUFFIX) - 1U &&
            value.compare(value.size() - (sizeof(REPORT_SUFFIX) - 1U), sizeof(REPORT_SUFFIX) - 1U, REPORT_SUFFIX) == 0;
 }
 

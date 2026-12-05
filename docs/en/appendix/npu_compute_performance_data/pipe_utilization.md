@@ -1,4 +1,4 @@
-# PipeUtilization (Compute and transfer pipeline utilization)
+# PipeUtilization.csv
 
 `PipeUtilization.csv` records pipeline active time, active-cycle ratios, active bandwidth, and instruction cache miss rates. Active bandwidth uses the active time of the corresponding pipeline as its denominator. Some bandwidth fields depend on `Memory` or `MemoryUB` data and contain `NA` when the required data is unavailable.
 

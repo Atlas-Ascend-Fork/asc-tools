@@ -1,4 +1,4 @@
-# ResourceConflictRatio（资源冲突和等待占比）
+# ResourceConflictRatio.csv
 
 `ResourceConflictRatio.csv`记录计算和搬运单元的等待周期占比及Vector资源冲突周期占比。
 
