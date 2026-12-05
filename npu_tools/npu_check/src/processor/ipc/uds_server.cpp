@@ -378,9 +378,7 @@ void UdsServer::SendError(npucheck::ipc::ErrorDomain domain, uint16_t code, std:
     }
 }
 
-bool UdsServer::SendResult(
-    const std::string& report, bool hasErrors, bool truncated, std::string& error, bool analysisComplete,
-    bool hasAnalysisNotice)
+bool UdsServer::SendResult(const std::string& report, const ReportStatus& status, std::string& error)
 {
     // 实时诊断与 Result 共用同一条连接和同一个发送序号。publisher 线程还活着时，两个
     // 分片之间随时可能被插入一帧 DIAGNOSTIC_STREAM —— 接收端按 MORE 位拼接，插进来的
@@ -407,17 +405,23 @@ bool UdsServer::SendResult(
             flags |= npucheck::ipc::FLAG_MORE;
         } else {
             // 结论位只在末帧上有效：接收端在收到 MORE=0 之前不该对本次检查下任何结论。
-            if (hasErrors) {
+            if (status.hasErrors) {
                 flags |= npucheck::ipc::FLAG_HAS_ERRORS;
             }
-            if (truncated) {
+            if (status.truncated) {
                 flags |= npucheck::ipc::FLAG_TRUNCATED;
             }
-            if (!analysisComplete) {
+            if (!status.analysisComplete) {
                 flags |= npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE;
-                if (hasAnalysisNotice) {
+                if (status.hasAnalysisNotice) {
                     flags |= npucheck::ipc::FLAG_ANALYSIS_NOTICE;
                 }
+            }
+            if (status.instrumentationFailed) {
+                flags |= npucheck::ipc::FLAG_INSTRUMENTATION_FAILED;
+            }
+            if (status.summaryOnly) {
+                flags |= npucheck::ipc::FLAG_SUMMARY_ONLY;
             }
         }
         const auto begin = report.begin() + static_cast<std::ptrdiff_t>(offset);

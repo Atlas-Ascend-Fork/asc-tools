@@ -221,7 +221,7 @@ void ToolManager::FinalizeCheckers()
     StoreReports(std::move(finalReports));
 }
 
-bool ToolManager::RenderSessionReport(std::string& analysisNotice)
+bool ToolManager::RenderSessionReport(std::string& analysisNotice, bool& hasDiagnosticRecords)
 {
     std::vector<npucheck::ReportRecord> reportRecords;
     {
@@ -253,6 +253,7 @@ bool ToolManager::RenderSessionReport(std::string& analysisNotice)
                  {}});
         }
     }
+    hasDiagnosticRecords = !reportRecords.empty();
     const auto renderStatus = npucheck::RenderReportBundle(reportRecords, templates, &renderedReport);
     if (renderStatus != npucheck::ReportRenderStatus::SUCCESS) {
         {
@@ -312,29 +313,33 @@ void ToolManager::Finalize()
 bool ToolManager::FinalizeSessionReport(AclsanStatus unsubscribeStatus)
 {
     std::string analysisNotice;
-    if (!RenderSessionReport(analysisNotice) || report_.Failed()) {
+    bool hasDiagnosticRecords = false;
+    if (!RenderSessionReport(analysisNotice, hasDiagnosticRecords) || report_.Failed()) {
         return false;
     }
 
     const std::string summary = BuildAndLogSummaryMessage();
     // 多工具时取"全部工具都分析完整"，任一工具留有在途或被丢弃的事件，整份报告就
     // 不能声称完整 —— 这里必须是与，不是二选一。
-    bool analysisComplete = true;
+    ipc::ReportStatus status;
+    bool hasFrameworkDiagnostics = false;
     {
         std::lock_guard<std::mutex> stateLock(stateMutex_);
-        analysisComplete = std::all_of(
+        status.instrumentationFailed = bishengInstrumentationFailed_;
+        hasFrameworkDiagnostics = malformedCallbacks_ != 0 || frameworkErrors_ != 0;
+        const bool toolsComplete = std::all_of(
             checkers_.begin(), checkers_.end(), [](const auto& checker) { return checker->AnalysisComplete(); });
-        analysisComplete =
-            analysisComplete && memoryAnalysis_->Complete() && malformedCallbacks_ == 0 && frameworkErrors_ == 0;
+        status.analysisComplete = unsubscribeStatus == ACLSAN_STATUS_SUCCESS && toolsComplete &&
+                                  memoryAnalysis_->Complete() && !hasFrameworkDiagnostics &&
+                                  !status.instrumentationFailed;
     }
     std::ostringstream sessionEnd;
     const bool transportComplete = server_.TransportComplete() && server_.DroppedMessages() == 0;
-    const char* completionStatus =
-        unsubscribeStatus == ACLSAN_STATUS_SUCCESS && transportComplete && analysisComplete ? "complete" : "incomplete";
+    const char* completionStatus = transportComplete && status.analysisComplete ? "complete" : "incomplete";
     const auto droppedMessages = server_.DroppedMessages();
     sessionEnd << "status=" << completionStatus << " aclsan_unsubscribe=" << static_cast<int>(unsubscribeStatus)
                << " dropped_messages=" << droppedMessages
-               << " analysis_complete=" << (analysisComplete ? "true" : "false")
+               << " analysis_complete=" << (status.analysisComplete ? "true" : "false")
                << " report_truncated=" << (report_.Truncated() ? "true" : "false");
 
     // 汇总与完整性信息进报告正文，而不是单独的消息类型：CLI 不解析报告内容，能不能
@@ -348,24 +353,26 @@ bool ToolManager::FinalizeSessionReport(AclsanStatus unsubscribeStatus)
         }
     }
     trailer << analysisNotice;
-    const bool trailerAvailable = report_.Append(trailer.str());
-    const bool truncated = report_.Truncated();
+    status.hasAnalysisNotice = report_.Append(trailer.str()) && !analysisNotice.empty();
+    status.truncated = report_.Truncated();
 
     if (report_.Failed()) {
         return false;
     }
-    const bool hasErrors = HasDetectedErrors();
+    status.hasErrors = HasDetectedErrors();
+    // A summary-only fallback needs just the instrumentation error on the console.
+    status.summaryOnly = status.instrumentationFailed && unsubscribeStatus == ACLSAN_STATUS_SUCCESS &&
+                         !hasDiagnosticRecords && !hasFrameworkDiagnostics && analysisNotice.empty() &&
+                         transportComplete && !status.truncated && !status.hasErrors;
     const std::string reportText = report_.Take();
     std::string sendError;
-    if (!server_.SendResult(
-            reportText, hasErrors, truncated, sendError, analysisComplete,
-            trailerAvailable && !analysisNotice.empty())) {
+    if (!server_.SendResult(reportText, status, sendError)) {
         ASCTOOL_ERROR("failed to deliver the session report: %s", sendError.c_str());
     }
     ASCTOOL_INFO(
         "status=%s aclsan_unsubscribe=%d dropped_messages=%llu analysis_complete=%s report_truncated=%s",
         completionStatus, static_cast<int>(unsubscribeStatus), static_cast<unsigned long long>(droppedMessages),
-        analysisComplete ? "true" : "false", truncated ? "true" : "false");
+        status.analysisComplete ? "true" : "false", status.truncated ? "true" : "false");
     return true;
 }
 
@@ -611,6 +618,10 @@ void ToolManager::OnCallback(AclsanCallbackDomain domain, AclsanCallbackId cbid,
         if (common.version != ACLSAN_API_VERSION || common.size < sizeof(common)) {
             ++malformedCallbacks_;
             LogMalformed(domain, cbid, "invalid error callback data");
+            return;
+        }
+        if (cbid == ACLSAN_CBID_ERROR_BISHENG_INSTRUMENTATION_FAILED) {
+            bishengInstrumentationFailed_ = true;
             return;
         }
         ++frameworkErrors_;

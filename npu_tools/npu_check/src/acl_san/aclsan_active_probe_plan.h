@@ -14,7 +14,9 @@
 #include "acl_san/aclsan_api.h"
 #include "dbi/dbi_pipeline.h"
 
+#include <chrono>
 #include <cstdint>
+#include <memory>
 #include <shared_mutex>
 
 namespace aclsan {
@@ -23,6 +25,31 @@ uint32_t ProbeGroupMaskForCallback(AclsanCallbackDomain domain, AclsanCallbackId
 std::shared_mutex& ActiveProbePlanMutex() noexcept;
 void CommitActiveProbePlan(uint32_t probeGroupMask) noexcept;
 uint32_t SnapshotActiveProbePlan() noexcept;
+
+struct InstrumentationSession;
+
+struct InstrumentationDrainResult {
+    bool complete = true;
+    bool bishengFailed = false;
+};
+
+bool StartInstrumentationSession() noexcept;
+InstrumentationDrainResult DrainInstrumentationSession(std::chrono::milliseconds timeout) noexcept;
+
+class InstrumentationAttempt {
+public:
+    InstrumentationAttempt() noexcept;
+    ~InstrumentationAttempt() noexcept;
+    InstrumentationAttempt(const InstrumentationAttempt&) = delete;
+    InstrumentationAttempt& operator=(const InstrumentationAttempt&) = delete;
+
+    uint32_t ProbePlan() const noexcept { return probePlan_; }
+    void ReportBishengFailure() const noexcept;
+
+private:
+    uint32_t probePlan_ = 0;
+    std::shared_ptr<InstrumentationSession> session_;
+};
 
 } // namespace aclsan
 

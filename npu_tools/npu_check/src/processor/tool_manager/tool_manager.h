@@ -71,7 +71,7 @@ private:
     void DrainOperatorExecutions(CheckerReportList& reports);
     bool DeferOperatorCompletionLocked(AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata);
     void FinalizeCheckers();
-    bool RenderSessionReport(std::string& analysisNotice);
+    bool RenderSessionReport(std::string& analysisNotice, bool& hasDiagnosticRecords);
     bool FinalizeSessionReport(AclsanStatus unsubscribeStatus);
     bool ConfigureSanitizer(std::string& error);
     bool EnableCallbacks(std::string& error);
@@ -102,6 +102,7 @@ private:
     bool callbacksClosed_ = false;
     bool initialized_ = false;
     bool subscribed_ = false;
+    bool bishengInstrumentationFailed_ = false;
 
     // 本次会话启用的工具及其子选项，按 toolId 升序。多个工具可以同时启用。
     npucheck::ipc::ConfigureRequest configure_{};

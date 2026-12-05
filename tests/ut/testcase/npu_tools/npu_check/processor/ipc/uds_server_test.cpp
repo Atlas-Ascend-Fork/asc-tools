@@ -322,7 +322,11 @@ TEST(UdsServerTest, FragmentsResultAcrossFramesAndFlagsOnlyTheLastOne)
     const bool readySucceeded = handshakeSucceeded && server.SendReady(serverError);
     bool resultSucceeded = false;
     if (readySucceeded) {
-        resultSucceeded = server.SendResult(report, true, false, serverError, false);
+        npucheck::ipc::ReportStatus status;
+        status.hasErrors = true;
+        status.analysisComplete = false;
+        status.instrumentationFailed = true;
+        resultSucceeded = server.SendResult(report, status, serverError);
     }
     client.join();
     server.Shutdown();
@@ -343,6 +347,8 @@ TEST(UdsServerTest, FragmentsResultAcrossFramesAndFlagsOnlyTheLastOne)
         EXPECT_EQ((frame.flags & FLAG_MORE) != 0, !isLast);
         EXPECT_EQ((frame.flags & FLAG_HAS_ERRORS) != 0, isLast);
         EXPECT_EQ((frame.flags & FLAG_ANALYSIS_INCOMPLETE) != 0, isLast);
+        EXPECT_EQ(frame.flags & FLAG_ANALYSIS_NOTICE, 0U);
+        EXPECT_EQ((frame.flags & FLAG_INSTRUMENTATION_FAILED) != 0, isLast);
         EXPECT_FALSE((frame.flags & FLAG_TRUNCATED) != 0);
         received.append(frame.payload.begin(), frame.payload.end());
     }
@@ -369,7 +375,7 @@ TEST(UdsServerTest, SendsOneEmptyFrameForAnEmptyResult)
     const bool readySucceeded = handshakeSucceeded && server.SendReady(serverError);
     bool resultSucceeded = false;
     if (readySucceeded) {
-        resultSucceeded = server.SendResult({}, false, false, serverError);
+        resultSucceeded = server.SendResult({}, {}, serverError);
     }
     client.join();
     server.Shutdown();

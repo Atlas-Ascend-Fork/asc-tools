@@ -23,6 +23,7 @@
 #include "injection/injection_hook.h"
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
@@ -46,6 +47,8 @@
 namespace {
 
 thread_local uint32_t callbackDepth = 0;
+constexpr auto INSTRUMENTATION_DRAIN_TIMEOUT = std::chrono::seconds(30);
+constexpr AclsanCallbackId TRACE_INTEGRITY_ERROR_ID = 0;
 
 bool IsConfiguringFromCallback() noexcept { return callbackDepth != 0U || aclsan::IsTraceDispatchActive(); }
 
@@ -174,6 +177,7 @@ private:
     static uint32_t ComputeRequiredProbeGroups(const std::set<CallbackKey>& enabledCallbacks) noexcept;
 
     bool IsActive(const AclsanSubscriber* subscriber) const noexcept;
+    AclsanStatus ReportFinalErrors() const noexcept;
     void LogConfigurationState(const char* operation, const char* stage) const noexcept;
     AclsanStatus ApplyCallbackConfiguration(
         std::set<CallbackKey>& candidateCallbacks, const char* operation,
@@ -353,6 +357,10 @@ AclsanStatus AclsanSubscriber::Subscribe(
         ASCTOOL_ERROR("aclsanSubscribe: acltoolHookInit failed");
         return ACLSAN_STATUS_ERROR_INJECTION_FAILED;
     }
+    if (!aclsan::StartInstrumentationSession()) {
+        ASCTOOL_ERROR("aclsanSubscribe: cannot allocate instrumentation session");
+        return ACLSAN_STATUS_ERROR_OUT_OF_MEMORY;
+    }
 
     aclsan::ResetTraceSessionStatus();
     {
@@ -387,26 +395,21 @@ AclsanStatus AclsanSubscriber::EnableCallback(
     return UpdateCallbackConfiguration(subscriber, CallbackKey{domain, id}, enable != 0);
 }
 
-AclsanStatus AclsanSubscriber::Unsubscribe(AclsanSubscriberHandle subscriber) noexcept
+AclsanStatus AclsanSubscriber::ReportFinalErrors() const noexcept
 {
-    if (IsConfiguringFromCallback()) {
-        return ACLSAN_STATUS_ERROR_INVALID_PARAMETER;
+    const auto instrumentation = aclsan::DrainInstrumentationSession(INSTRUMENTATION_DRAIN_TIMEOUT);
+    AclsanStatus status = ACLSAN_STATUS_SUCCESS;
+    if (!instrumentation.complete) {
+        ASCTOOL_ERROR("aclsanUnsubscribe: timed out waiting for instrumentation");
+        status = ACLSAN_STATUS_ERROR_RUNTIME;
     }
-
-    std::lock_guard<std::mutex> configurationLock(configurationMutex_);
-    ACLSAN_CHECK_ACTIVE_SUBSCRIBER("aclsanUnsubscribe", subscriber);
-    std::unique_lock<std::shared_mutex> planLock(aclsan::ActiveProbePlanMutex());
-    LogConfigurationState("aclsanUnsubscribe", "before-reset");
-    planLock.unlock();
-    aclsan::StopTraceWorker();
-    planLock.lock();
-    aclsan::ApplyRuntimeHooks({});
-    aclsan::CommitActiveProbePlan(0);
-    {
-        std::lock_guard<std::mutex> stateLock(stateMutex_);
-        closing_ = true;
+    if (instrumentation.bishengFailed) {
+        const AclsanCallbackCommonData common{
+            ACLSAN_API_VERSION, sizeof(AclsanCallbackCommonData), nullptr, ACL_ERROR_FAILURE, 0U};
+        if (!InvokeCallback(ACLSAN_CB_DOMAIN_ERROR, ACLSAN_CBID_ERROR_BISHENG_INSTRUMENTATION_FAILED, &common)) {
+            status = ACLSAN_STATUS_ERROR_INTERNAL;
+        }
     }
-    planLock.unlock();
     const auto& traceStatus = aclsan::TraceStatus();
     const uint64_t dropped = traceStatus.dropped.load(std::memory_order_relaxed);
     const uint64_t failures = traceStatus.collectionFailures.load(std::memory_order_relaxed);
@@ -416,8 +419,34 @@ AclsanStatus AclsanSubscriber::Unsubscribe(AclsanSubscriberHandle subscriber) no
         const char* reason = dropped != 0U ? "trace_fifo_dropped" : "trace_collection_failed";
         const AclsanCallbackCommonData common{
             ACLSAN_API_VERSION, sizeof(AclsanCallbackCommonData), reason, ACL_ERROR_FAILURE, 0U};
-        (void)InvokeCallback(ACLSAN_CB_DOMAIN_ERROR, static_cast<AclsanCallbackId>(0), &common);
+        if (!InvokeCallback(ACLSAN_CB_DOMAIN_ERROR, TRACE_INTEGRITY_ERROR_ID, &common)) {
+            status = ACLSAN_STATUS_ERROR_INTERNAL;
+        }
     }
+    return status;
+}
+
+AclsanStatus AclsanSubscriber::Unsubscribe(AclsanSubscriberHandle subscriber) noexcept
+{
+    if (IsConfiguringFromCallback()) {
+        return ACLSAN_STATUS_ERROR_INVALID_PARAMETER;
+    }
+
+    std::lock_guard<std::mutex> configurationLock(configurationMutex_);
+    ACLSAN_CHECK_ACTIVE_SUBSCRIBER("aclsanUnsubscribe", subscriber);
+    {
+        const std::unique_lock<std::shared_mutex> planLock(aclsan::ActiveProbePlanMutex());
+        LogConfigurationState("aclsanUnsubscribe", "before-reset");
+    }
+    aclsan::StopTraceWorker();
+    {
+        const std::unique_lock<std::shared_mutex> planLock(aclsan::ActiveProbePlanMutex());
+        aclsan::ApplyRuntimeHooks({});
+        aclsan::CommitActiveProbePlan(0);
+        const std::lock_guard<std::mutex> stateLock(stateMutex_);
+        closing_ = true;
+    }
+    const AclsanStatus status = ReportFinalErrors();
     {
         std::unique_lock<std::mutex> stateLock(stateMutex_);
         callbacksClosed_ = true;
@@ -429,8 +458,10 @@ AclsanStatus AclsanSubscriber::Unsubscribe(AclsanSubscriberHandle subscriber) no
     }
     requiredHooks_.clear();
     LogConfigurationState("aclsanUnsubscribe", "after-reset");
-    ASCTOOL_INFO("aclsanUnsubscribe succeed");
-    return ACLSAN_STATUS_SUCCESS;
+    if (status == ACLSAN_STATUS_SUCCESS) {
+        ASCTOOL_INFO("aclsanUnsubscribe succeed");
+    }
+    return status;
 }
 
 AclsanStatus AclsanSubscriber::EnableDomain(

@@ -31,6 +31,7 @@ std::vector<uint32_t> timeoutValues;
 aclError timeoutLookupStatus = ACL_SUCCESS;
 aclError timeoutSetStatus = ACL_SUCCESS;
 bool timeoutApiAvailable = true;
+AclsanStatus unsubscribeStatus = ACLSAN_STATUS_SUCCESS;
 
 aclError SetOpExecuteTimeout(uint32_t seconds)
 {
@@ -242,7 +243,7 @@ extern "C" AclsanStatus aclsanSubscribe(AclsanSubscriberHandle* handle, AclsanCa
 extern "C" AclsanStatus aclsanUnsubscribe(AclsanSubscriberHandle)
 {
     callback = nullptr;
-    return ACLSAN_STATUS_SUCCESS;
+    return unsubscribeStatus;
 }
 extern "C" AclsanStatus aclsanEnableCallback(
     uint32_t, AclsanSubscriberHandle, AclsanCallbackDomain domain, AclsanCallbackId id)
@@ -440,6 +441,39 @@ TEST(ToolManagerTest, NullCallbackIsCountedOnceAndDoesNotReachCheckers)
     EXPECT_NE(session.text.find("pending_device_operations=0"), std::string::npos);
     EXPECT_EQ(session.flags & npucheck::ipc::FLAG_HAS_ERRORS, 0U);
     EXPECT_NE(session.flags & npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE, 0U);
+}
+
+TEST(ToolManagerTest, UnsubscribeFailureMarksFinalResultIncomplete)
+{
+    unsubscribeStatus = ACLSAN_STATUS_ERROR_INTERNAL;
+    const auto session = RunSession({"npu-check", "--tool", "memcheck", "/bin/true"}, false, false);
+    unsubscribeStatus = ACLSAN_STATUS_SUCCESS;
+
+    ASSERT_TRUE(session.error.empty()) << session.error;
+    const auto status = session.text.find("status=incomplete");
+    ASSERT_NE(status, std::string::npos);
+    EXPECT_NE(session.text.find("analysis_complete=false", status), std::string::npos);
+    EXPECT_NE(session.flags & npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE, 0U);
+}
+
+TEST(ToolManagerTest, BishengFailureMarksSummaryOnlyWhenThereAreNoDiagnostics)
+{
+    const auto reportBishengFailure = [] {
+        const AclsanCallbackCommonData failure{
+            ACLSAN_API_VERSION, sizeof(AclsanCallbackCommonData), nullptr, ACL_ERROR_FAILURE, 0U};
+        callback(userdata, ACLSAN_CB_DOMAIN_ERROR, ACLSAN_CBID_ERROR_BISHENG_INSTRUMENTATION_FAILED, &failure);
+    };
+    for (bool memoryError : {false, true}) {
+        const auto session = RunSession(
+            {"npu-check", "--tool", "memcheck", "/bin/true"}, memoryError, false, false, false, false, false,
+            reportBishengFailure);
+        ASSERT_TRUE(session.error.empty()) << session.error;
+        EXPECT_NE(session.flags & npucheck::ipc::FLAG_INSTRUMENTATION_FAILED, 0U);
+        EXPECT_NE(session.flags & npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE, 0U);
+        EXPECT_EQ((session.flags & npucheck::ipc::FLAG_HAS_ERRORS) != 0U, memoryError);
+        EXPECT_EQ((session.flags & npucheck::ipc::FLAG_SUMMARY_ONLY) != 0U, !memoryError);
+        EXPECT_NE(session.text.find("===== npu_check summary ====="), std::string::npos);
+    }
 }
 
 TEST(ToolManagerTest, AppliesConfiguredTimeoutBeforeEveryLaunch)

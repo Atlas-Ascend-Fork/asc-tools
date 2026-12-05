@@ -11,13 +11,27 @@
 #include "aclsan_active_probe_plan.h"
 
 #include <atomic>
-#include <shared_mutex>
+#include <condition_variable>
+#include <cstddef>
+#include <mutex>
+#include <new>
+#include <utility>
 
 namespace aclsan {
+
+struct InstrumentationSession {
+    std::mutex mutex;
+    std::condition_variable drained;
+    size_t activeAttempts = 0;
+    bool bishengFailed = false;
+};
+
 namespace {
 
 std::atomic<uint32_t> g_activeProbeGroupMask{0};
 std::shared_mutex g_activeProbePlanMutex;
+// The plan lock serializes session changes with registration of new attempts.
+std::shared_ptr<InstrumentationSession> g_instrumentationSession;
 
 } // namespace
 
@@ -54,5 +68,63 @@ void CommitActiveProbePlan(uint32_t probeGroupMask) noexcept
 }
 
 uint32_t SnapshotActiveProbePlan() noexcept { return g_activeProbeGroupMask.load(std::memory_order_acquire); }
+
+bool StartInstrumentationSession() noexcept
+{
+    try {
+        std::unique_lock<std::shared_mutex> lock(ActiveProbePlanMutex());
+        g_instrumentationSession = std::make_shared<InstrumentationSession>();
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+
+InstrumentationDrainResult DrainInstrumentationSession(std::chrono::milliseconds timeout) noexcept
+{
+    std::shared_ptr<InstrumentationSession> session;
+    {
+        std::unique_lock<std::shared_mutex> lock(ActiveProbePlanMutex());
+        session = std::move(g_instrumentationSession);
+    }
+    if (!session) {
+        return {};
+    }
+    std::unique_lock<std::mutex> lock(session->mutex);
+    const bool complete = session->drained.wait_for(lock, timeout, [&session] { return session->activeAttempts == 0; });
+    return {complete, session->bishengFailed};
+}
+
+InstrumentationAttempt::InstrumentationAttempt() noexcept
+{
+    const std::shared_lock<std::shared_mutex> planLock(ActiveProbePlanMutex());
+    probePlan_ = SnapshotActiveProbePlan();
+    if (probePlan_ == 0 || !g_instrumentationSession) {
+        return;
+    }
+    session_ = g_instrumentationSession;
+    const std::lock_guard<std::mutex> lock(session_->mutex);
+    ++session_->activeAttempts;
+}
+
+InstrumentationAttempt::~InstrumentationAttempt() noexcept
+{
+    if (!session_) {
+        return;
+    }
+    const std::lock_guard<std::mutex> lock(session_->mutex);
+    --session_->activeAttempts;
+    if (session_->activeAttempts == 0) {
+        session_->drained.notify_all();
+    }
+}
+
+void InstrumentationAttempt::ReportBishengFailure() const noexcept
+{
+    if (session_) {
+        const std::lock_guard<std::mutex> lock(session_->mutex);
+        session_->bishengFailed = true;
+    }
+}
 
 } // namespace aclsan

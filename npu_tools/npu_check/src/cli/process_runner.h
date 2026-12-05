@@ -13,6 +13,7 @@
 
 #include "options.h"
 
+#include <optional>
 #include <string>
 
 namespace npucheck {
@@ -29,8 +30,10 @@ enum class Outcome {
 
 struct ResultSummary {
     Outcome outcome = Outcome::INFRA_FAILED;
-    int hasErrors = -1;             // <0 表示 unknown（未收到完整 Result）
-    bool truncated = false;         // 报告因触及总长上限被截断
+    int hasErrors = -1;     // <0 表示 unknown（未收到完整 Result）
+    bool truncated = false; // 报告因触及总长上限被截断
+    bool instrumentationFailed = false;
+    std::optional<ipc::ToolId> singleTool;
     std::string childExit = "none"; // 退出码、"signal:N"，或没有子进程时的 "none"
     int exit = INFRASTRUCTURE_ERROR_EXIT_CODE;
 };

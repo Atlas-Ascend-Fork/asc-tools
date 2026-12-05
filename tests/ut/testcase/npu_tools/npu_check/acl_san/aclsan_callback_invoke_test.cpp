@@ -11,13 +11,19 @@
 #include <gtest/gtest.h>
 
 #include "acl_san/aclsan_api.h"
+#include "aclsan_active_probe_plan.h"
 #include "aclsan_dispatch.h"
 #include "aclsan_device_call_stack.h"
 #include "aclsan_runtime_hook.h"
+#include "aclsan_trace_status.h"
 
 #include <cassert>
+#include <chrono>
 #include <cstdint>
+#include <future>
+#include <memory>
 #include <set>
+#include <stdexcept>
 
 namespace {
 
@@ -106,4 +112,62 @@ TEST(AclsanCallbackInvoke, CompletedHostWriteDomainCanBeEnabledAndDispatched)
     EXPECT_TRUE(aclsan::InvokeCallback(ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_WRITE_END, &write));
     EXPECT_EQ(observedBytes, 64U);
     EXPECT_EQ(aclsanUnsubscribe(subscriber), ACLSAN_STATUS_SUCCESS);
+}
+
+TEST(AclsanCallbackInvoke, UnsubscribeReturnsCallbackFailureAndReleasesSubscriber)
+{
+    AclsanSubscriberHandle subscriber = nullptr;
+    const auto throwingCallback = [](void*, AclsanCallbackDomain domain, AclsanCallbackId, const void*) {
+        EXPECT_EQ(domain, ACLSAN_CB_DOMAIN_ERROR);
+        throw std::runtime_error("test callback failure");
+    };
+    ASSERT_EQ(aclsanSubscribe(&subscriber, throwingCallback, nullptr), ACLSAN_STATUS_SUCCESS);
+    aclsan::TraceIntegrityMark(0, 0, true);
+    EXPECT_EQ(aclsanUnsubscribe(subscriber), ACLSAN_STATUS_ERROR_INTERNAL);
+
+    ASSERT_EQ(aclsanSubscribe(&subscriber, CaptureCallback, nullptr), ACLSAN_STATUS_SUCCESS);
+    EXPECT_EQ(aclsanUnsubscribe(subscriber), ACLSAN_STATUS_SUCCESS);
+}
+
+TEST(AclsanCallbackInvoke, UnsubscribeReportsInFlightBishengFailure)
+{
+    AclsanSubscriberHandle subscriber = nullptr;
+    uint32_t failures = 0;
+    const auto capture = [](void* userdata, AclsanCallbackDomain domain, AclsanCallbackId id, const void*) {
+        EXPECT_EQ(domain, ACLSAN_CB_DOMAIN_ERROR);
+        EXPECT_EQ(id, ACLSAN_CBID_ERROR_BISHENG_INSTRUMENTATION_FAILED);
+        ++*static_cast<uint32_t*>(userdata);
+    };
+    ASSERT_EQ(aclsanSubscribe(&subscriber, capture, &failures), ACLSAN_STATUS_SUCCESS);
+    EXPECT_EQ(
+        aclsanEnableCallback(1, subscriber, ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SYNC),
+        ACLSAN_STATUS_SUCCESS);
+    auto attempt = std::make_unique<aclsan::InstrumentationAttempt>();
+    EXPECT_NE(attempt->ProbePlan(), 0U);
+    auto closing = std::async(std::launch::async, [subscriber] { return aclsanUnsubscribe(subscriber); });
+    constexpr auto WAIT_FOR_UNSUBSCRIBE = std::chrono::milliseconds(50);
+    EXPECT_EQ(closing.wait_for(WAIT_FOR_UNSUBSCRIBE), std::future_status::timeout);
+    attempt->ReportBishengFailure();
+    attempt.reset();
+    EXPECT_EQ(closing.get(), ACLSAN_STATUS_SUCCESS);
+    EXPECT_EQ(failures, 1U);
+}
+
+TEST(AclsanCallbackInvoke, FailureAfterDrainTimeoutStaysInOriginalSession)
+{
+    ASSERT_TRUE(aclsan::StartInstrumentationSession());
+    constexpr auto NO_WAIT = std::chrono::milliseconds::zero();
+    aclsan::CommitActiveProbePlan(aclsan::PROBE_GROUP_SYNC);
+    auto oldAttempt = std::make_unique<aclsan::InstrumentationAttempt>();
+    aclsan::CommitActiveProbePlan(0);
+    const auto timedOut = aclsan::DrainInstrumentationSession(NO_WAIT);
+    EXPECT_FALSE(timedOut.complete);
+    EXPECT_FALSE(timedOut.bishengFailed);
+
+    ASSERT_TRUE(aclsan::StartInstrumentationSession());
+    oldAttempt->ReportBishengFailure();
+    oldAttempt.reset();
+    const auto nextSession = aclsan::DrainInstrumentationSession(NO_WAIT);
+    EXPECT_TRUE(nextSession.complete);
+    EXPECT_FALSE(nextSession.bishengFailed);
 }
