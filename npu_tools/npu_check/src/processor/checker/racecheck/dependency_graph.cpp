@@ -141,13 +141,21 @@ std::optional<CorePosition> Position3510(const Domain& domain)
 }
 // Whether this sender contributes to a receiver's hardware counter. Mode 4
 // uses the receiver's flag: C flags 16..31 select V1; V flags are always 0..15.
-bool CrossParticipant(uint32_t mode, const Domain& sender, const Domain& receiver, uint64_t receiverFlag)
+bool CrossParticipant(
+    uint32_t mode, const Domain& sender, const Domain& receiver, uint64_t receiverFlag, bool isOneToOneMix)
 {
     if (std::get<0>(sender) != std::get<0>(receiver))
         return false;
     const auto st = std::get<1>(sender), rt = std::get<1>(receiver);
     if (mode == CROSS_CORE_MODE_SAME_PIPE)
         return st == rt;
+    if (mode == CROSS_CORE_MODE_CROSS_TYPE && isOneToOneMix) {
+        // MIX 1:1 pairs the cube and vector with the same logical block ID.
+        const bool opposite =
+            (st == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE && rt == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR) ||
+            (st == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR && rt == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE);
+        return opposite && std::get<2>(sender) == std::get<2>(receiver);
+    }
     const auto sp = Position3510(sender), rp = Position3510(receiver);
     if (!sp || !rp || sp->die != rp->die || sp->group != rp->group)
         return false;
@@ -993,6 +1001,12 @@ private:
         }
     }
 
+    bool IsOneToOneMix() const
+    {
+        // Counts come from the normalized launch topology. Both are zero when unknown.
+        return expectedAicCount_ != 0 && expectedAicCount_ == expectedAivCount_;
+    }
+
     void RecordNotification(
         const AclsanDeviceSyncData& s, const Domain& receiver, uint64_t receiverFlag, size_t node,
         const std::set<Domain>& domains)
@@ -1004,7 +1018,7 @@ private:
             // A notification requires every active participant in this
             // mode's scope. A missing SET must not shrink that scope.
             for (const auto& peer : domains)
-                if (CrossParticipant(s.mode, peer, receiver, receiverFlag))
+                if (CrossParticipant(s.mode, peer, receiver, receiverFlag, IsOneToOneMix()))
                     stream.senders[peer];
         }
         auto& sender = stream.senders[DomainOf(s.header)];
@@ -1084,7 +1098,8 @@ private:
         bool delivered = false;
         for (const auto& receiver : domains) {
             const auto receiverFlag = ResolveReceiverFlag(syncData, sender, receiver, flag);
-            if (!receiverFlag.has_value() || !CrossParticipant(syncData.mode, sender, receiver, *receiverFlag)) {
+            if (!receiverFlag.has_value() ||
+                !CrossParticipant(syncData.mode, sender, receiver, *receiverFlag, IsOneToOneMix())) {
                 continue;
             }
             delivered = true;
@@ -1658,8 +1673,6 @@ private:
         if (stream.senders.empty()) {
             return false;
         }
-        // The graph has no launch topology; only accept participant sets that
-        // can be established without guessing absent domains.
         if (mode == CROSS_CORE_MODE_SAME_PIPE) {
             return HasFullSameTypeParticipants(stream);
         }
@@ -1673,7 +1686,7 @@ private:
             return false;
         }
         const auto type = std::get<1>(stream.senders.begin()->first);
-        if (type == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE) {
+        if (type == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE || IsOneToOneMix()) {
             return stream.senders.size() == 1;
         }
         return type == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR && HasBothVectorParticipants(stream);
