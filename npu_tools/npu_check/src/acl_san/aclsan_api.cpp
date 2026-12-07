@@ -387,8 +387,9 @@ AclsanStatus AclsanSubscriber::EnableCallback(
         static_cast<uint32_t>(id));
     if (!IsValidCallbackId(domain, id)) {
         ASCTOOL_ERROR(
-            "aclsanEnableCallback: invalid domain + id combination, enable=%u domain=%u id=%u", enable,
-            static_cast<uint32_t>(domain), static_cast<uint32_t>(id));
+            "aclsanEnableCallback: invalid domain + id combination, enable=%u domain=%u id=%u; "
+            "see domain-specific IDs in aclsan_api.h",
+            enable, static_cast<uint32_t>(domain), static_cast<uint32_t>(id));
         return ACLSAN_STATUS_ERROR_INVALID_PARAMETER;
     }
 
@@ -508,8 +509,9 @@ AclsanStatus AclsanSubscriber::GetCallbackState(
     const AclsanCallbackId id = static_cast<AclsanCallbackId>(cbid);
     if (!IsValidCallbackId(domain, id)) {
         ASCTOOL_ERROR(
-            "aclsanGetCallbackState: invalid domain + id combination, domain=%u id=%u", static_cast<uint32_t>(domain),
-            cbid);
+            "aclsanGetCallbackState: invalid domain + id combination, domain=%u id=%u; "
+            "see domain-specific IDs in aclsan_api.h",
+            static_cast<uint32_t>(domain), cbid);
         return ACLSAN_STATUS_ERROR_INVALID_PARAMETER;
     }
     std::lock_guard<std::mutex> stateLock(stateMutex_);

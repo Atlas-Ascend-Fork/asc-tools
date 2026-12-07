@@ -41,9 +41,9 @@ public:
         }
         if (state_ != ConsumerState::Created || !processor_) {
             ASCTOOL_ERROR(
-                "[npu-compute] PMU consumer start rejected"
-                " code=%u",
-                NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
+                "[npu-compute] PMU consumer start rejected: state=%d expectedState=%d processorAvailable=%u status=%d",
+                static_cast<int>(state_), static_cast<int>(ConsumerState::Created),
+                static_cast<unsigned>(static_cast<bool>(processor_)), static_cast<int>(ACLPTI_ERROR_INVALID_STATE));
             return ACLPTI_ERROR_INVALID_STATE;
         }
         state_ = ConsumerState::Running;

@@ -300,7 +300,7 @@ aclptiResult WritePmuCsv(
         !std::isfinite(aivFrequencyMhz)) {
         ASCTOOL_ERROR(
             "[npu-compute] CSV write rejected: invalid config frequency=%f MHz aicFrequency=%f MHz aivFrequency=%f MHz"
-            " code=%u",
+            "; expected positive finite AIC/AIV frequencies code=%u",
             config.frequencyMhz, config.aicFrequencyMhz, config.aivFrequencyMhz, NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
         return ACLPTI_ERROR_INVALID_PARAMETER;
     }

@@ -578,7 +578,7 @@ void WarnIncompletePipeline(std::uint64_t replayId, std::int32_t deviceId, const
         ASCTOOL_WARNING(
             "[libnpu-compute] BIU device=%d replay=%llu: skipped %llu incomplete intervals "
             "(missing start or end); retained %llu pipe intervals and %llu DFX trace events. "
-            "Pipeline trace may be partial.\n",
+            "Pipeline trace may be partial.",
             deviceId, static_cast<unsigned long long>(replayId),
             static_cast<unsigned long long>(stats.incompleteIntervalCount),
             static_cast<unsigned long long>(stats.intervalCount), static_cast<unsigned long long>(stats.dfxEventCount));
@@ -670,8 +670,8 @@ void MarkPmSamplingFailure(
     const std::string& reason)
 {
     complete = false;
-    std::fprintf(
-        stderr, "[libnpu-compute] %s%s: PmSampling %s failed: %s; other valid artifacts are retained where possible\n",
+    ASCTOOL_WARNING(
+        "[libnpu-compute] %s%s: PmSampling %s failed: %s; other valid artifacts are retained where possible",
         prefix.c_str(), file.c_str(), stage.c_str(), reason.c_str());
 }
 

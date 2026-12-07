@@ -40,7 +40,11 @@ std::int32_t ReplayRuntime::ReadSourceCounterSyncTimeoutMs()
         parsedChars = 0;
     }
     if (parsedChars != configured.size() || timeoutMs <= 0 || timeoutMs > std::numeric_limits<std::int32_t>::max()) {
-        ASCTOOL_WARNING("[aclpti] invalid NPU_COMPUTE_SOURCE_COUNTER_SYNC_TIMEOUT_MS; using 60000 ms");
+        ASCTOOL_WARNING(
+            "[aclpti] invalid NPU_COMPUTE_SOURCE_COUNTER_SYNC_TIMEOUT_MS: valueLength=%zu parsedChars=%zu "
+            "parsedTimeoutMs=%lld expectedRangeMs=[1, %d]; using %d ms",
+            configured.size(), parsedChars, static_cast<long long>(timeoutMs), std::numeric_limits<std::int32_t>::max(),
+            kDefaultSourceCounterSyncTimeoutMs);
         return kDefaultSourceCounterSyncTimeoutMs;
     }
     return static_cast<std::int32_t>(timeoutMs);

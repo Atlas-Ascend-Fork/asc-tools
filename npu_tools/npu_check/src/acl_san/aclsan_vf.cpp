@@ -85,7 +85,9 @@ bool PrepareNpubitInput(
     const std::array<uint64_t, VECTOR_MASK_REGISTER_COUNT>& masks, NpubitPushPBStateRecord& input)
 {
     if (vf.phyCoreId > std::numeric_limits<uint8_t>::max()) {
-        ASCTOOL_ERROR("acl_san Npubit: physical core id cannot fit aicore_id: %u", vf.phyCoreId);
+        ASCTOOL_ERROR(
+            "acl_san Npubit: physical core id=%u outside aicore_id range [0, %u]", vf.phyCoreId,
+            static_cast<unsigned>(std::numeric_limits<uint8_t>::max()));
         return false;
     }
     // HiBit treats these fields as labels, not hardware-state selectors.
@@ -154,7 +156,13 @@ bool ResolveNpubitAccessMode(NpubitUbAccessType type, AclsanDeviceMemoryAccessMo
             sourceKind = ACLSAN_DEVICE_SOURCE_SCALAR;
             return true;
         default:
-            ASCTOOL_ERROR("acl_san Npubit: invalid access mode");
+            ASCTOOL_ERROR(
+                "acl_san Npubit: invalid access mode=%u; expected vector read (%u), vector write (%u), "
+                "scalar read (%u), or scalar write (%u)",
+                static_cast<unsigned>(type), static_cast<unsigned>(NPUBIT_UB_ACCESS_VECTOR_READ),
+                static_cast<unsigned>(NPUBIT_UB_ACCESS_VECTOR_WRITE),
+                static_cast<unsigned>(NPUBIT_UB_ACCESS_SCALAR_READ),
+                static_cast<unsigned>(NPUBIT_UB_ACCESS_SCALAR_WRITE));
             return false;
     }
 }

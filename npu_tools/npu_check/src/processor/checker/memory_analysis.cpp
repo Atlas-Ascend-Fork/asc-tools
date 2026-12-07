@@ -1,5 +1,3 @@
-#include "diagnostic/report/device_call_stack.h"
-#include <sstream>
 /**
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
  * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
@@ -11,6 +9,7 @@
  */
 
 #include "checker/memory_analysis.h"
+#include "diagnostic/report/device_call_stack.h"
 #include "checker/sync_ledger.h"
 #include "tool_manager/kernel_attributes.h"
 #include "device_instr/common/instruction_id.h"
@@ -19,6 +18,7 @@
 
 #include <cstddef>
 #include <limits>
+#include <sstream>
 
 namespace npucheck {
 static void AppendSyncSites(std::ostringstream& text, const char* operation, const std::set<uint64_t>& pcs)
@@ -116,7 +116,8 @@ bool MemoryAnalysis::RegisterLaunch(const AclsanLaunchData& launch)
     input.aicRatio = attributes.aicRatio;
     input.aivRatio = attributes.aivRatio;
     input.groupCount = launch.numBlocks;
-    input.groupCountValid = launch.numBlocks != 0 && launch.numBlocks <= UINT32_MAX / 2;
+    constexpr uint32_t MAX_AIV_CORES_PER_GROUP = 2;
+    input.groupCountValid = launch.numBlocks != 0 && launch.numBlocks <= UINT32_MAX / MAX_AIV_CORES_PER_GROUP;
     input.kernelTypeValid = attributes.kernelTypeStatus == ACL_SUCCESS;
     input.ratioValid = attributes.kernelRatioStatus == ACL_SUCCESS;
     const auto topology = SyncLedger::NormalizeTopology(input);
@@ -251,8 +252,11 @@ bool MemoryAnalysis::DeviceEvent(AclsanCallbackId id, const void* data)
              launch.dependencyOnly.size(), launch.vfs.size(), launch.localBarriers.size(), 1})) {
         if (launch.reasons.insert("event_budget").second) {
             ASCTOOL_WARNING(
-                "analysis budget: launch=%llu stage=ingress limit=%zu", static_cast<unsigned long long>(h.launchId),
-                limits_.LaunchEventBudget());
+                "analysis budget: launch=%llu stage=ingress limit=%zu additionalEvents=1 "
+                "memory=%zu simtMemory=%zu sync=%zu registers=%zu dependencyOnly=%zu vfs=%zu localBarriers=%zu",
+                static_cast<unsigned long long>(h.launchId), limits_.LaunchEventBudget(), launch.memory.size(),
+                launch.simtMemory.size(), launch.sync.size(), launch.registers.size(), launch.dependencyOnly.size(),
+                launch.vfs.size(), launch.localBarriers.size());
         }
         return true;
     }

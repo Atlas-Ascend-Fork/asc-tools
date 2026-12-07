@@ -447,7 +447,7 @@ AclsanLaunchData MakeLaunchData(
     const bool hasDynamicBytes = aclsan::ReadDynamicUbBytes(config, result.dynamicUbBytes);
     result.ubMetadataValid = hasMetadata && hasDynamicBytes;
     ASCTOOL_DEBUG(
-        "acl_san UB launch: launch=%llu metadataValid=%u kernelVfType=%u compilerAllocUb=%llu dynamicUb=%llu "
+        "acl_san UB launch: launch=%llu metadataValid=%u kernelVfType=%u compilerAllocUbBytes=%llu dynamicUbBytes=%llu "
         "metadataAvailable=%u dynamicUbValid=%u",
         static_cast<unsigned long long>(launchId), result.ubMetadataValid, result.kernelVfType,
         static_cast<unsigned long long>(result.compilerAllocUbBytes),
@@ -1068,7 +1068,7 @@ void CollectRetiredVariants() noexcept
         std::lock_guard<std::mutex> lock(g_deferredMutex);
         g_retiredBinaries.splice(g_retiredBinaries.end(), retired);
     } catch (...) {
-        ASCTOOL_ERROR("failed to collect deferred DBI variants");
+        ASCTOOL_ERROR("CollectRetiredVariants: exception while collecting deferred DBI variants");
     }
 }
 
@@ -1215,8 +1215,8 @@ aclError LaunchKernelWithHostArgs(
     const size_t launchPlaceholderCount = prepared.instrumented ? prepared.placeholders.size() : placeHolderNum;
     const uint64_t launchId = prepared.launchId;
     ASCTOOL_DEBUG(
-        "%s: launch=%llu function=%p blocks=%u originalArgs=%zu traceOffset=%u "
-        "originalPlaceholders=%zu materializedInputs=%zu launchArgs=%zu launchPlaceholders=%zu",
+        "%s: launch=%llu function=%p blocks=%u originalArgsBytes=%zu traceOffsetBytes=%u "
+        "originalPlaceholders=%zu materializedInputs=%zu launchArgsBytes=%zu launchPlaceholders=%zu",
         apiName, static_cast<unsigned long long>(launchId), funcHandle, numBlocks, argsSize,
         prepared.traceArgumentOffset, placeHolderNum, prepared.hostInputs.size(), launchArgumentBytes,
         launchPlaceholderCount);
@@ -1428,7 +1428,7 @@ aclError aclrtSynchronizeStreamWithTimeoutHook(aclrtStream stream, int32_t timeo
         ACL_RT_API_aclrtSynchronizeStreamWithTimeout, "aclrtSynchronizeStreamWithTimeout");
     const uint64_t frontier = aclsan::TraceStreamFrontier(stream);
     const aclError result = original(stream, timeout);
-    ASCTOOL_DEBUG("aclrtSynchronizeStreamWithTimeout: stream=%p timeout=%d result=%d", stream, timeout, result);
+    ASCTOOL_DEBUG("aclrtSynchronizeStreamWithTimeout: stream=%p timeoutMs=%d result=%d", stream, timeout, result);
     if (result == ACL_SUCCESS) {
         (void)aclsan::CollectTraceStream(stream, true);
         aclsan::CollectRetiredTraceVariants();

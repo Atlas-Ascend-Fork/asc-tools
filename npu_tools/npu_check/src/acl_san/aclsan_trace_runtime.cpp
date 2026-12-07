@@ -676,7 +676,10 @@ void AcquireTraceLaunchResources(const PreparedTraceLaunch& prepared, const void
         for (const BinarySegment& segment : segments) {
             if (segment.offset > runtimeBytes || segment.bytes > runtimeBytes - segment.offset) {
                 ASCTOOL_WARNING(
-                    "acl_san loaded image segment exceeds binary mapping: binary=%p", reinterpret_cast<void*>(binary));
+                    "acl_san loaded image segment exceeds binary mapping: binary=%p offsetBytes=%llu "
+                    "segmentBytes=%llu mappingBytes=%llu",
+                    reinterpret_cast<void*>(binary), static_cast<unsigned long long>(segment.offset),
+                    static_cast<unsigned long long>(segment.bytes), static_cast<unsigned long long>(runtimeBytes));
                 return;
             }
         }
