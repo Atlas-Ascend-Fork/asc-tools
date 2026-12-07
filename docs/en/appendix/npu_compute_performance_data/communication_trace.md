@@ -42,6 +42,8 @@ The `Stream<streamId>` compute track uses the stream ID for the compute task fro
 
 ### AIV markers
 
+The tool pairs predefined and custom AIV timing markers reported by the operator and displays the resulting intervals on the timeline.
+
 `Compute` appears first, followed by block tracks in ascending `blockId` order. Tracks within each block appear in `cube0`, `vector0`, `vector1` order. The block and sub-block numbers in the track names are logical identifiers. `BlockLog Core Id` and `Physical Core Id` show the Core IDs from the block record and marker, respectively.
 
 The tool uses the marker's logical identifier and device timestamp to find a unique Vector block. It pairs markers within the same block and physical Core.

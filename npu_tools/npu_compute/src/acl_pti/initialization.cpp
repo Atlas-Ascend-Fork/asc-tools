@@ -11,9 +11,12 @@
 #include "initialization.h"
 
 #include "acl_pti/profiling/replay_runtime.h"
+#include "acl_pti/data/communication_protocol.h"
+#include "common/runtime_device_id.h"
 #include "acl_pti/handler/runtime_api_handlers.h"
 #include "injection/injection_hook.h"
 #include "acl/acl_rt.h"
+#include "securec.h"
 
 #include "acl_pti/callback/dispatcher.h"
 
@@ -190,6 +193,31 @@ void RecordActive() noexcept
     state = SessionState::Active;
     admission.fetch_or(kOpen, std::memory_order_release);
 }
+
+int32_t ResolveAicoreTimestampDeviceId()
+{
+    using communication::protocol::kHostDeviceId;
+    constexpr int32_t kInvalidDeviceId = -1;
+    constexpr int32_t kMinDeviceId = 0;
+    const auto getDevice =
+        reinterpret_cast<aclrtGetDeviceFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtGetDevice));
+    if (getDevice == nullptr) {
+        return kHostDeviceId;
+    }
+    int32_t userDeviceId = kInvalidDeviceId;
+    const auto queryStatus = getDevice(&userDeviceId);
+    if (queryStatus != ACL_SUCCESS || userDeviceId < kMinDeviceId) {
+        return kHostDeviceId;
+    }
+
+    int32_t logicDeviceId = kInvalidDeviceId;
+    const auto conversionStatus = npucompute::ResolveLogicDeviceId(userDeviceId, logicDeviceId);
+    if (conversionStatus != ACL_SUCCESS || logicDeviceId < kMinDeviceId || logicDeviceId >= kHostDeviceId) {
+        return kHostDeviceId;
+    }
+    return logicDeviceId;
+}
+
 } // namespace
 
 CallbackAccess::CallbackAccess(Kind kind) noexcept
@@ -429,6 +457,34 @@ aclptiResult ShutdownApplication(profiling::ApplicationEndReason reason) noexcep
         }
     }
     return ShutdownProcessorSession(reason);
+}
+
+void CaptureApplicationAicoreTimestamp(const void* data, size_t length) noexcept
+{
+    namespace wire = communication::protocol;
+    if (data == nullptr || length != wire::kAdditionalBytes) {
+        return;
+    }
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    if (wire::Read<uint16_t>(bytes, wire::kMagicOffset) != wire::kMagic ||
+        !wire::IsAicoreTimestamp(
+            wire::Read<uint16_t>(bytes, wire::kLevelOffset), wire::Read<uint32_t>(bytes, wire::kTypeOffset))) {
+        return;
+    }
+    const CallbackAccess access(CallbackAccess::Kind::Runtime);
+    if (!access || applicationSession == nullptr) {
+        return;
+    }
+    MsprofRawData raw{};
+    raw.deviceId = ResolveAicoreTimestampDeviceId();
+    raw.isLastChunk = true;
+    raw.chunkSize = length;
+    static_assert(wire::kAdditionalBytes <= sizeof(raw.chunk));
+    if (memcpy_s(raw.chunk, sizeof(raw.chunk), data, length) != EOK) {
+        ASCTOOL_ERROR("[npu-compute] cannot copy the intercepted AI Core timestamp");
+        return;
+    }
+    applicationSession->ReceiveAicoreTimestamp(raw);
 }
 
 uint64_t ApplicationDeviceEpoch(int32_t deviceId)

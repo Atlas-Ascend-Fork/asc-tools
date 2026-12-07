@@ -446,6 +446,10 @@ bool Decoder::DecodeAdditionalPackage(const Stream& stream, const MsprofRawData&
         if (remaining < kAdditionalBytes) {
             return Fail("Incomplete communication AdditionalInfo record");
         }
+        if (interceptAicoreTimestamps_ && raw.deviceId == kHostDeviceId &&
+            IsAicoreTimestamp(Read<uint16_t>(bytes, kLevelOffset), Read<uint32_t>(bytes, kTypeOffset))) {
+            continue;
+        }
         if (!Decode(bytes, kAdditionalBytes, kAdditional, raw, records)) {
             return false;
         }
@@ -566,6 +570,18 @@ bool Decoder::FeedAdditional(Stream& stream, const MsprofRawData& raw, std::vect
     }
     return true;
 }
+bool Decoder::FeedAicoreTimestamp(const MsprofRawData& raw, std::vector<Record>& records)
+{
+    using namespace protocol;
+    if (!error_.empty()) {
+        return false;
+    }
+    if (raw.chunkSize != kAdditionalBytes) {
+        return Fail("Incomplete intercepted AI Core timestamp");
+    }
+    return Decode(reinterpret_cast<const uint8_t*>(raw.chunk), raw.chunkSize, kAdditional, raw, records);
+}
+
 bool Decoder::Finish()
 {
     if (!error_.empty())

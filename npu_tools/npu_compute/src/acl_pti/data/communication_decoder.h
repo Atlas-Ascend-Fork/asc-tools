@@ -20,7 +20,9 @@ namespace aclpti::communication {
 // Single-owner streaming decoder. Finish validates the entire session, not individual packages.
 class NPU_COMPUTE_EXPORT Decoder final {
 public:
+    explicit Decoder(bool interceptAicoreTimestamps = false) : interceptAicoreTimestamps_(interceptAicoreTimestamps) {}
     bool Feed(const MsprofRawData& raw, std::vector<Record>& records);
+    bool FeedAicoreTimestamp(const MsprofRawData& raw, std::vector<Record>& records);
     bool Finish();
     const std::string& Error() const { return error_; }
 
@@ -44,6 +46,7 @@ private:
     bool DecodeBuffered(Stream& stream, int32_t type, const MsprofRawData& raw, std::vector<Record>& records);
     std::map<std::tuple<int32_t, int32_t, int32_t>, Stream> streams_;
     std::string error_;
+    bool interceptAicoreTimestamps_;
 };
 } // namespace aclpti::communication
 #endif

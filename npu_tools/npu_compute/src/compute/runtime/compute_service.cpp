@@ -329,7 +329,10 @@ struct ComputeService::Session {
         raw.isLastChunk = record.isLastChunk;
         raw.chunkSize = record.bytes.size();
         std::copy(record.bytes.begin(), record.bytes.end(), raw.chunk);
-        if (!communicationDecoder.Feed(raw, communicationBatch.records)) {
+        const bool decoded = record.interceptedAicoreTimestamp ?
+                                 communicationDecoder.FeedAicoreTimestamp(raw, communicationBatch.records) :
+                                 communicationDecoder.Feed(raw, communicationBatch.records);
+        if (!decoded) {
             ++communicationErrors;
         }
         if (communicationBatch.records.size() >= kCommunicationBatchRecords) {
@@ -458,7 +461,7 @@ struct ComputeService::Session {
     std::unique_ptr<ApplicationReport> app;
     std::unique_ptr<ApplicationOpCollector> ops;
     std::unique_ptr<NpuComputeRuntime> kernel;
-    aclpti::communication::Decoder communicationDecoder;
+    aclpti::communication::Decoder communicationDecoder{true};
     SpoolingArtifactSink communicationSpool;
     std::mutex communicationMutex;
     std::unique_ptr<CommunicationCollector> communication;

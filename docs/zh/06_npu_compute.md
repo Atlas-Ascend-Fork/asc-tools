@@ -403,6 +403,7 @@ npu-compute --import ./reports/profile.npu-rep --export ./restored
 - `Pipeline` 和 `PmSampling` Section 受同一硬件资源限制。同一NPU上，同一时刻最多一个进程可以采集这两个Section中的任意一个。多个进程并发采集时，通常只有一个进程能正常输出，其余进程可能采集失败；`PmSampling` 还可能出现采样数据缺失。
 - `PmSampling` Section用于分析SIMT指令的阻塞情况。硬件按周期采样，SIMT代码执行时间过短时可能错过采样时刻，导致`PcSampling`表为空。工具仍会保留其他Section的成功结果。
 - `SourceCounter` Section的SIMT UB Bank冲突指标仅支持SIMT线程通过`__ubuf__`指针直接读写线程块共享的UB数据。SIMD VF的对应指标仅支持可识别的向量UB读写形式，也就是通过`asc_load`从UB读入向量寄存器，或通过`asc_store`从向量寄存器写回UB。
+- 使用`Communication` Section采集AIV预定义和自定义时间打点时，需在编译算子时添加`-DASCENDC_TIME_STAMP_ON`，使`AscendC::PrintTimeStamp`上报设备时间戳。
 - 为SIMT算子采集`Pipeline` Section或`PmSampling` Section时，不支持使用`noinline`的`__aicore__`函数，例如`printf`和`asc_dump`。
 
 ## 关键特性说明

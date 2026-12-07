@@ -8,7 +8,9 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "npu_compute_log.h"
+#include "acl_pti/initialization.h"
 #include "common/runtime_device_id.h"
+#include "profiling/aprof_pub.h"
 #include "file_io.h"
 #include "ipc/ipc.h"
 #include "runtime/npu_compute_runtime.h"
@@ -1425,3 +1427,25 @@ void NpuComputeRuntime::ObserveRuntime(
 }
 
 } // namespace npucompute
+
+extern "C" NPU_COMPUTE_EXPORT int32_t
+MsprofReportAdditionalInfo(uint32_t agingFlag, const VOID_PTR data, uint32_t length)
+{
+    static const auto original = [] {
+        auto* symbol = dlsym(RTLD_NEXT, "MsprofReportAdditionalInfo");
+        if (symbol == nullptr) {
+            if (auto* lib = dlopen("libprofapi.so", RTLD_LAZY | RTLD_NOLOAD)) {
+                symbol = dlsym(lib, "MsprofReportAdditionalInfo");
+                (void)dlclose(lib);
+            }
+        }
+        return reinterpret_cast<decltype(&MsprofReportAdditionalInfo)>(symbol);
+    }();
+    if (original == nullptr || original == &MsprofReportAdditionalInfo) {
+        constexpr int32_t kAdditionalInfoForwardingFailed = -1;
+        ASCTOOL_ERROR("[npu-compute] cannot resolve the profiling additional-info entry point");
+        return kAdditionalInfoForwardingFailed;
+    }
+    aclpti::initialization::CaptureApplicationAicoreTimestamp(data, length);
+    return original(agingFlag, data, length);
+}

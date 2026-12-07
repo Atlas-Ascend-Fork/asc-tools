@@ -395,6 +395,7 @@ Each collection command profiles one Kernel in one process. The target program m
 - The `Pipeline` and `PmSampling` Sections share a hardware resource constraint. On the same device, at most one process can collect either Section at a time. When multiple processes collect either Section concurrently, one process normally produces output and the others may fail. `PmSampling` collection may also produce incomplete samples.
 - The `PmSampling` Section helps analyze stalls in SIMT instructions during operator execution. Hardware sampling is periodic. If the SIMT code in an operator runs for too short a time, it may finish between sampling instants, leaving no valid samples and an empty `PcSampling` table. The tool retains successful results from other Sections.
 - The `SourceCounter` Section collects SIMT UB bank conflicts only when SIMT threads use `__ubuf__` pointers to read or write UB data shared by a thread block directly. For SIMD VF, these metrics cover recognized vector UB accesses that use `asc_load` to read UB data into vector registers or `asc_store` to write vector register data back to UB.
+- To collect predefined and custom AIV timing markers with the `Communication` Section, compile the operator with `-DASCENDC_TIME_STAMP_ON` so that `AscendC::PrintTimeStamp` reports device timestamps.
 - When collecting the `Pipeline` Section or the `PmSampling` Section for a SIMT operator, `noinline` `__aicore__` functions are not supported, including `printf` and `asc_dump`.
 
 ## Key Features

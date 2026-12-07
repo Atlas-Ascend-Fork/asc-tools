@@ -300,5 +300,31 @@ int main()
     assert(out[0].times[Record::kTaskSystemCounter] == 267219224147085);
     assert(out[0].curPc == 19792931100376 && out[0].coreId == 37 && out[0].blockId == 7);
     assert(out.back().descId == 0x1011);
+    std::vector<Record> interceptedMarks;
+    Decoder intercepting(true);
+    assert(intercepting.FeedAicoreTimestamp(Chunk(timestamps, 17, 0, 256, 0, true), interceptedMarks));
+    auto hostBatch = timestamps;
+    const auto ccuTask = Additional(14, 48, 5500);
+    hostBatch.insert(hostBatch.end(), ccuTask.begin(), ccuTask.end());
+    for (size_t offset = 0; offset < hostBatch.size();) {
+        const auto bytes = std::min(size_t{37}, hostBatch.size() - offset);
+        auto chunk = Chunk(hostBatch, 17, offset, bytes, offset, offset + bytes == hostBatch.size());
+        chunk.deviceId = 64;
+        assert(intercepting.Feed(chunk, interceptedMarks));
+        offset += bytes;
+    }
+    assert(interceptedMarks.size() == 3);
+    assert(interceptedMarks[0].kind == RecordKind::AicoreTimestamp && interceptedMarks[0].deviceId == 7);
+    assert(interceptedMarks[1].kind == RecordKind::AicoreTimestamp && interceptedMarks[1].deviceId == 7);
+    assert(interceptedMarks[2].kind == RecordKind::CcuTask && interceptedMarks[2].deviceId == 64);
+    assert(intercepting.Finish());
+
+    Decoder missingHook(true);
+    auto hostTimestamp = Chunk(timestamps, 17, 0, 256, 0, true);
+    hostTimestamp.deviceId = 64;
+    std::vector<Record> recordsWithoutHook;
+    assert(missingHook.Feed(hostTimestamp, recordsWithoutHook));
+    assert(recordsWithoutHook.empty());
+    assert(missingHook.Finish());
     std::cout << "communication decoder tests passed\n";
 }
