@@ -163,6 +163,8 @@ Set `--replay-mode` according to the selected Section. Select `--replay-mode app
 
 `--cache-control` applies only to `kernel` mode. Use `all` to enable L2 cache flushing before Kernel replay passes that support it. The default is `none`. Flushing reduces differences in the initial cache state across passes.
 
+Flushing the L2 cache with `--cache-control all` requires HDK 25.6.RC3.1 or later.
+
 If the flush API is unavailable, the tool continues with the existing cache state. If the API returns an error, the tool records a warning in the collection log and continues.
 
 ### Collection Examples

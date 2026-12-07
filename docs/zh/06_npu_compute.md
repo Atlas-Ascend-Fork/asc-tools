@@ -171,6 +171,8 @@ npu-compute --import <report-file> [--export <directory>]
 
 `--cache-control`仅适用于`kernel`模式。`all`为支持缓存清理的Kernel重放轮次启用L2缓存清理，默认值为`none`。清理在重放轮次开始前执行，用于减少各轮缓存初始状态的差异。
 
+使用`--cache-control all`清理L2缓存需要HDK 25.6.RC3.1或更高版本。
+
 L2缓存清理接口不可用时，工具跳过清理并继续采集。接口返回错误时，工具在采集日志中记录告警并继续采集。
 
 ### 采集示例
