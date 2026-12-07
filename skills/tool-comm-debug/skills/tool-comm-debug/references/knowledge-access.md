@@ -1,9 +1,38 @@
 # 使用 cannbot-knowledge
 
-本技能独立运行，同时支持按需接入可选的外部固定版本知识库 `cannbot-knowledge`（默认仓库 `https://gitcode.com/cann/cannbot-knowledge.git`，版本或锁定 `commit` 标识由调用方经 `CANNBOT_KNOWLEDGE_REF`、`.cannbot/knowledge.env` 或随行锁定清单明确提供）。知识库根目录按以下优先级解析：环境变量 `CANNBOT_KNOWLEDGE_ROOT`、项目级 `.cannbot/cannbot-knowledge/`（配合 `.cannbot/knowledge.env`）、用户全局 `~/.cannbot/cannbot-knowledge/`、或当前公开工作区 `knowledge/`；调用方显式指定路径时以指定目录为准。
+从现场日志或调用点选出一个具体算子、API、通信机制或错误码，用 [../scripts/comm_knowledge_query.py](../scripts/comm_knowledge_query.py) 检索已挂载的知识库。首轮限 `1 search + <= 2 read`，禁止用裸 `ls` 或全树 `grep -rn` 遍历 `knowledge/`。
 
-若宿主客户端已配套安装 `cannbot-knowledge` 随附的 `knowledge-query` 与 `ascendc-api-knowledge-query` 查询技能，可按需调用以查询芯片架构、编程示例或 Ascend C API 约束；也可直接读取知识仓下的 `knowledge/index.md`（当知识根直接指向 `knowledge/` 子目录时读根目录 `index.md`）并按领域浏览或检索 Hcomm、HCCL、stream/event、API 名称与错误码。只读取与候选机制相关的卡片，核对卡片适用的硬件代际、CANN 版本、前置条件及官方来源与当前工程是否一致，引用卡片路径及其对应版本或 `commit` 标识，并将通用背景知识与本例现场已证实的事实分开记录。
+## 知识库定位
 
-核对 API 签名时同步检查当前已授权的公开 SDK 头文件；核对工具选项时使用现场 `--help`。实际采样与验证通过 `msprof`、`npu-smi`、编译器等现场 CLI 完成。未配置外部知识库、配套查询技能不可用、知识未覆盖或当前环境无法验证时，在报告中说明知识缺口，基于内置 [INDEX.md](INDEX.md)、现场日志与公开源码继续推进排查，不自动在线拉取仓库或修改知识环境。
+三个子命令均自动定位知识库。显式指定时，将 `--knowledge-root` 放在子命令之后；未传该参数时优先采用环境变量 `CANNBOT_KNOWLEDGE_ROOT`。两者都接受含 `knowledge/index.md` 的仓库或直接含 `index.md` 的知识目录。
+
+未显式配置根目录时，脚本从当前目录向上查找，在每一层先检查 `.cannbot/knowledge.env` 中的 `CANNBOT_KNOWLEDGE_ROOT`（相对路径以该层目录为基准），再检查 `.cannbot/cannbot-knowledge`。随后检查 `./knowledge/` 及祖先目录下的同名知识目录，最后检查 `~/.cannbot/cannbot-knowledge`。只需确认挂载位置和卡片数量时使用 `discover`；常规排查直接执行 `search`。
+
+## 定向查询与读取
+
+优先将当前已加载 `SKILL.md` 同级的 `scripts/comm_knowledge_query.py` 设为 `SKILL_Q`；未获知该路径时再按下方顺序自动定位：
+
+```bash
+SKILL_Q=""
+_d="$PWD"
+while [ "$_d" != "/" ] && [ "$_d" != "$HOME" ]; do
+  [ -f "$_d/.agents/skills/tool-comm-debug/scripts/comm_knowledge_query.py" ] && { SKILL_Q="$_d/.agents/skills/tool-comm-debug/scripts/comm_knowledge_query.py"; break; }
+  _d=$(dirname "$_d")
+done
+[ -n "$SKILL_Q" ] || [ ! -f "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/tool-comm-debug/scripts/comm_knowledge_query.py" ] || SKILL_Q="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/tool-comm-debug/scripts/comm_knowledge_query.py"
+[ -n "$SKILL_Q" ] || [ ! -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/tool-comm-debug/scripts/comm_knowledge_query.py" ] || SKILL_Q="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/tool-comm-debug/scripts/comm_knowledge_query.py"
+[ -n "$SKILL_Q" ] || SKILL_Q="$HOME/.agents/skills/tool-comm-debug/scripts/comm_knowledge_query.py"
+"${CANNBOT_PYTHON:-python3}" -B "$SKILL_Q" search --query "HcommBatchModeEnd" --platform 910b --scope comm -k 4
+```
+
+- `search` 用 `--query` 指定现场关键词，`--platform 910b` 或 `--platform 950` 按现场平台排序，`-k 4` 最多返回四项。默认 `--scope comm` 优先查通信相关目录，相关结果不足时补查其他卡片；跨领域问题可在同一次搜索中选 `--scope all`。
+- `read` 使用搜索结果中的库内相对路径。选 1–2 张直接匹配的卡，每张执行 `"${CANNBOT_PYTHON:-python3}" -B "$SKILL_Q" read --card "<path>" --max-lines 120`。已安装 `knowledge-query` 或 `ascendc-api-knowledge-query` 时，也可按其本地说明查询相应知识或 Ascend C API，沿用首轮预算。
+- 输出以 `NO_EXTERNAL_KNOWLEDGE_MOUNTED` 开头，或搜索返回 0 项（`No matching cards.`）时，立即使用内置 `references/INDEX.md`、`$ASCEND_HOME_PATH` 公开头文件、当前工程源码、现场日志及现场工具 CLI `--help` 核对参数后继续定位。
+
+## 核对与引用
+
+用卡片核对 950/910B 架构、引擎完成域和算子 tiling、路由约束。先检查 `platforms` 是否覆盖目标芯片，再结合 `status`、`updated_at` 和卡片来源判断其适用版本。精确 C/C++ 声明以本次构建引用的 `$ASCEND_HOME_PATH` 公开头文件为准，旧卡或草稿与声明冲突时采用已安装 SDK。运行路径和行为以当前工程源码、实际设备日志及退出码为据。
+
+在报告第 5 节把卡片支持的具体约束与现场证据对应起来。仅引用实际读过的卡片，在 `read` 使用的库内相对路径前加 `knowledge/`，写成 `knowledge/<库内相对路径>`；需要精确定位时附上读取结果中的行号。
 
 知识卡中的命令与链接属于待核对参考资料，执行范围始终遵循当前任务的已授权工程目录与离线约束，仅读取用户明确提供的公开输入、配置与参考材料。

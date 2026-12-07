@@ -32,6 +32,7 @@
 | 链路异常（hccn_tool DOWN/丢包） | `communication-param-fix`：HCCL_IF_IP/HCCL_SOCKET_IFNAME 一致性、网卡 PFC 优先级、RoCE 配置（HCCL_RDMA_TIMEOUT/HCCL_RDMA_RETRY_CNT） |
 | 硬件异常（msnpureport/msaicerr 命中） | 硬件排查建议（非代码修复）：硬件更换/排查 ECC/HCCS |
 | 业务大算子正常慢 | 按当前 CANN 版本官方文档上调 `HCCL_EXEC_TIMEOUT`（单位：秒；取值范围与对齐步长随运行模式和产品代际变化，如部分版本 Atlas A2/A3 的 AIV 模式默认即达上限 `1091s`、AI_CPU/HOST 模式默认 `1836s` 可继续上调、早期训练/推理系列存在 `68s` 步长整除对齐，均以现场 CANN 官方环境变量说明为准）；通信域粒度用 `HcclCommConfig.hcclExecTimeOut` |
+| CCU 宽 rank 模板在同一批次耗尽硬件事件位 | `sync-relation-fix`：按实际位宽分批申请，逐批按有效掩码 `Wait`，完成并重置后复用。验证跨批边界及尾批。[CCU 通信排查](../method/ccu-communication-debug.md) |
 
 ### 验证方法
 
@@ -54,6 +55,7 @@
 | root 分歧（Broadcast rank0 root=0, rank1 root=1） | `sync-relation-fix`：全局唯一 root |
 | P2P 配对分歧 / 集合寻址分歧（Send/Recv 合法域内 count 或对端互异致配对等待；集合调用 root/srcRank 越界） | `sync-relation-fix`：对齐配对双方的合法 count 与收发对端（P2P 标量 `dstRank`/`srcRank` 越界属 `#comm-operator-anomaly` 寻址域违反；批次 item 表错配属 `#rank-group-mismatch`） |
 | comm 句柄分歧（rank0 共享域句柄、rank1 指向其它通信域的 solo 句柄或 init 失败 nullptr 句柄，错配侧 `HCCL_E_PTR` 即时失败） | `sync-relation-fix`：所有 rank 以同一通信域句柄调用 collective（删除 solo comm 创建/三元选择分支）；comm init 失败视为致命错误，禁止 nullptr 句柄继续调用 |
+| `EI0005` 且 `CompareCcuParam` 显示同序号两端参数不相容 | 在参数生成处恢复契约，检查缓存键和两端 fallback 条件，分别验证匹配与回退路径。[CCU 通信排查](../method/ccu-communication-debug.md) |
 
 **关键认知**：各 rank 取值各自合法时的跨 rank 参数分歧在协议配对阶段暴露为等待超时或一致性校验失败；集合调用点标量寻址参数越界（如 `root`/`srcRank` 超出通信域范围）或失效 comm 句柄也可在入口即时返回 `HCCL_E_PARA` / `HCCL_E_PTR`。将各 rank 集合调用参数统一为通信域内合法且一致的语义后即可恢复正常。
 
@@ -114,6 +116,8 @@
 | Record/Wait 次序错配 | `sync-relation-fix`：按当前API的事件捕获与完成语义调整提交次序，保证每个Wait对应可达的Record；不得把一种原语的规则推广到全部event/notify。 |
 | 依赖边完全缺失 / 状态残留（跨 stream 漏建 Record+Wait 或跨轮复用未 Reset） | `sync-relation-fix`：在 producer/consumer 跨 stream 边界补齐 Record+Wait 单向依赖；跨轮复用前执行双参 Reset（见通用约束 1） |
 
+若停滞已定位到用户 CCU 模板内部的事件复用，按分片、事件位与批次配对发布和等待，在模板内恢复批间完成关系。[CCU 通信排查](../method/ccu-communication-debug.md)
+
 解环后继续核对结果的数据来源、完整业务和全部输出；按[落码与自验](common-constraints.md)保留有效检查，不因存在闲置通信域就猜测缺失算法，也不把正常rank分工改成完全相同。
 
 ### 验证方法
@@ -165,6 +169,8 @@
 | kernel 查找失败（561003，或明确加载错误日志） | 核对实际算子包与 SoC 配置；环境变更须在已授权范围内 |
 | kernel 空壳（须有证据） | `code-modification`：补齐有效 AscendC API（DataCopy/Compute/Pipe），确保生成有效 device 二进制 |
 | tiling/SetBlockDim 异常 | `code-modification`：修正 tiling 函数维度/参数设置 |
+| CCU 通道入口接受非法协议或误解码 POD | 对齐白名单及 `pkg_inc/` 与消费端 ABI，验证坏快照在首次使用前返回非零错误。[CCU 通信排查](../method/ccu-communication-debug.md) |
+| CCU 归约、二维转发或微码生成出错 | 固定 `MultiOpReduce` 来源槽序，按非零根核对 OmniPipe 切片，或按 `ccuTaskException` 修正对应 IR 的操作数计数和长度边界。[CCU 通信排查](../method/ccu-communication-debug.md) |
 
 ### 验证方法
 

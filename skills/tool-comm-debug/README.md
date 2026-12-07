@@ -1,6 +1,6 @@
 # Ascend 多卡通信调试 Skill
 
-`tool-comm-debug` 用于定位和修复 Ascend 多卡通信与通信融合异常。对于卡住、超时或接口报错，按 rank 查找首个异常和等待点；对于通信完成后的错误结果，沿数据流查找首个偏差。覆盖 HCCL / Hcomm、CPU_TS / AIV、自定义 Ascend C 通信算子、原生 ACLNN / MC2 融合算子和 MoE Dispatch/Combine。
+`tool-comm-debug` 用于定位和修复 Ascend 多卡通信与通信融合异常。对于卡住、超时或接口报错，按 rank 查找首个异常和等待点；对于通信完成后的错误结果，沿数据流查找首个偏差。覆盖 HCCL / Hcomm / CCU / SHMEM / HyBM / HIXL、CPU_TS / AIV、自定义 Ascend C 通信算子、原生 ACLNN / MC2 融合算子和 MoE Dispatch/Combine。
 
 ## 工作流与架构图
 
@@ -31,17 +31,18 @@ flowchart TB
 
 ## 知识与工具
 
-`references/` 共收录 27 篇参考文档，可从[症状索引](skills/tool-comm-debug/references/INDEX.md)按现场现象查阅。
+`references/` 共收录 28 篇参考文档，可从[症状索引](skills/tool-comm-debug/references/INDEX.md)按现场现象查阅。
 
 | 资源 | 数量 | 内容 |
 | --- | ---: | --- |
 | 症状卡 | 9 篇 | 通信超时、集合通信参数或通信组不匹配、单 rank 阻塞、流与事件等待、同步失衡、算子异常、通信引擎协议故障和复合异常。 |
 | 现场工具卡 | 6 篇 | plog、msprof、msnpureport、hccn_tool、hccl_test 和 msaicerr 的适用场景与取证方法。 |
-| 方法指南 | 6 篇 | 日志关键字、rank 定位、诊断决策树、协议与数据流、原生融合链路、AIV 搬运对齐。 |
+| 方法指南 | 7 篇 | 日志关键字、rank 定位、诊断决策树、协议与数据流、原生融合链路、AIV 搬运对齐与 CCU 多卡通信排查。 |
 | 修复指南 | 2 篇 | 修复通用约束，以及按异常类型组织的修复与验证方法。 |
 | 入口、边界与知识文档 | 4 篇 | 症状索引、适用范围、相近症状的区分依据和外部知识访问方式。 |
+| 知识查询脚本 | 1 个 | `scripts/comm_knowledge_query.py` 离线定向检索并按需读取 `cannbot-knowledge` 卡片。 |
 
-[evals/evals.json](skills/tool-comm-debug/evals/evals.json) 收录 12 条评测用例。Skill 可独立使用，也可配合 `cannbot-knowledge` 的 `knowledge-query` 查询芯片架构与示例，用 `ascendc-api-knowledge-query` 查询 Ascend C API 约束。使用查询结果时核对卡片引用的版本、平台和当前工程的 SDK。详见[知识访问说明](skills/tool-comm-debug/references/knowledge-access.md)。
+[evals/evals.json](skills/tool-comm-debug/evals/evals.json) 收录 14 条评测用例。Skill 可独立使用，也可配合 `cannbot-knowledge` 的 `knowledge-query` 查询芯片架构与示例，用 `ascendc-api-knowledge-query` 查询 Ascend C API 约束。使用查询结果时核对卡片引用的版本、平台和当前工程的 SDK。详见[知识访问说明](skills/tool-comm-debug/references/knowledge-access.md)。
 
 ## 使用指南
 

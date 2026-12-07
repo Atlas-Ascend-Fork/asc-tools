@@ -9,9 +9,11 @@
 - bisheng：bisheng-compiler ≥8.5。
 - op_class：HCCL 集合通信与点对点通信编排（AllReduce / Broadcast / Reduce / AllGather / ReduceScatter / Send / Recv / BatchSendRecv 等）及自研主机侧/设备 kernel 通信引擎的用户协议层。
 - 诊断工具使用 CANN 标准安装路径下的 plog / msprof / msnpureport / hccn_tool / hccl_test / msaicerr。
-- device id 约定（关键易错点）：区分三类编号域——① 用户可见逻辑 device id（受 `ASCEND_RT_VISIBLE_DEVICES` 裁剪后的 `0..N-1`，供 `aclrtSetDevice` / `aclrtGetDevice` 及 msprof / msnpureport / msaicerr 使用）；② 物理 chip / NPU id（供 `hccn_tool` / `hccl_test` 使用）；③ 驱动逻辑 device id（部分底层物理内存映射与访问权限接口如 `aclrtMemSetAccess` 按驱动域编号寻址；单进程仅暴露非 0 物理卡时，用户逻辑号 `0` 与驱动逻辑号不同）。接口报参数无效（如 `507899`）时，逐阶段核对物理分配、虚拟地址映射、访问权限设置到通信初始化各调用所需的编号域契约。对照见 [INDEX.md](INDEX.md) 工具索引与 [rank-localization.md](method/rank-localization.md)。
+- device id 约定（关键易错点）：区分三类编号域——① 用户可见逻辑 device id（受 `ASCEND_RT_VISIBLE_DEVICES` 裁剪后的 `0..N-1`，供 `aclrtSetDevice` / `aclrtGetDevice` 及 msprof / msnpureport / msaicerr 使用）；② 物理 chip / NPU id（供 `hccn_tool` / `hccl_test` 使用）；③ 驱动逻辑 device id（部分底层物理内存映射、访问权限及运行时实体接口如 `aclrtMemSetAccess`、`halSqCqQuery` 按驱动域编号寻址；单进程仅暴露非 0 物理卡时，用户逻辑号 `0` 与驱动逻辑号不同）。只要契约 `editable_files` 包含主机侧运行时、传输层或动态符号封装（`dl_*_api`），必须核查是否存在硬编码 `devId = 0` 或未转换 `devPhyId` 的路径：应补全显式转换（如 `drvGetLocalDevIDByHostDevID` 或 `aclrtGetPhyDevIdByLogicDevId`），不得以单卡进程恰好为 `0` 而放行硬编码；当排查物理设备号级 P2P 使能或编号转换符号（如 `rtEnableP2P`、`drvGetLocalDevIDByHostDevID`）时，须用 `nm -D` / `rg` 进一步核查 `$ASCEND_HOME_PATH` 下的底层运行时与 HAL 库/头文件（`libruntime.so`、`libascend_hal.so` 及对应 `runtime` 头文件），绝不可仅查 `libascendcl.so` 就断言底层无此符号或无法转换。接口报参数无效（如 `507899`）时，逐阶段核对物理分配、虚拟地址映射、访问权限设置到通信初始化各调用所需的编号域契约。对照见 [INDEX.md](INDEX.md) 工具索引与 [rank-localization.md](method/rank-localization.md)。
 
 ## 验证环境记录与移植指导
+
+核对 950/910B 架构与通信引擎支持范围时，按[知识访问说明](knowledge-access.md)使用[知识检索脚本](../scripts/comm_knowledge_query.py)，以现场芯片指定 `--platform`。
 
 适用性分三层，使用前按层核对：
 

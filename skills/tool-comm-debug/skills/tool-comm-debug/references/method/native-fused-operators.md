@@ -2,6 +2,8 @@
 
 适用：原生 ACLNN/MC2 的矩阵通信融合、MoE 路由合并等多 rank 链路。只检查当前证据涉及的部分；不要求把正常链路重新 profiling 一遍。
 
+核对 MC2 的 tiling 约束或 MoE 的 Dispatch/Combine 路由契约时，按[知识访问说明](../knowledge-access.md)使用[知识检索脚本](../../scripts/comm_knowledge_query.py)，查询实际算子名和目标平台。
+
 ## 有一侧报错，另一侧一直等
 
 沿每个 rank 记录三个位置：准备参数与 `GetWorkspaceSize`、提交执行、等待设备完成。把最早明确失败的调用与对端最后完成的动作对应起来。准备阶段报错时，后续通信可能根本没有被提交；对端的超时是后果，单纯延长超时或更换通信算法不能修复先前的参数错误。

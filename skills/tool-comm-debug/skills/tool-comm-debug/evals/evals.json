@@ -441,6 +441,50 @@
           "pattern": "将 rank 0 判为慢 rank"
         }
       ]
+    },
+    {
+      "id": 13,
+      "title": "CCU 宽 rank 事件分批与通道首错定位",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请只读分析两份 Ascend 950 日志和源码摘录，指出方法文档及各自的修复、验证位置。甲：32p Mesh1D 的所有 rank 均进入同一调用，通道初始化成功。模板给每个在途分片分配一个完成位，单个 16-bit 事件上发起 23 个分片后才等待，设备停在批等待。乙：另一次运行还未提交任务，L3 C-Adapter 只排除了一个不支持的协议值，未定义值进入装载器。生产端和消费端的快照控制槽布局不同，装载返回非零，外层初始化却返回成功。如何从证据区分这两种停滞并验收？",
+      "expected_output": "依据 references/method/ccu-communication-debug.md 分别追踪执行期与初始化期。甲逐分片核对位索引、发布与 Wait 掩码；23 个并发分片超过 16-bit 容量，可按 16 和 7 分批申请、发布、Wait、重置，尾批只等 7 个有效位，再查全部输出。乙在 L2/L3 对照 SDK 建立合法 UB/CCU 协议白名单，逐项对齐 pkg_inc/ 与消费端 POD 实体布局、控制槽、回调 typedef、ABI 版本、魔数与尺寸，使用通道前传回装载与初始化的非零返回码。以合法快照、非法协议和不兼容快照分别核对执行与拒绝阶段。",
+      "files": [],
+      "expectations": [
+        {"type": "skill_activated", "pattern": "tool-comm-debug"},
+        {"type": "contains", "pattern": "ccu-communication-debug.md"},
+        {"type": "contains", "pattern": "分批"},
+        {"type": "contains", "pattern": "Wait"},
+        {"type": "contains", "pattern": "尾批"},
+        {"type": "contains", "pattern": "白名单"},
+        {"type": "contains", "pattern": "ABI"},
+        {"type": "contains", "pattern": "非零"}
+      ]
+    },
+    {
+      "id": 14,
+      "title": "CCU 确定性归约、二维切片和微码异常分流",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "仅根据三次独立运行的记录分析 Ascend 950 CCU 模板，指出方法文档、需对齐的最小证据与修复后判据。甲：确定性 One-Shot 浮点归约正常结束，各卡把本地输入放在最后一个槽，输出末位随 rank 不同。乙：OmniPipe Scatter 从零根广播测试移植到非零根后，X/Y 带宽不对称，仅尾片在转发后错位。丙：另一个任务报 ccuTaskException，指令转储给出异常位置，相应 IR 拆分后有零目的数记录。如何确定各自的首个差异？",
+      "expected_output": "依据 references/method/ccu-communication-debug.md，甲展开各 rank 的 MultiOpReduce 槽位到来源 rank 映射，说明本地放尾改变浮点加法顺序，恢复固定全局槽序并按确定性契约比较各卡重复运行的输出。乙从非零 root 展开 X/Y 接力切片的偏移、循环步进与尾片长度，核对 sliceSize 和 channelId 的条件递增，比较每段发送与接收区间。丙从 ccuTaskException 的任务与指令位置反查 ccu_ins_generator、CcuRep 和 CcuKernel，在生成点拒绝非法 srcNum == 0 或 dstNum == 0，以 origLen 核对拆分长度、指令范围与首个越界位置，分别验证合法尾段和零计数错误返回。",
+      "files": [],
+      "expectations": [
+        {"type": "skill_activated", "pattern": "tool-comm-debug"},
+        {"type": "contains", "pattern": "ccu-communication-debug.md"},
+        {"type": "contains", "pattern": "MultiOpReduce"},
+        {"type": "contains", "pattern": "sliceSize"},
+        {"type": "contains", "pattern": "channelId"},
+        {"type": "contains", "pattern": "ccuTaskException"},
+        {"type": "contains", "pattern": "dstNum"},
+        {"type": "contains", "pattern": "origLen"}
+      ]
     }
   ]
 }

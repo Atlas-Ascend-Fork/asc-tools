@@ -23,6 +23,8 @@
 
 ## 树 A：报错型异常分流（HCCL 层 + 进程层）
 
+CCU 路径按首次失败阶段分流。初始化查协议白名单与快照 ABI，`EI0005` 查两端协商与回退，宽 rank 执行超时查实际事件位宽、批次掩码与 `Wait`。[ccu-communication-debug.md](ccu-communication-debug.md)
+
 ```
 报超时 / 集体通信异常
 │
@@ -132,6 +134,8 @@
 
 ## 树 C：数据正确性异常分流
 
+CCU One-Shot 归约末位漂移时比对各 rank 的来源槽序。OmniPipe 非零根结果错位时展开二维转发区间。若已报 `ccuTaskException`，从异常指令反查 IR 计数与长度。[ccu-communication-debug.md](ccu-communication-debug.md)
+
 ```
 进程正常退出，但结果错乱/偶发数值异常
 │
@@ -139,18 +143,15 @@
 │   ├─ 在对应规模与设备集合下运行 hccl_test -c 1 是否复现 correct: no（且已排除 MPI/环境映射问题）？
 │   │   ├─ 是 → 通信链路/底层环境高度可疑 → 结合 hccn_tool 丢包 + 故障窗口 msnpureport bbox + msaicerr -e 核实
 │   │   └─ 否 → 所测基准窗口通过；若故障时段日志有链路告警仍须核查 hccn_tool，同时转向业务/算子侧检查：
-│   │       ├─ 算子为自研通信算子（host 或 kernel 编排引擎）且无任何 API 报错？
-│   │       │   损坏形态 = 远端来源段整段不符/零值、前段精确后段保持预置值、
-│   │       │   双侧输出逐字节相同而期望互异（错值为合法原值——收发分段倒置）、
-│   │       │   双侧输出相同而期望各不同（错值为聚合"和"——拉模式归约读切片归属错）、
-│   │       │   或偶发全零+op 返回耗时异常短（间歇竞态）？
-│   │       │   ├─ 是 → comm-engine-protocol-fault（配方二：写读落点/缓冲口径/
-│   │       │   │   读长分段口径/切片归属/完成回发时序，按协议要素核查 ②③⑧⑨）
+│   │       ├─ 跨 stream 边界完全未建 Record+Wait 依赖边或复用未 Reset？是 → stream-event-cycle（依赖缺失型/状态残留型）
+│   │       ├─ 单轮内依赖边配对齐全但 Record 时机过早？是 → sync-imbalance（时序错位/标记过早型）
+│   │       ├─ 算子为自研通信算子（host 或 kernel 编排引擎）、设备侧 stream/event 依赖正常且无任何 API 报错？
+│   │       │   且源码证据指向内部协议缺陷（写读落点/缓冲口径/读长分段口径错/切片归属/完成回发时序），
+│   │       │   损坏形态符合远端来源段整段不符/零值、前段精确后段保持预置值、收发分段倒置、归约切片归属错或完成回发提前竞态？
+│   │       │   ├─ 是 → comm-engine-protocol-fault（配方二：按协议要素核查 ②③⑧⑨）
 │   │       │   └─ 否 ↓
 │   │       ├─ count/dataType/op/root 各 rank 一致？否 → collective-param-mismatch
-│   │       ├─ count 远超 buffer？是 → comm-operator-anomaly
-│   │       ├─ 跨 stream 边界完全未建 Record+Wait 依赖边或复用未 Reset？是 → stream-event-cycle（依赖缺失型/状态残留型）
-│   │       └─ 单轮内依赖边配对齐全但 Record 时机过早？是 → sync-imbalance（时序错位/标记过早型）
+│   │       └─ count 远超 buffer？是 → comm-operator-anomaly
 │   └─ 仅偶发错（时序相关）
 │       └─ 检查计算流↔通信流 event 依赖（每个 producer/consumer 边界是否有 Record+Wait）
 │           ├─ 无任何 Record+Wait 依赖边 / 跨轮复用未 Reset → stream-event-cycle（依赖缺失型/状态残留型）

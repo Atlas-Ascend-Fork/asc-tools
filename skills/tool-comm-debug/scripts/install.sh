@@ -207,20 +207,36 @@ def package_entries(directory, *, strip_cache=False):
 
 
 def validate_package(package):
-    files = {"SKILL.md", "evals/evals.json"}
+    files = {"SKILL.md", "evals/evals.json", "scripts/comm_knowledge_query.py"}
     for path in package_entries(package):
         relative = path.relative_to(package)
         if relative.parts[0] == "references" and (path.is_dir() or (path.is_file() and path.suffix == ".md")):
             continue
-        if path.is_dir() and relative.as_posix() == "evals":
+        if path.is_dir() and relative.as_posix() in {"evals", "scripts"}:
             continue
         if not path.is_file() or relative.as_posix() not in files:
             raise ValueError(f"Unexpected entry in pure Skill: {relative}")
     entry = package / "SKILL.md"
-    if not entry.is_file() or not re.search(rf"(?m)^name:[ \t]*{SKILL}[ \t]*$", entry.read_text(encoding="utf-8")):
+    if not entry.is_file():
         raise ValueError(f"Expected SKILL.md with name: {SKILL} in {package}")
-    if not (package / "references").is_dir() or not (package / "evals/evals.json").is_file():
-        raise ValueError("The pure Skill requires references/ and evals/evals.json.")
+    entry_text = entry.read_text(encoding="utf-8")
+    frontmatter_match = re.match(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*\r?$(?:\r?\n)?", entry_text, re.M | re.S)
+    frontmatter_text = frontmatter_match.group(1) if frontmatter_match else ""
+    if not re.search(rf"(?m)^name:[ \t]*{SKILL}[ \t]*$", frontmatter_text):
+        raise ValueError(f"Expected SKILL.md with name: {SKILL} in {package}")
+    legacy_v10 = (
+        "scripts/comm_knowledge_query.py" not in entry_text
+        and bool(re.search(r'(?m)^[ \t]+version:[ \t]*["\']?1\.0\.0["\']?[ \t]*$', frontmatter_text))
+    )
+    required = {
+        "references": (package / "references").is_dir(),
+        "evals/evals.json": (package / "evals/evals.json").is_file(),
+    }
+    if not legacy_v10 or (package / "scripts").exists():
+        required["scripts/comm_knowledge_query.py"] = (package / "scripts/comm_knowledge_query.py").is_file()
+    missing = [name for name, ok in required.items() if not ok]
+    if missing:
+        raise ValueError(f"The pure Skill is missing required files: {', '.join(missing)}")
 
 
 def package_digest(package):
