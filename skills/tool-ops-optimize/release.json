@@ -404,7 +404,7 @@
     },
     {
       "path": "aprof/scripts/benchmark/execution.py",
-      "sha256": "b361a9af17b6e6f3661015b957bc73ddff5a0bfb70ca9e07d78581828fba6cdf"
+      "sha256": "9fa47a7aac29dd9669a5b497fd377b3523b0ac542ed8c644c7f32f8840b358ad"
     },
     {
       "path": "aprof/scripts/benchmark/feedback.py",
@@ -695,10 +695,5 @@
       "sha256": "60412155d8959e59a897e73a3746b7c03a1dc891f60fad339bda05d8ab05376a"
     }
   ],
-  "aggregate_sha256": "9994986b456467ab3b362bac675eccca88954bf3ee18696d57f8f2ce08a33bca",
-  "gitcode_adaptation": {
-    "source_aggregate_sha256": "d8cc25cd7b3de57706965315884a58625b1746303523911ad515c66e46deac89",
-    "source_archive_sha256": "2c63319f2426d22e94a77e8021239059ef8f3cc692710bf34456f5a0ea1b424e",
-    "source_repository": "https://github.com/jieran-zhang/Aprof"
-  }
+  "aggregate_sha256": "27b55581ddd3eb32c36495842c9ea4c0052701a3fd08c9acc89e77012680fc8d"
 }

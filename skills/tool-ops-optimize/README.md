@@ -46,7 +46,7 @@ python3 -B "$APROF_SKILL/scripts/host_controller.py" --help
 
 ## 来源与授权
 
-算子优化流程、共享任务模型和规划知识来自 AProf 项目。交付清单记录了来源仓库、原始包及内容 SHA-256。
-算子正确性工具使用来自 [CANN-Bench](https://gitcode.com/cann/cann-bench)
-的输入生成器、参考实现和比较器。[第三方清单](aprof/scripts/correctness/vendor/MANIFEST.json)
-记录了来源提交、原版文件校验值及接入版校验值。
+本技能（AProf）的优化流程、共享任务模型和规划知识维护于本仓库 `skills/tool-ops-optimize/`。
+[交付校验清单](release.json)记录了 `aprof/` 下全部文件及内容 SHA-256，供安装与交付校验。
+算子正确性工具中的输入生成器、参考实现和比较器来自 [CANN-Bench](https://gitcode.com/cann/cann-bench)，
+[第三方清单](aprof/scripts/correctness/vendor/MANIFEST.json)记录了来源提交、原版文件校验值及接入版校验值。

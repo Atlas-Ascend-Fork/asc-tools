@@ -357,23 +357,35 @@ def _device_dependency_paths(path, directory):
     }
 
 
-def _check_module_dependencies(paths, output, role):
+def _module_dependency_prefixes(sdk):
+    """Directories a role module may include from, besides its own source.
+
+    The toolkit root is the one actually in use (ASCEND_HOME_PATH via
+    environment()), not a fixed install prefix, so a CANN installation outside
+    the default location passes the same check as the default one. The
+    standard /usr/local/Ascend remains allowed because the driver tree is
+    installed separately from the toolkit and stays there.
+    """
+    sdk = Path(sdk).resolve()
+    return [
+        sdk,
+        Path("/usr/local/Ascend"),
+        Path("/usr/include"),
+        Path("/usr/lib"),
+        Path("/usr/local/include"),
+    ]
+
+
+def _check_module_dependencies(paths, output, role, sdk):
     if role is None:
         return
+    prefixes = _module_dependency_prefixes(sdk)
     for path in paths:
         allowed = path.is_relative_to(output / f"source_{role}") or path in (
             output / f"role_{role}.asc",
             output / "module_api_v3.h",
         )
-        allowed = allowed or any(
-            path.is_relative_to(prefix)
-            for prefix in (
-                "/usr/local/Ascend",
-                "/usr/include",
-                "/usr/lib",
-                "/usr/local/include",
-            )
-        )
+        allowed = allowed or any(path.is_relative_to(prefix) for prefix in prefixes)
         require(
             allowed,
             "module includes a dependency outside its own source and SDK: " + str(path),
@@ -409,7 +421,7 @@ def _scan_device_dependencies(output, env):
         )
         paths = _device_dependency_paths(depfile, output / "build")
         require(source in paths, "device dependencies omit their translation unit")
-        _check_module_dependencies(paths, output, role)
+        _check_module_dependencies(paths, output, role, env["sdk"])
         for path in paths:
             if path not in snapshots:
                 snapshots[path] = ref(path)
@@ -566,7 +578,7 @@ def build(source_a, source_b, task_path, output, jobs=2):
             role = next(
                 (i for i in (0, 1) if depfile.name == f"role_{i}.asc.o.d"), None
             )
-            _check_module_dependencies([path], output, role)
+            _check_module_dependencies([path], output, role, env["sdk"])
             dependencies.add(path)
     for binary in [manifest["binary"]] + [r["binary"] for r in manifest["roles"]]:
         libraries = subprocess.run(
