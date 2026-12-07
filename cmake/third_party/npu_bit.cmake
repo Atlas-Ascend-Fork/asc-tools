@@ -34,7 +34,7 @@ if (NOT EXISTS "${NPU_BIT_LIB_PATH}/include/npubit.h"
 
     if(NOT EXISTS "${NPU_BIT_PKG}")
         set(NPU_BIT_PKG "${CANN_3RD_LIB_PATH}/${NPU_BIT_ONLINE_PKG_NAME}")
-        set(NPU_BIT_PKG_URL "https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20261118_newest/${NPU_BIT_ONLINE_PKG_NAME}")
+        set(NPU_BIT_PKG_URL "https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20261203_newest/${NPU_BIT_ONLINE_PKG_NAME}")
         message(STATUS "Downloading npu_bit dependencies from ${NPU_BIT_PKG_URL}")
         include(FetchContent)
         FetchContent_Declare(
