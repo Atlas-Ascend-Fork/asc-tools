@@ -621,6 +621,10 @@ for ((i=1; i<=$#; i++)); do
   esac
 done
 if [[ -n "$IMPORT" ]]; then
+  if [[ ! -d "$EXPORT" ]]; then
+    echo "--export directory '$EXPORT' does not exist. Create it before importing." >&2
+    exit 1
+  fi
   DIR="$EXPORT/unpacked_1"; mkdir -p "$DIR"
   cp -r "$FIXTURE/unpacked/." "$DIR/"
   echo "npu-compute: unpacked= $DIR"; exit 0

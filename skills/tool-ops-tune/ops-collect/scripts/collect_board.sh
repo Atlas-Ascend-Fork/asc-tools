@@ -417,6 +417,7 @@ case "$MODE" in
       # 解包（--import；解包目录以终端 unpacked= 输出为准，不猜测）
       UNPACK_LOG="$OUTPUT/npu_compute_import.log"
       UNPACKED_DIR=""
+      mkdir -p "$OUTPUT/unpacked"
       if timeout "$MSPROF_TIMEOUT" npu-compute --import "$NPU_REP" \
            --export "$OUTPUT/unpacked" >"$UNPACK_LOG" 2>&1; then
         UNPACKED_DIR=$(sed -n 's/.*npu-compute: unpacked= *//p' "$UNPACK_LOG" | tail -1)
