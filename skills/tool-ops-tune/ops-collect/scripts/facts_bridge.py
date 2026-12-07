@@ -204,7 +204,7 @@ def detect_source(root: Path) -> str:
 def open_ro_db(db_path: Path):
     import sqlite3
 
-    return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
 
 
 def _table_columns(db, table: str) -> set[str]:
@@ -416,9 +416,7 @@ def extract_from_db(db_path: Path, kernel_name: str | None) -> dict:
     """
     out = {}
     try:
-        import sqlite3
-
-        db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        db = open_ro_db(db_path)
         try:
             tables = {
                 r[0]

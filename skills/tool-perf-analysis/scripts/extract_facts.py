@@ -504,7 +504,7 @@ def pcsampling(unpacked: Path) -> dict | None:
     if not p.exists():
         return None
     try:
-        con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+        con = sqlite3.connect(f"{p.resolve().as_uri()}?mode=ro", uri=True)
         try:
             tables = {
                 r[0]

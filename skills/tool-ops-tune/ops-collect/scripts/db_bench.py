@@ -118,7 +118,7 @@ STALL_COLUMNS = (
 
 
 def open_ro(db_path: Path) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
 
 
 def table_columns(db: sqlite3.Connection, table: str) -> set[str]:

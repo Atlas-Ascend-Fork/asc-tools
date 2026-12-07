@@ -90,7 +90,7 @@ def load_db_rows(db_path: str, table: str) -> list[dict]:
     """
     import sqlite3
 
-    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    db = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
     try:
         tables = {
             r[0]
