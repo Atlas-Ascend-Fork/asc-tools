@@ -145,7 +145,7 @@ struct ApplicationProfiler::Impl {
         }
     }
 
-    int32_t Receive(const MsprofRawData* raw)
+    int32_t Receive(const MsprofRawData* raw, bool interceptedAicoreTimestamp = false)
     {
         std::lock_guard<std::mutex> lock(receiveMutex);
         if (!accepting) {
@@ -163,10 +163,13 @@ struct ApplicationProfiler::Impl {
         }
         ApplicationRawRecord record;
         record.deviceId = raw->deviceId;
-        record.type = static_cast<int32_t>(raw->type);
+        // Older SDKs omit this value from RawDataType.
+        constexpr int32_t ADDITIONAL_DATA_TYPE = 17;
+        record.type = interceptedAicoreTimestamp ? ADDITIONAL_DATA_TYPE : static_cast<int32_t>(raw->type);
         record.chunkModule = raw->chunkModule;
         record.offset = raw->offset;
         record.isLastChunk = raw->isLastChunk;
+        record.interceptedAicoreTimestamp = interceptedAicoreTimestamp;
         const auto device = receiveEpochs.find(raw->deviceId);
         record.deviceEpoch = device == receiveEpochs.end() ? 0 : device->second;
         try {
@@ -607,6 +610,15 @@ aclptiResult ApplicationProfiler::Shutdown(ApplicationEndReason reason) noexcept
         return impl_->shutdownStatus;
     } catch (...) {
         return ACLPTI_ERROR_INTERNAL;
+    }
+}
+
+void ApplicationProfiler::ReceiveAicoreTimestamp(const MsprofRawData& raw) noexcept
+{
+    try {
+        (void)impl_->Receive(&raw, true);
+    } catch (...) {
+        ASCTOOL_ERROR("[npu-compute] cannot enqueue the intercepted AI Core timestamp");
     }
 }
 

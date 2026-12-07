@@ -29,6 +29,7 @@ InitializeApplication(profiling::ApplicationConsumer consumer, profiling::Applic
 ACLPTI_EXPORT aclptiResult
 ShutdownApplication(profiling::ApplicationEndReason reason = profiling::ApplicationEndReason::LocalShutdown) noexcept;
 ACLPTI_EXPORT uint64_t ApplicationDeviceEpoch(int32_t deviceId);
+ACLPTI_EXPORT void CaptureApplicationAicoreTimestamp(const void* data, size_t length) noexcept;
 using ApplicationRecordCallback = void (*)(const profiling::ApplicationRawRecord&);
 using ApplicationSummaryCallback = void (*)(const profiling::ApplicationSummary&);
 using KernelResultCallback = void (*)(const aclptiProfilingDataResult&);

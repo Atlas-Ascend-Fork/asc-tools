@@ -54,6 +54,7 @@ struct ApplicationRawRecord {
     int32_t chunkModule = 0;
     size_t offset = 0;
     bool isLastChunk = false;
+    bool interceptedAicoreTimestamp = false;
     std::vector<uint8_t> bytes;
     std::vector<data::DecodedRecord> decoded;
     uint64_t decodeErrors = 0;
@@ -92,6 +93,7 @@ public:
     aclError ResetDevice(aclError (*original)(int32_t), int32_t deviceId, bool force);
     aclptiResult SetConfig(const aclptiRangeProfilerSetConfigParams* params);
     uint64_t DeviceEpoch(int32_t deviceId) const;
+    void ReceiveAicoreTimestamp(const MsprofRawData& raw) noexcept;
     // Closes raw reception and records Runtime's tail under the reception lock.
     // Shutdown requests the final handoff after the session's metadata admission closes.
     void NoteProfilingFinalized() noexcept;

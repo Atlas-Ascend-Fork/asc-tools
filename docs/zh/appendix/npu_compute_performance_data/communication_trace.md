@@ -42,6 +42,8 @@
 
 ### AIV打点
 
+工具根据算子上报的AIV预定义和自定义时间打点，在时间线上绘制配对成功的打点区间。
+
 AIV轨道先显示`Compute`，再按`blockId`升序显示Block轨道。同一Block按`cube0`、`vector0`、`vector1`排序。轨道名中的`blockId`和`0`、`1`是逻辑Block及子Block编号。BlockLog和打点记录的Core编号可分别查看`BlockLog Core Id`和`Physical Core Id`。
 
 工具按打点的逻辑编号和设备时间戳将其关联到唯一的Vector Block，并在同一Block和物理Core内配对。

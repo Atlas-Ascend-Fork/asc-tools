@@ -81,7 +81,8 @@ bool FailErrno(const std::string& message, int error_number, std::string* error)
 }
 
 bool BuildChildEnvironment(
-    const std::string& collection_data_directory, ProcessLaunchRequest& request, std::string* error)
+    const std::string& collection_data_directory, ReplayMode replayMode, ProcessLaunchRequest& request,
+    std::string* error)
 {
     std::string injection_path;
     if (!ResolveInjectionLibraryPath(&injection_path, error)) {
@@ -98,6 +99,15 @@ bool BuildChildEnvironment(
             [&](const auto& entry) { return entry.compare(0, replayModePrefix.size(), replayModePrefix) == 0; }),
         request.environment.end());
     request.SetEnvironment("ACL_API_INJECTION", injection_path);
+    if (replayMode == ReplayMode::Application) {
+        // Bind the profiling symbol before ACL loads the processor through ACL_API_INJECTION.
+        std::string preload = injection_path;
+        if (const auto* inherited = std::getenv("LD_PRELOAD"); inherited != nullptr && *inherited != '\0') {
+            preload += ':';
+            preload += inherited;
+        }
+        request.SetEnvironment("LD_PRELOAD", preload);
+    }
     request.SetEnvironment(kNestedMarkerEnvironment, collection_data_directory + "/" + kNestedCollectionMarker);
     request.SetEnvironment(kCollectionActiveEnvironment, "1");
     return true;
@@ -307,7 +317,7 @@ bool RunTargetCollection(
     ProcessLaunchRequest request;
     request.program = config.program;
     request.arguments = config.program_arguments;
-    if (!BuildChildEnvironment(collection_path, request, error)) {
+    if (!BuildChildEnvironment(collection_path, config.replay_mode, request, error)) {
         appResult = kInternalErrorExitCode;
         return false;
     }
