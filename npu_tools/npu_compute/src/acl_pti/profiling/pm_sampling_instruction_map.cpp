@@ -462,8 +462,10 @@ void MarkSimdBodies(std::vector<Instruction>& instructions, const Elf& elf)
             auto& end = range->second;
             if (start < section.address || end - section.address > section.size) {
                 ASCTOOL_WARNING(
-                    "Ignoring SIMD VF range [0x%" PRIx64 ", 0x%" PRIx64 ") outside executable section %s", start, end,
-                    section.name.c_str());
+                    "Ignoring SIMD VF range [0x%" PRIx64 ", 0x%" PRIx64 ") outside executable section %s "
+                    "(base=0x%" PRIx64 " sizeBytes=%" PRIu64 ")",
+                    start, end, section.name.c_str(), static_cast<uint64_t>(section.address),
+                    static_cast<uint64_t>(section.size));
                 range = entries.simdRanges.erase(range);
                 continue;
             }

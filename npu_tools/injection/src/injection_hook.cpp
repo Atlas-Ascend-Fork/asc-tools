@@ -787,9 +787,9 @@ extern "C" ACL_TOOL_INJECTION_EXPORT void* acltoolGetOriginalRuntimeApi(aclrtApi
 {
     if (!IsValidApiId(id)) {
         ASCTOOL_ERROR(
-            "[tool_injection] get original runtime api failed: invalid id=%d"
+            "[tool_injection] get original runtime api failed: invalid id=%d, expected 0 <= id < %d"
             " code=%u",
-            static_cast<int>(id), INJECTION_LOG_CODE_UNSPECIFIED);
+            static_cast<int>(id), static_cast<int>(ACL_RT_API_MAX), INJECTION_LOG_CODE_UNSPECIFIED);
         return nullptr;
     }
 

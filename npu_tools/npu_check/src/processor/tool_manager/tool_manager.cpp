@@ -589,7 +589,9 @@ bool ToolManager::DeferOperatorCompletionLocked(AclsanCallbackDomain domain, Acl
         ++malformedCallbacks_;
     } else if (deferredOperators_.size() >= MAX_DEFERRED_OPERATORS) {
         ++frameworkErrors_;
-        ASCTOOL_ERROR("operator completion queue capacity exceeded");
+        ASCTOOL_ERROR(
+            "operator completion queue capacity exceeded: launch=%llu size=%zu limit=%zu",
+            static_cast<unsigned long long>(event.launchId), deferredOperators_.size(), MAX_DEFERRED_OPERATORS);
     } else {
         event.common.apiName = nullptr;
         deferredOperators_.push_back(event);

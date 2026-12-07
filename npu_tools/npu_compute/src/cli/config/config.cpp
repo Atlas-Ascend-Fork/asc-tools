@@ -375,7 +375,7 @@ void PrintUsage(FILE* stream, const char* program)
     const char* name = program == nullptr ? "npu-compute" : program;
     const auto registry = RegisterOptions();
     const auto& options = registry.Options();
-    const auto option = [&](const char* long_name) -> const OptionSpec& {
+    const auto option = [&options](const char* long_name) -> const OptionSpec& {
         return *std::find_if(options.begin(), options.end(), [long_name](const OptionSpec& item) {
             return item.long_name == long_name;
         });

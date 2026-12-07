@@ -547,7 +547,7 @@ aclptiResult BinaryRegistry::EnsureBinaryRegistered(
         std::vector<char> image(size);
         if (copy(image.data(), image.size(), address, size, ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS ||
             std::memcmp(image.data(), ELFMAG, SELFMAG) != 0) {
-            ASCTOOL_DEBUG("preloaded binary has no recoverable ELF: binary=%p size=%zu", binary, size);
+            ASCTOOL_DEBUG("preloaded binary has no recoverable ELF: binary=%p sizeBytes=%zu", binary, size);
             return ACLPTI_ERROR_PROFILING_FAILED;
         }
         const auto status =

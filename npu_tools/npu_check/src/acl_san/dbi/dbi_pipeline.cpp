@@ -1130,9 +1130,8 @@ void SaveTuneInputs(
     if (!WriteReplaceFile(logPath, command + FILE_DESCRIPTIONS)) {
         dprintf(STDERR_FILENO, "npu_check: --save-temps cannot write '%s'\n", logPath.c_str());
     }
-    dprintf(
-        STDERR_FILENO, "npu_check: DBI temporary files directory: %s\nnpu_check: %s\n", directory.c_str(),
-        command.c_str());
+    dprintf(STDERR_FILENO, "npu_check: DBI temporary files directory: %s\n", directory.c_str());
+    dprintf(STDERR_FILENO, "npu_check: %s\n", command.c_str());
 }
 
 void InstrumentMergedKernel(

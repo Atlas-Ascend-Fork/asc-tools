@@ -175,8 +175,9 @@ aclptiResult ParseSectionConfig(const aclptiRangeProfilerSetConfigParams& params
         const std::size_t length = ::strnlen(name, ACLPTI_MAX_SECTION_NAME_LENGTH + 1);
         if (length == 0 || length > ACLPTI_MAX_SECTION_NAME_LENGTH) {
             ASCTOOL_ERROR(
-                "[aclpti] section configuration rejected: invalid section index=%zu code=%u", index,
-                NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
+                "[aclpti] section configuration rejected: section index=%zu nameLengthBytes=%zu "
+                "expectedNameLengthBytes=[1, %zu] code=%u",
+                index, length, static_cast<size_t>(ACLPTI_MAX_SECTION_NAME_LENGTH), NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
             return ACLPTI_ERROR_INVALID_PARAMETER;
         }
         const std::string_view sectionName(name, length);
@@ -187,8 +188,9 @@ aclptiResult ParseSectionConfig(const aclptiRangeProfilerSetConfigParams& params
         const SectionDefinition* section = FindSection(sectionName);
         if (section == nullptr) {
             ASCTOOL_ERROR(
-                "[aclpti] section configuration rejected: unsupported section=%.*s code=%u", static_cast<int>(length),
-                name, NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
+                "[aclpti] section configuration rejected: unsupported section=%.*s at index=%zu code=%u; "
+                "use npu-compute --list-sections for supported names",
+                static_cast<int>(length), name, index, NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
             return ACLPTI_ERROR_NOT_SUPPORTED;
         }
         parsed.sourceCounter = parsed.sourceCounter || section->name == "SourceCounter";
@@ -756,7 +758,7 @@ aclptiResult RangeProfiler::ReplaySimtWarp(const ReplayInvocation& invocation)
 {
     SimtWarpBinarySource source;
     if (!invocation.binaryRegistry.GetSimtWarpSource(invocation.originalFunction, source)) {
-        std::fprintf(stderr, "[SimtWarp] original ELF/name unavailable\n");
+        ASCTOOL_ERROR("[simt-warp] original ELF/name unavailable");
         return ACLPTI_ERROR_PROFILING_FAILED;
     }
     std::string disassembly;
@@ -773,16 +775,15 @@ aclptiResult RangeProfiler::ReplaySimtWarp(const ReplayInvocation& invocation)
     NpubitDevice device;
     std::string deviceError;
     if (!ReadNpubitDevice(invocation.userDeviceId, device, deviceError)) {
-        std::fprintf(stderr, "[SimtWarp] device %d: %s\n", invocation.logicDeviceId, deviceError.c_str());
+        ASCTOOL_ERROR("[simt-warp] device=%d: %s", invocation.logicDeviceId, deviceError.c_str());
         return ACLPTI_ERROR_PROFILING_FAILED;
     }
     SimtWarpCollectOptions options;
     options.platform = device.platform;
     options.hardware = {device.topology.dieCount, device.topology.coresPerDie};
     if (!GetWarpTraceBufferBytes(options.traceFallbackBytes)) {
-        std::fprintf(
-            stderr, "[SimtWarp] NPU_COMPUTE_NPUBIT_TRACE_BUFFER_BYTES must be a positive "
-                    "byte count smaller than SIZE_MAX\n");
+        ASCTOOL_ERROR(
+            "[simt-warp] NPU_COMPUTE_NPUBIT_TRACE_BUFFER_BYTES must be a positive byte count smaller than SIZE_MAX");
         return ACLPTI_ERROR_INVALID_PARAMETER;
     }
     SimtWarpData warp;
@@ -791,7 +792,7 @@ aclptiResult RangeProfiler::ReplaySimtWarp(const ReplayInvocation& invocation)
         options, warp);
     warp.deviceId = invocation.userDeviceId;
     for (const auto& error : warp.errors) {
-        std::fprintf(stderr, "[SimtWarp] %s\n", error.c_str());
+        ASCTOOL_WARNING("[simt-warp] device=%d: %s", invocation.logicDeviceId, error.c_str());
     }
     const auto publish = dataManager_.SetSimtWarpData(std::move(warp));
     return status == ACLPTI_SUCCESS ? publish : status;

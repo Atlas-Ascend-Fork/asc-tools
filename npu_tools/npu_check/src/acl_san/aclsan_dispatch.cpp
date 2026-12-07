@@ -35,7 +35,9 @@ void AclsanCallbackDispatcher::DispatchResource(AclsanCallbackId cbId, const Acl
 {
     if (!IsSupportedResourceCallback(cbId)) {
         ASCTOOL_ERROR(
-            "AclsanCallbackDispatcher DispatchResource failed due to invalid cbid=%u", static_cast<uint32_t>(cbId));
+            "AclsanCallbackDispatcher DispatchResource rejected cbid=%u; expected memory allocation (%u) or free (%u)",
+            static_cast<uint32_t>(cbId), static_cast<uint32_t>(ACLSAN_CBID_RESOURCE_MEMORY_ALLOC),
+            static_cast<uint32_t>(ACLSAN_CBID_RESOURCE_MEMORY_FREE));
         return;
     }
     Dispatch(ACLSAN_CB_DOMAIN_RESOURCE, cbId, &cbData, cbData.common.apiName);

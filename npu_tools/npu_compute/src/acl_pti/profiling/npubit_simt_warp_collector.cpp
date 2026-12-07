@@ -434,10 +434,8 @@ ReplayStatus RunInstrumentedReplay(
         retryEnv == nullptr || std::strcmp(retryEnv, "1") != 0) {
         return status;
     }
-    std::fprintf(
-        stderr,
-        "[SimtWarp] warning: first instrumented replay failed with vector core exception "
-        "%d; clearing trace and retrying once\n",
+    ASCTOOL_WARNING(
+        "[simt-warp] first instrumented replay failed with vector core exception %d; clearing trace and retrying once",
         status.synchronize);
     std::string retryError;
     if (!ClearTrace(vf, retryError) || !ClearTrace(warp, retryError)) {

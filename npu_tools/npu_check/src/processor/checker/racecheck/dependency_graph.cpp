@@ -179,6 +179,7 @@ class DependencyGraphBuilder {
     // FFTS (modes 0/1/2) and intra-block (mode 4) are separate counter banks.
     // Each key identifies one receiver, not a launch-wide flag broadcast.
     using CrossFlag = std::tuple<Domain, bool, uint64_t>;
+    static constexpr size_t CROSS_FLAG_VALUE_INDEX = 2;
     struct Notification {
         size_t node;
         std::vector<size_t> contributors;
@@ -773,10 +774,13 @@ private:
     // FP32 NZ fractal. Round each contiguous run independently to preserve gaps.
     static uint64_t UnitEnd(const Access& access, const Interval& range)
     {
-        constexpr uint64_t fractalBytes = 16 * 16 * sizeof(float);
+        constexpr uint32_t FP32_DATA_BITS = 32;
+        constexpr uint64_t FRACTAL_SIDE_ELEMENTS = 16;
+        constexpr uint64_t FRACTAL_ROW_BYTES = FRACTAL_SIDE_ELEMENTS * sizeof(float);
+        constexpr uint64_t fractalBytes = FRACTAL_SIDE_ELEMENTS * FRACTAL_ROW_BYTES;
         const auto& data = access.data;
-        if (data.header.pipeline != ACLSAN_DEVICE_PIPE_FIXPIPE || data.dataBits != 32 ||
-            range.begin % fractalBytes != 0 || range.end % (16 * sizeof(float)) != 0) {
+        if (data.header.pipeline != ACLSAN_DEVICE_PIPE_FIXPIPE || data.dataBits != FP32_DATA_BITS ||
+            range.begin % fractalBytes != 0 || range.end % FRACTAL_ROW_BYTES != 0) {
             return range.end;
         }
         const auto extra = (fractalBytes - range.end % fractalBytes) % fractalBytes;
@@ -1010,7 +1014,7 @@ private:
             AddEdge(last->second, node, HappensBeforeGraph::Reason::PipelineOrder);
             last->second = node;
         }
-        counter.mixedSenders |= sender.lastByPipe.size() > 1;
+        counter.mixedSenders = counter.mixedSenders || sender.lastByPipe.size() > 1;
         sender.completions.push_back(node);
     }
 
@@ -1862,7 +1866,7 @@ private:
             const auto used = mixedConsumed.find(&sender);
             size_t next = counter.consumed;
             for (size_t i = 0; i < sender.completions.size(); ++i) {
-                if (used != mixedConsumed.end() && used->second.count(i)) {
+                if (used != mixedConsumed.end() && used->second.count(i) != 0U) {
                     continue;
                 }
                 if (next == counter.waits.size()) {
@@ -1879,7 +1883,7 @@ private:
                 return false;
             }
         }
-        RecordAmbiguity(std::get<2>(key), counter);
+        RecordAmbiguity(std::get<CROSS_FLAG_VALUE_INDEX>(key), counter);
         for (const auto& pair : pairs) {
             AddEdge(pair.first, pair.second, HappensBeforeGraph::Reason::TokenMatch);
             ambiguities.back().assumedPairs.emplace_back(syncPcs.at(pair.first), syncPcs.at(pair.second));
@@ -1931,7 +1935,7 @@ private:
                 remaining += available;
             }
             if (remaining == needed) {
-                RecordAmbiguity(std::get<2>(entry.first), counter);
+                RecordAmbiguity(std::get<CROSS_FLAG_VALUE_INDEX>(entry.first), counter);
             }
             reasons.insert(
                 remaining < needed ? "unmatched_cross_core_wait" : "ambiguous_cross_core_notification_order");
@@ -1959,7 +1963,7 @@ private:
                 const auto used = mixedConsumed.find(&sender);
                 const size_t first = counter.mixedSenders ? 0 : mode.second.consumed;
                 for (size_t i = first; i < sender.completions.size(); ++i) {
-                    if (used == mixedConsumed.end() || !used->second.count(i)) {
+                    if (used == mixedConsumed.end() || used->second.count(i) == 0U) {
                         sites.sets.insert(syncPcs.at(sender.completions[i]));
                     }
                 }

@@ -853,7 +853,8 @@ static bool WriteSamplingSymbolOrdering(
 {
     fs::path objdump;
     if (!FindTool(toolDirectory, "llvm-objdump", objdump)) {
-        ASCTOOL_ERROR("llvm-objdump is unavailable for PmSampling symbol ordering");
+        ASCTOOL_ERROR(
+            "llvm-objdump is unavailable for PmSampling symbol ordering: toolDirectory=%s", toolDirectory.c_str());
         return false;
     }
     std::string ordering;
