@@ -118,11 +118,13 @@ npu-check --deadlock-timeout 5 ./my_app
 - 目标程序必须是可执行文件。
 - 不支持多进程和多线程运行。
 - `racecheck`支持检测`simd vf`中的UB读写与其他流水访存之间的竞争问题。
+- `initcheck`、`racecheck`和`memcheck`均不支持SIMD VF中的`Scatter`和`Gather`（含`GatherB`）检测。
 - 当前`initcheck`和`racecheck`均不支持SIMT访存及其与SIMD之间的数据依赖分析，SIMD与SIMT混合场景的检测结果不能作为整个算子的完整检查结论。
 - `memcheck`的UB分区边界检查仅支持默认的8 KiB预留空间，不支持使用`--cce-disable-asc-reserved-ubuf`或`--cce-disable-vf-stack-reserved-ubuf`关闭部分或全部预留空间的场景。此类配置下，UB布局可能无法识别或与实际布局不一致，无法保证UB分区边界检查结果正确；错误数为0不代表检查通过。
 - SIMT VF的一次UB写入须完整落在同一个静态区、动态区（含对齐填充）、预留区或Data Cache中；跨区、未分配空间和物理越界写入均报告非法访问。布局不可用或采集记录丢失时，分析不完整。
 - 当前内置采集器尚不支持采集SIMT VF的STS、UB原子和归约写入，仅运行现有CLI无法完成这些指令的检查。通用ST需由采集方先确认目标地址空间为UB。
 - 算子使用非`inline`子函数时不支持检测。
+- 使用`npu-check`检查算子时，算子的设备侧二进制需保留插桩所需的局部符号。缺少这些符号的算子不支持检测，例如使用`ld.lld -x`（`--discard-all`）链接时移除了这些符号的算子。
 - `initcheck`内存初始化问题若属于竞争问题（例如写后读场景），则只能保证不误报；若存在竞争问题，工具会按预期报错。
 - `synccheck`同步配对检查，以及`initcheck`、`racecheck`这种依赖同步关系的诊断，仅支持硬同步场景。若通过软件逻辑实现同步，则相关诊断结果不可靠。Ascend 950PR&950DT系列产品上支持检测的硬同步接口及范围如下。
 

@@ -118,11 +118,13 @@ This command sets the operator execution timeout to 5 seconds to help investigat
 - The target program must be an executable file.
 - Multi-process and multi-threaded execution are not supported.
 - `racecheck` detects races between UB reads and writes in `simd vf` and memory accesses from other pipelines.
+- `initcheck`, `racecheck`, and `memcheck` do not support `Scatter` or `Gather` (including `GatherB`) in SIMD VFs.
 - Neither `initcheck` nor `racecheck` currently analyzes SIMT memory accesses or data dependencies between SIMT and SIMD. Results from mixed SIMD and SIMT scenarios do not constitute a complete check of the operator.
 - UB partition boundary checking in `memcheck` supports only the default 8 KiB reserved space. Configurations that disable part or all of this space using `--cce-disable-asc-reserved-ubuf` or `--cce-disable-vf-stack-reserved-ubuf` are not supported. In these configurations, the UB layout may be unavailable or differ from the actual layout, so UB partition boundary checking results cannot be guaranteed to be correct; an error count of zero does not mean the check passed.
 - Each SIMT VF UB write must stay within one static, dynamic (including alignment padding), reserved, or Data Cache region. Writes crossing regions, falling in unallocated space, or exceeding physical UB are reported as invalid. Unavailable layouts or lost trace records make analysis incomplete.
 - The built-in collector does not yet capture SIMT VF STS, UB atomic, or reduction writes, so the current CLI alone cannot check these instructions. The collector must independently establish the UB address space for generic ST records.
 - Operators that use non-`inline` child functions are not supported.
+- To check an operator with `npu-check`, its device-side binary must retain the local symbols required for instrumentation. Operators that lack these symbols cannot be checked, for example if `ld.lld -x` (`--discard-all`) removes them during linking.
 - For `initcheck` memory initialization issues that are also race conditions, such as read-after-write cases, the tool only guarantees no false positives. Existing race conditions are reported as expected.
 - Synchronization pairing checks in `synccheck`, as well as diagnostics that depend on synchronization relationships, such as `initcheck` and `racecheck`, support hardware synchronization only. If synchronization is implemented through software logic, the related diagnostic results are unreliable. The following hardware synchronization APIs are supported on Ascend 950PR&950DT series products.
 
