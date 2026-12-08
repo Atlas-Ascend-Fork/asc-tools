@@ -122,8 +122,10 @@ public:
     }
     // A sufficient union of proven initialization for this node's reads, not an
     // enumeration of all writers. Invalid candidates remain relevant even when covered.
+    enum class AtomicReadGroup { None, Representative, Peer };
     std::vector<race::Interval> PrecedingWrites(
-        uint64_t launchId, size_t readerNode, const race::Storage& storage, std::set<std::string>& reasons);
+        uint64_t launchId, size_t readerNode, const race::Storage& storage, std::set<std::string>& reasons,
+        AtomicReadGroup* group = nullptr);
     struct HostAccess {
         HostAccessEvidence evidence;
         RangeResult resource;
@@ -179,6 +181,8 @@ private:
         race::DependencyGraph& dependency;
         const race::Storage& storage;
         size_t readerNode;
+        const race::DependencyGraph::Access* atomicReader = nullptr;
+        bool hasEarlierPeer = false;
         std::vector<race::Interval> reads, preceding, unordered;
         std::vector<uint32_t> candidates;
         const StorageWrites* indexed = nullptr;

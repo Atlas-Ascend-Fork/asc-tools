@@ -146,6 +146,8 @@ ReportRecord ToReportRecord(const NpuCheckInitcheckReport& report)
     PutAccessFields(report.access, &fields);
     PutAllocationFields(report.allocation, &fields);
     PutDefaultHostFields(&fields);
+    fields["atomicGroupNote"] =
+        report.unorderedAtomicGroup ? "=========     The atomic operation reads uninitialized data.\n" : "";
     fields["firstUninitAddress"] = Hex(report.firstUninitAddress);
     fields["firstUninitOffset"] = Hex(report.firstUninitOffset);
     fields["uninitBytes"] = std::to_string(report.uninitBytes);
