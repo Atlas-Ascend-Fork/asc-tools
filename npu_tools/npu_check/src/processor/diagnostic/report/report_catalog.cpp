@@ -101,7 +101,7 @@ const PatternCatalog& Catalog()
         MakePattern(
             ReportTool::INITCHECK, NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ, "uninitialized_read",
             "========= {{Severity}}:[INITCHECK] Uninitialized {{space}} memory read\n"
-            "{{paddingNote}}"
+            "{{paddingNote}}{{atomicGroupNote}}"
             "=========     Read size: {{accessBytes}} bytes; uninitialized: {{uninitBytes}} bytes\n"
             "=========     Access start: 0x{{address}}; first uninitialized byte: 0x{{firstUninitAddress}}\n"
             "=========     Allocation base: 0x{{base}}; initialized bytes: {{allocationInitializedBytes}}; allocation "

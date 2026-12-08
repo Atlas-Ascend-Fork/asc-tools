@@ -1339,8 +1339,11 @@ void Initcheck::ReplayLaunch(
             if (space != ACLSAN_DEVICE_MEMORY_SPACE_GM && InitStateTableIndex::LocalCapacity(space) == 0)
                 continue;
             std::vector<Interval> preceding;
+            auto atomicGroup = MemoryAnalysis::AtomicReadGroup::None;
             if (analysis_->Managed())
-                preceding = analysis_->PrecedingWrites(launchId, node, storage.first, reasons);
+                preceding = analysis_->PrecedingWrites(launchId, node, storage.first, reasons, &atomicGroup);
+            if (atomicGroup == MemoryAnalysis::AtomicReadGroup::Peer)
+                continue;
             auto paddingByRead =
                 FindPaddingReads(accesses, storage.second, space, preceding, analysis_->Managed(), reasons);
             ReplayCandidateSearch search{accesses, graph, limits, reasons, comparisons, candidates, node};
@@ -1365,9 +1368,13 @@ void Initcheck::ReplayLaunch(
             std::vector<AclsanDeviceMemoryAccessData> selectedOperands;
             const auto& storageOperands =
                 SelectReplayStorageOperands(operands, storage.first, analysis_->Managed(), selectedOperands);
-            const auto result = memoryInitcheck_.CheckInstruction(
+            auto result = memoryInitcheck_.CheckInstruction(
                 key, storageOperands, initialized, false,
                 space != ACLSAN_DEVICE_MEMORY_SPACE_GM || analysis_->Managed(), classifier);
+            if (atomicGroup == MemoryAnalysis::AtomicReadGroup::Representative) {
+                for (auto& report : result.reports)
+                    report.unorderedAtomicGroup = true;
+            }
             if (!StageReplayReports(result, instructionReportsBegin, staged, reasons, instructionDegraded)) {
                 break;
             }

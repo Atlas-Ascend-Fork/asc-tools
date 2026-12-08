@@ -340,8 +340,15 @@ void MemoryAnalysis::PrepareInitializationQuery(
     if (node != launch.accessesByNode.end()) {
         for (auto index : node->second) {
             const auto& access = query.dependency.accesses[index];
-            if (race::StorageOf(access.data) == query.storage && MemoryAccessReads(access.data.accessMode))
-                query.reads.insert(query.reads.end(), access.ranges.begin(), access.ranges.end());
+            if (race::StorageOf(access.data) != query.storage || !MemoryAccessReads(access.data.accessMode))
+                continue;
+            const bool firstRead = query.reads.empty();
+            query.reads.insert(query.reads.end(), access.ranges.begin(), access.ranges.end());
+            query.atomicReader = firstRead && access.data.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_GM &&
+                                         access.data.accessMode == ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD &&
+                                         launch.simtMemory.empty() && access.ranges.size() == 1 ?
+                                     &access :
+                                     nullptr;
         }
     }
     race::MergeIntervals(query.reads);
@@ -399,6 +406,19 @@ bool MemoryAnalysis::VisitInitializationSource(
         if (relation != race::HappensBeforeGraph::Relation::After)
             reasons.insert("invalid_initialization_source");
         return true;
+    }
+    // An unordered add cannot supply the initial value for a group made solely of equivalent adds.
+    const auto* reader = query.atomicReader;
+    if (reader != nullptr) {
+        if (relation == race::HappensBeforeGraph::Relation::Unordered &&
+            access.data.accessMode == ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD &&
+            access.data.header.pc == reader->data.header.pc && access.data.dataBits == reader->data.dataBits &&
+            access.ranges.size() == 1 && access.ranges.front().begin == reader->ranges.front().begin &&
+            access.ranges.front().end == reader->ranges.front().end) {
+            query.hasEarlierPeer |= access.node < query.readerNode;
+        } else {
+            query.atomicReader = nullptr;
+        }
     }
     if (relation == race::HappensBeforeGraph::Relation::Before && MemoryAccessWrites(access.data.accessMode)) {
         query.preceding.insert(query.preceding.end(), access.ranges.begin(), access.ranges.end());
@@ -458,8 +478,11 @@ void MemoryAnalysis::CollectInitializationEvidence(InitializationQuery& query, s
 }
 
 std::vector<race::Interval> MemoryAnalysis::PrecedingWrites(
-    uint64_t launchId, size_t readerNode, const race::Storage& storage, std::set<std::string>& reasons)
+    uint64_t launchId, size_t readerNode, const race::Storage& storage, std::set<std::string>& reasons,
+    AtomicReadGroup* group)
 {
+    if (group != nullptr)
+        *group = AtomicReadGroup::None;
     auto& dependency = Graph(launchId, limits_, reasons);
     auto& launch = Get(launchId);
     if (!launch.storageIndexReady)
@@ -488,6 +511,11 @@ std::vector<race::Interval> MemoryAnalysis::PrecedingWrites(
     if (std::get<0>(storage) != ACLSAN_DEVICE_MEMORY_SPACE_GM && reasons.empty() &&
         launch.pageCommitted.insert(storage).second)
         CommitWritePage(launchId, launch, storage);
+    if (group != nullptr && reasons.empty() && query.atomicReader != nullptr && !query.unordered.empty() &&
+        !ReadsCovered(query.reads, query.preceding)) {
+        *group = query.hasEarlierPeer ? AtomicReadGroup::Peer : AtomicReadGroup::Representative;
+        return std::move(query.preceding);
+    }
     for (auto read : query.reads) {
         if (Covered(read, query.preceding))
             continue;

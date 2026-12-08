@@ -426,6 +426,7 @@ struct NpuCheckInitcheckReport {
     std::string registerName;
     std::string setterInstruction;
     std::string consumerInstruction;
+    bool unorderedAtomicGroup = false;
 };
 
 struct NpuCheckRacecheckRange {

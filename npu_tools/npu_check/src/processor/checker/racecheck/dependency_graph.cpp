@@ -154,7 +154,8 @@ bool CrossParticipant(
         const bool opposite =
             (st == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE && rt == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR) ||
             (st == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR && rt == ACLSAN_DEVICE_BLOCK_TYPE_AICORE_CUBE);
-        return opposite && std::get<2>(sender) == std::get<2>(receiver);
+        constexpr size_t LOGICAL_BLOCK_ID_INDEX = 2;
+        return opposite && std::get<LOGICAL_BLOCK_ID_INDEX>(sender) == std::get<LOGICAL_BLOCK_ID_INDEX>(receiver);
     }
     const auto sp = Position3510(sender), rp = Position3510(receiver);
     if (!sp || !rp || sp->die != rp->die || sp->group != rp->group)
