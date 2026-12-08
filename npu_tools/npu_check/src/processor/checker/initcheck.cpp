@@ -582,7 +582,14 @@ void AppendSingleL1Padding(
     const uint64_t rows = nz.dims[L1PaddingLayout::kRowAxis];
     const uint64_t tileBytes = ((rows + alignment - 1) / alignment) * alignment * kL1PaddingBlockBytes;
     const uint64_t writtenBytes = rows * kL1PaddingBlockBytes;
-    if (write.dataBits != read.data.dataBits || tileBytes == writtenBytes ||
+    // ND2NZ moves packed FP4 as bytes. B4 LoadData reads the same 32-byte rows.
+    constexpr uint32_t kPackedByteBits = 8;
+    constexpr uint32_t kFp4Bits = 4;
+    const auto readId = static_cast<InstructionId>(read.data.instructionId);
+    const bool packedFp4 = id == InstructionId::CopyGmToCbufMultiNd2NzB8 && write.dataBits == kPackedByteBits &&
+                           read.data.dataBits == kFp4Bits &&
+                           (readId == InstructionId::LoadCbufToCaB4 || readId == InstructionId::LoadCbufToCbB4);
+    if ((!packedFp4 && write.dataBits != read.data.dataBits) || tileBytes == writtenBytes ||
         nz.strides[L1PaddingLayout::kColumnBlockAxis] < static_cast<int64_t>(tileBytes) ||
         nz.dims[L1PaddingLayout::kColumnBlockAxis] >
             available / static_cast<uint64_t>(nz.strides[L1PaddingLayout::kColumnBlockAxis])) {
