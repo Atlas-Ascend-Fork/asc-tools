@@ -626,6 +626,16 @@ TEST(CubeMemoryInitcheck, Mte1WarnsForL1PaddingAndErrorsForReadsBeyondThePaddedL
                      77, 143, 30, 70, 32, 1, 0, (2ULL << 32) | (3ULL << 40), 2 | (2ULL << 16), 192,
                      ReportSeverity::WARNING},
                  Case{
+                     id(InstructionId::CopyGmToCbufMultiNd2NzB8), id(InstructionId::LoadCbufToCaB4), 40, 35, 48, 1, 0,
+                     (3ULL << 32) | (2ULL << 40), 3 | (3ULL << 16), 512, ReportSeverity::WARNING},
+                 Case{
+                     id(InstructionId::CopyGmToCbufMultiNd2NzB8), id(InstructionId::LoadCbufToCbB4), 50, 35, 64, 1, 0,
+                     (4ULL << 32) | (2ULL << 40), 4 | (4ULL << 16), 896, ReportSeverity::WARNING},
+                 // A B4 read of a second packed K block without a writer still reports an error.
+                 Case{
+                     id(InstructionId::CopyGmToCbufMultiNd2NzB8), id(InstructionId::LoadCbufToCaB4), 40, 32, 48, 1, 0,
+                     (3ULL << 32) | (2ULL << 40), 3 | (3ULL << 16), 1792, ReportSeverity::ERROR},
+                 Case{
                      77, 137, 70, 40, 96, 1, 2048, (2ULL << 16) | (6ULL << 24) | (1ULL << 44), 0, 1664,
                      ReportSeverity::WARNING},
                  Case{79, 424, 1, 40, 1, 4, 0, (1ULL << 4) | (6ULL << 16), 0, 32, ReportSeverity::WARNING},
