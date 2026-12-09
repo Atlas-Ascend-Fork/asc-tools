@@ -4,7 +4,7 @@
 
 ## O-COPY-GEOMETRY → A-BULK-MOVE
 
-DEV-COPY 的 dav_c220 实现将 DataCopyPad 降为 GM/UB DMA，并检查 UB 起点 32B 对齐。Ext 参数中的 blockLen 是有效字节数；GM gap 是字节，UB gap 是 32B 单位，表示块尾到下一块头之间的额外距离。UB 每行的 DMA 默认跨度先按 32B 对齐，再加 UB gap；不能用未对齐有效行长直接索引下一行。若行宽 c 元素、元素字节 s，连续 UB 行距是 `align_up(c*s,32)/s`。连续 GM 行 gap 为 0。显式额外 UB 行距 q 时 gap 为 `(q-align_up(c*s,32))/32`，必须为非负整数。
+dav_c220 实现将 DataCopyPad 降为 GM/UB DMA，并检查 UB 起点 32B 对齐。Ext 参数中的 blockLen 是有效字节数；GM gap 是字节，UB gap 是 32B 单位，表示块尾到下一块头之间的额外距离。UB 每行的 DMA 默认跨度先按 32B 对齐，再加 UB gap；不能用未对齐有效行长直接索引下一行。若行宽 c 元素、元素字节 s，连续 UB 行距是 `align_up(c*s,32)/s`。连续 GM 行 gap 为 0。显式额外 UB 行距 q 时 gap 为 `(q-align_up(c*s,32))/32`，必须为非负整数。
 
 检查结构字段宽度与该架构硬件范围：blockCount 实际限制及 blockLen 上限不能仅由 C++ 类型推出。超出限制分批。DataCopy 普通重载和 DataCopyPad Ext 的长度/stride 单位不能混用。padding 用有效 count/mask 排除，归约会读取的填充要设为运算恒等元（sum为0），不能依赖 `isPad=false` 的未指定内容。输出只写真实长度，不覆盖相邻核负责的数据。
 
@@ -12,7 +12,7 @@ DEV-COPY 的 dav_c220 实现将 DataCopyPad 降为 GM/UB DMA，并检查 UB 起�
 
 `InitBuffer(q,num,bytes)` 的 num 决定物理份数，TQue 模板 depth 表示队列在途安排。沿合法的 `AllocTensor → DMA → EnQue → DeQue → compute → FreeTensor` 和输出队列链维护同步。释放必须代表消费者完成的正确事件依赖，不能将 FreeTensor 当作可任意覆盖的同步捷径。TBuf 没有自动队列交接；手动实现必须逐条保留跨管线事件，不能只加一个含糊的 barrier。
 
-若 API 允许同址，顺序 unary 算术可复用一个 scratch；二元操作需要检查被覆盖输入是否仍有后续消费者。例如门控乘法的原输入在 sigmoid 完成后仍可能要参与乘法，不能提前覆盖。算术连续依赖用适用的向量同步；DMA 读写消费者用对应事件。保留转换位置、舍入和特殊值语义。DEV-POOL 展示真正复用池且在阶段间 Reset；不要将独立 InitBuffer 的逻辑不同时存活误作物理复用。
+若 API 允许同址，顺序 unary 算术可复用一个 scratch；二元操作需要检查被覆盖输入是否仍有后续消费者。例如门控乘法的原输入在 sigmoid 完成后仍可能要参与乘法，不能提前覆盖。算术连续依赖用适用的向量同步；DMA 读写消费者用对应事件。保留转换位置、舍入和特殊值语义。真正复用池在阶段间 Reset；不要将独立 InitBuffer 的逻辑不同时存活误作物理复用。
 
 两槽预取实现先画槽状态：FREE→COPYING→READY→READING→FREE；下一 tile 的 COPY 只能使用 FREE 槽。只增 num、却保留每 tile 的全局排空，不足以证明流水恢复。可由控制侧记录实际编译对象时间线与不同 tile 地址，不能用模拟绝对时长替代本机性能。
 
@@ -20,11 +20,11 @@ DEV-COPY 的 dav_c220 实现将 DataCopyPad 降为 GM/UB DMA，并检查 UB 起�
 
 线性连续输入使用向量 API；真实标量广播有对应 Adds/Muls 等接口时可避免 Duplicate 的 buffer，否则在 UB 构造需要的 tile。行向量重复使用时按生命周期驻留；跨行偏移在外层算，内层递增。不能用浮点代替大整数地址除法而损坏精度。host 与 kernel 的大小乘法使用足够宽的整数并在转换到 API 字段前检查范围。
 
-布局转换优先核对 API 的实际转换类型、shape、dtype及 scratch；DEV-TRANSPOSE 的 NZ2ND_0213 示例不等同于任意二维转置。没有适用指令时可用分块片上重排加批量 DMA，保留小尺寸与非对齐 fallback。
+布局转换优先核对 API 的实际转换类型、shape、dtype及 scratch；NZ2ND_0213 示例不等同于任意二维转置。没有适用指令时可用分块片上重排加批量 DMA，保留小尺寸与非对齐 fallback。
 
 ## O-REDUCE → A-VECTOR-REDUCE、A-PARTITION-REDUCE
 
-从当前 SDK 可用重载选择 ReduceSum/WholeReduceSum 或沿连续输出轴的向量 Add，核实 mask/count、repeat stride、scratch、源是否允许破坏。DEV-REDUCE 演示 AR/RA 和 isReuseSource，它不证明所有重载在所有架构可用。非二次幂长度的折叠只处理真实 tail，不能读取未初始化 padding。FP16 输入提升累加时 FP32副本计入容量；最终转换保持原契约。
+从当前 SDK 可用重载选择 ReduceSum/WholeReduceSum 或沿连续输出轴的向量 Add，核实 mask/count、repeat stride、scratch、源是否允许破坏。AR/RA 和 isReuseSource 的演示不证明所有重载在所有架构可用。非二次幂长度的折叠只处理真实 tail，不能读取未初始化 padding。FP16 输入提升累加时 FP32副本计入容量；最终转换保持原契约。
 
 跨核 partial 必须在唯一写者完成后才合并。不同 kernel 按同一 stream 的有序 launch 可建立阶段边，单 kernel SyncAll 需要实际支持、正确工作区与所有参与核一致到达。合并也用批量搬运；避免对每个 partial 单独 GM scalar 读取。若跨核组织损害短/连续归约，在真实 shape/stride 条件上选择合法串行路径，不能按 case ID 选择。
 

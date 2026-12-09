@@ -93,39 +93,13 @@ def identity(root):
     return hashlib.sha256(json.dumps(files(root), sort_keys=True).encode()).hexdigest()
 
 
-def release_skill_dir(release, manifest):
-    relative = manifest.get("skill_path", "skills/aprof")
-    if relative not in ("aprof", "skills/aprof"):
-        raise ValueError("invalid release skill path")
-    return Path(release) / relative
-
-
-def verify_release(release):
-    """Validate the installed package without importing project maintenance tools."""
+def release_skill_dir(release):
+    """Locate the installed AProf package inside a copied release directory."""
     release = Path(release)
-    manifest = read(release / "release.json")
-    installed = release_skill_dir(release, manifest)
-    payload = installed if installed.parent == release else installed.parent
-    if payload.is_symlink() or not payload.is_dir():
-        raise ValueError("invalid release skill directory")
-    actual = []
-    for path in payload.rglob("*"):
-        rel = path.relative_to(release)
-        if "__pycache__" in rel.parts:
-            continue
-        if path.is_symlink():
-            raise ValueError("release contains symlink: " + str(rel))
-        if path.is_file():
-            actual.append({"path": rel.as_posix(), "sha256": digest(path)})
-    actual.sort(key=lambda item: item["path"])
-    if actual != manifest["files"]:
-        raise ValueError("frozen release file manifest mismatch")
-    canonical = json.dumps(
-        actual, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ).encode()
-    if hashlib.sha256(canonical).hexdigest() != manifest["aggregate_sha256"]:
-        raise ValueError("frozen release aggregate mismatch")
-    return manifest
+    installed = release / "aprof"
+    if not (installed / "dpo").is_dir():
+        raise ValueError("invalid release skill directory: " + str(installed))
+    return installed
 
 
 def check_source_freezes(root):
@@ -646,7 +620,7 @@ H-INIT：当前瓶颈未知。不得预设某个硬件管线或优化一定有�
 """
 
 
-def initialize(task_path, root, allow_draft=False):
+def initialize(task_path, root):
     task = read(task_path)
     if task.get("adapter") == "tensors-v3":
         from benchmark.contract import (
@@ -784,17 +758,6 @@ def initialize(task_path, root, allow_draft=False):
     for key in ("source", "prepared", "device_lock", "exporter"):
         task[key] = str(Path(task[key]).resolve())
     release = RELEASE
-    if not (release / "release.json").exists() and not allow_draft:
-        raise ValueError(
-            "freeze the release first; --allow-draft is only for recorded bootstrap qualification"
-        )
-    if (release / "release.json").exists():
-        manifest = verify_release(release)
-        task["release"] = {
-            key: value
-            for key, value in manifest.items()
-            if key not in {"files", "changes_from_parent"}
-        }
     root.mkdir(parents=True)
     shutil.copytree(
         release, root / "skill", ignore=shutil.ignore_patterns("__pycache__", ".git")
@@ -803,7 +766,6 @@ def initialize(task_path, root, allow_draft=False):
     task["skill_snapshot_sha256"] = identity(root / "skill")
     task["baseline_sha256"] = identity(root / "baseline")
     task["prepared_manifest_sha256"] = digest(Path(task["prepared"]) / "prepared.json")
-    task["qualification_draft"] = allow_draft
     save(root / "task.json", task)
     if task.get("adapter") == "tensors-v3":
         save(
@@ -902,7 +864,7 @@ def read_completed_result(root):
     return result
 
 
-def run(task_path, output, resume=False, allow_draft=False):
+def run(task_path, output, resume=False):
     # This derivative has no automatic enforced transport. Fail before baseline
     # tools, copying a run, or counting disabled stages as failed candidates.
     raise RuntimeError(
@@ -910,7 +872,7 @@ def run(task_path, output, resume=False, allow_draft=False):
     )
 
 
-def _legacy_run(task_path, output, resume=False, allow_draft=False):
+def _legacy_run(task_path, output, resume=False):
     root = Path(output).resolve()
     if resume and not root.exists():
         raise ValueError("no run to resume")
@@ -918,9 +880,7 @@ def _legacy_run(task_path, output, resume=False, allow_draft=False):
         raise ValueError(
             "legacy run requires its original controller; memory format is not migrated implicitly"
         )
-    task = (
-        read(root / "task.json") if resume else initialize(task_path, root, allow_draft)
-    )
+    task = read(root / "task.json") if resume else initialize(task_path, root)
     state = read(root / "state.json")
     if state["status"] == "complete":
         return read_completed_result(root)
@@ -1191,12 +1151,6 @@ def finalize(root, task, state, baseline_evidence, resume):
     }
     result["delivered_source_sha256"] = identity(result["delivered_source"])
     save(root / "result.json", result)
-    release = task.get("release", {})
-    release_identity = (
-        release.get("version")
-        or release.get("aggregate_sha256")
-        or "qualification draft"
-    )
     lines = [
         f"# {task['operator']} 优化结果",
         "",
@@ -1204,7 +1158,7 @@ def finalize(root, task, state, baseline_evidence, resume):
         "",
         f"交付源码：{result['delivered_source']}",
         f"源码身份：{result['delivered_source_sha256']}",
-        f"交付身份：{release_identity}；快照：{task['skill_snapshot_sha256']}",
+        f"交付身份：{task['skill_snapshot_sha256']}",
         "",
         "## 任务条件",
         "",
@@ -1254,12 +1208,6 @@ def main():
     p.add_argument("--task", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--resume", action="store_true")
-    p.add_argument(
-        "--allow-draft",
-        action="store_true",
-        help="recorded bootstrap qualification only",
-    )
-    sub.add_parser("verify-release", help="Verify the installed AProf package hashes")
     p = sub.add_parser("report")
     p.add_argument("run_dir")
     p = sub.add_parser(
@@ -1301,13 +1249,7 @@ def main():
     )
     p.add_argument("--resume", action="store_true")
     args = parser.parse_args()
-    if args.action == "verify-release":
-        manifest = verify_release(RELEASE)
-        result = {
-            "files": len(manifest["files"]),
-            "aggregate_sha256": manifest["aggregate_sha256"],
-        }
-    elif args.action == "memory-schema":
+    if args.action == "memory-schema":
         result = memory.response_schema(args.phase, args.purpose)
     elif args.action == "build-candidate":
         import dpo_flow
@@ -1335,7 +1277,7 @@ def main():
         )
     else:
         result = (
-            run(args.task, args.output, args.resume, args.allow_draft)
+            run(args.task, args.output, args.resume)
             if args.action == "run"
             else read_completed_result(args.run_dir)
         )

@@ -1,6 +1,6 @@
 # K-VECTOR-RESOURCES：分片、实际存储与推进条件
 
-适用：CANN 9.0.0、dav-2201 的逐元素、广播、布局转换和归约。来源身份见 [sources](sources-round1.json)。以下是源码事实和带前提的推导，尚无本版本独立 benchmark 学习通过记录。
+适用：CANN 9.0.0、dav-2201 的逐元素、广播、布局转换和归约。以下是源码事实和带前提的推导，尚无本版本独立 benchmark 学习通过记录。
 
 ## 语义与数值先于优化
 
@@ -8,13 +8,13 @@
 
 ## 容量必须以真实物理分配核算
 
-来源 DEV-PIPE：`TPipe::InitBuffer(queue,num,len)` 将每份 len 向 32 字节取整，分配 num 份并推进物理池地址；释放 queue tensor 不会撤销整个 InitBuffer 的预留。用
+`TPipe::InitBuffer(queue,num,len)` 将每份 len 向 32 字节取整，分配 num 份并推进物理池地址；释放 queue tensor 不会撤销整个 InitBuffer 的预留。用
 
 `U_reserved = Σ num_i × align_up(len_i_bytes,32) + Σ align_up(scratch_j_bytes,32)`
 
 核验 UB 容量；原 dtype、FP32 转换副本、输出、reduce scratch、padding、长期驻留参数均计入。逻辑活跃峰值 `max_t Σ live_bytes_i(t)` 只有实际共用物理区域或已验证池复用时才能降低预留。不要把顺序执行的多个独立 TBuf 直接按 max 预算。
 
-元素与字节分开：若每元素需要 b 字节、可用 UB 为 U 字节，tile 上限为 `floor((U-fixed)/b)`，没有额外乘 8。向量 repeat 的 256 字节与 DMA 的 32 字节是不同约束。CB-ELEWISE 文中存在 bytes/bits 和 512 元素/字节混写；其模板不作为可执行公式。核数/UB 用已绑定环境或平台查询，不能从 npu-smi 的产品简称推断。
+元素与字节分开：若每元素需要 b 字节、可用 UB 为 U 字节，tile 上限为 `floor((U-fixed)/b)`，没有额外乘 8。向量 repeat 的 256 字节与 DMA 的 32 字节是不同约束。材料中存在 bytes/bits 和 512 元素/字节混写，其模板不作为可执行公式。核数/UB 用已绑定环境或平台查询，不能从 npu-smi 的产品简称推断。
 
 ## 生命周期与异步完成
 
@@ -24,9 +24,9 @@
 
 ## 证据边界与来源冲突
 
-CB-SCALAR 将 spill 称为标量瓶颈主因，这是材料中的经验说法；本 skill 只将重复除模、参数构造、load/store 和发射次数列为竞争解释，需编译对象或活动证据判别。CB-BUFFER 的固定容量/队列数量建议不等同于所有芯片的全局上限。CB-RESIDENT 的 bank 地址映射带假设，不能据此保证固定 padding 消除冲突。
+材料将 spill 称为标量瓶颈主因属于经验说法；本 skill 只将重复除模、参数构造、load/store 和发射次数列为竞争解释，需编译对象或活动证据判别。材料中的固定容量/队列数量建议不等同于所有芯片的全局上限；bank 地址映射带假设，不能据此保证固定 padding 消除冲突。
 
-官方 ops-math 的 Add/ReduceSum 入口本次读取到 arch35 模板（MATH-ADD、MATH-REDUCE）；可用于理解 dtype 分派、广播/归约组织，不能直接认定其 arch35 API 可在 dav-2201 编译。SDK-PLATFORM 明确区分 SocVersion 和 AIC/AIV 核数。
+官方 ops-math 的 Add/ReduceSum 入口本次读取到 arch35 模板；可用于理解 dtype 分派、广播/归约组织，不能直接认定其 arch35 API 可在 dav-2201 编译。SocVersion 和 AIC/AIV 核数须明确区分。
 
 阅读链：[D](../../dpo/diagnosis/families/regular-vector/FAMILY.md) → [P](../../dpo/parallel-planning/families/regular-vector/FAMILY.md) → [Action](../../dpo/parallel-planning/actions/vector-transforms.md) → [O](../../dpo/optimization/techniques/vector-memory.md)。
 

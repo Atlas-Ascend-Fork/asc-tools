@@ -2,7 +2,7 @@
 
 入口：[实现文件](../examples/vector-layout/layout_primitives.h)、[CPU 几何账本与自检](../examples/vector-layout/check_geometry.py)。对应 O-COPY-GEOMETRY、A-BULK-MOVE/A-PARTITION；完整调用选择使用 [K-VECTOR-COMPLETE-COST](../mental-model/knowledge/vector-complete-cost.md)。
 
-这些是按公开 API 重新编写的教学实现，没有读取任务源码，也不包含任务入口、shape 分派或调优常量。来源与 SDK SHA256 见 [来源清单](vector-layout-sources.json)。当前以 CANN 9.0.0、dav_c220/2201 的 AIV 路径为适用对象；其它架构须重新查证。32B 与 16×16 是本处 API 几何，不是推荐的 kernel tile。
+这些是按公开 API 重新编写的教学实现，没有读取任务源码，也不包含任务入口、shape 分派或调优常量。当前以 CANN 9.0.0、dav_c220/2201 的 AIV 路径为适用对象；其它架构须重新查证。32B 与 16×16 是本处 API 几何，不是推荐的 kernel tile。
 
 ## RectCopy16：独立两端行距、可变有效尾部
 
@@ -13,15 +13,15 @@
 - 每个 UB 行占 align_up(2×cols,32) 字节；预留为 slots×maxRows×align_up(2×maxCols,32)，slots 取 1 或 2，并加入同 kernel 其它缓冲后核对可用 UB 与事件资源。输入输出通过 TQueBind 共用这份物理区，不重复计为两份。
 - 有效输出是 rows×cols，不含 UB padding；没有 Vector 消费 padding，所以无需全块清零。加入 Gather、归约或其它会读 padding 的阶段后，重新证明读集覆盖；不能继续套用“不清零”。
 
-普通 DataCopyPad 的 blockLen 是有效字节，GM stride 是块尾到下一块头的字节间隔，UB stride 是额外 32B 块数。代码两次 UB stride=0，由 DMA 自行按对齐行距推进。改变为固定 UB pitch 时，应令 gap=(pitch_bytes-align_up(valid_bytes,32))/32，并相应增加分配；不能把 GM 的 pitch-cols 原样填到 UB stride。[VL-DMA-API、VL-DMA-STRUCT、VL-DMA-IMPL]
+普通 DataCopyPad 的 blockLen 是有效字节，GM stride 是块尾到下一块头的字节间隔，UB stride 是额外 32B 块数。代码两次 UB stride=0，由 DMA 自行按对齐行距推进。改变为固定 UB pitch 时，应令 gap=(pitch_bytes-align_up(valid_bytes,32))/32，并相应增加分配；不能把 GM 的 pitch-cols 原样填到 UB stride。
 
-队列的 Alloc→load→EnQue→DeQue→store→Free 表达 MTE2→MTE3 与释放后的复用依赖；不需要人为 UB→UB copy 来建立同步。[VL-QUE-PRACTICE、VL-QUE-API] slots=2 只提供更多存储，不能证明小矩形已获得有效 overlap。源/目的别名或原位转置不在此示例契约中。
+队列的 Alloc→load→EnQue→DeQue→store→Free 表达 MTE2→MTE3 与释放后的复用依赖；不需要人为 UB→UB copy 来建立同步。slots=2 只提供更多存储，不能证明小矩形已获得有效 overlap。源/目的别名或原位转置不在此示例契约中。
 
 换 dtype 时必须重新确认对应型号对 DataCopyPad 的类型支持，并把 sizeof(T)、字节数上限、padding 及 UB 预算一起更新。原位型重解释不是浮点数值转换；不得将任意 32 位排列拆成此处的 16 位逻辑而不证明两半重组关系。反例：不规则 gather、行内有空洞、负 stride、跨核重叠输出，均不能直接套用这个矩形 copy。
 
 ## Transpose16Local / Transpose16Tile：原生重排和同步边界
 
-Transpose16Local 处理完整 16×16 的 uint16_t 微块。两端 UB 起点 32B 对齐、互不重叠，各有至少 (15×pitch+16) 个元素，pitch≥16 且是 16 的倍数。dense pitch=16 使用双参数 Transpose；独立行距使用 TransDataTo5HD 的 16 个行 LocalTensor、repeat=1、两个 repeat stride=0。SDK 中前者落到 vtranspose，后者 b16 路径落到 scatter_vnchwconv_b16 并配置 VA；行列表生成也有 setup 成本。[VL-TRANSPOSE-API、VL-TRANSPOSE-DISPATCH、VL-TRANSPOSE-IMPL]
+Transpose16Local 处理完整 16×16 的 uint16_t 微块。两端 UB 起点 32B 对齐、互不重叠，各有至少 (15×pitch+16) 个元素，pitch≥16 且是 16 的倍数。dense pitch=16 使用双参数 Transpose；独立行距使用 TransDataTo5HD 的 16 个行 LocalTensor、repeat=1、两个 repeat stride=0。SDK 中前者落到 vtranspose，后者 b16 路径落到 scatter_vnchwconv_b16 并配置 VA；行列表生成也有 setup 成本。
 
 Transpose16Tile 的两个 GM pitch 均须≥16，2×(pitch-16)≤UINT32_MAX，offset 与最后有效元素落在各自分配内。它演示完整 load→input queue→原生重排→output queue→store 链，默认 dense UB，也接受独立且合法的两端 UB pitch。两份预留分别是 16×srcUbPitch×2 与 16×dstUbPitch×2 字节（默认各 512B），必须联合检查容量与乘法范围；FreeTensor 保留最后消费者到后续复用的事件。Local helper 本身不提供 DMA 同步，不能裸插在异步 DataCopyPad 之后。若连续 Vector 操作互相依赖，按目标 API 补 V 管线依赖，不把 PIPE_V 当成 MTE 交接。
 

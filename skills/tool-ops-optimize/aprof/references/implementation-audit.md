@@ -2,7 +2,7 @@
 
 1.3.0 的 O 是待核验清单，不是目标平台的 API 权威。逐项提取可复用机制，与 3.6.0 现有正文合并；重新核对 A2/A3 的类型/重载、尾域、单位与资源前提。历史 maximum 的实现、case 到参数映射、速度数字未收录。正文可独立使用，materials 和旧 skill 只用于来源审计。
 
-本次清单覆盖旧 O 的 **26 条 recipe、5 个 example**。没有用旧文件篇幅代替能力覆盖；旧路由/回退职责归入技术 INDEX 与 FLOW，固定实例尺寸和性能结果不作为新技能参数。精确旧文件 SHA256、来源文件 SHA256 与版本见 [机器账本](implementation-sources.json)。`contract_reviewed_and_mapped` 表示机制/适用条件核对与正文落点，不等于每条设备实现已验证。
+本次清单覆盖旧 O 的 **26 条 recipe、5 个 example**。没有用旧文件篇幅代替能力覆盖；旧路由/回退职责归入技术 INDEX 与 FLOW，固定实例尺寸和性能结果不作为新技能参数。`contract_reviewed_and_mapped` 表示机制/适用条件核对与正文落点，不等于每条设备实现已验证。
 
 | 1.3.0 recipe（branches 下） | 3.7 落点 | 核验/处理重点 |
 | --- | --- | --- |

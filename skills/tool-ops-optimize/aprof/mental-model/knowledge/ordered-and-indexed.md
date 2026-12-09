@@ -1,6 +1,6 @@
 # K-ORDERED-INDEXED
 
-来源身份及阅读范围见 [R3 来源表](sources-round3.json)。本条包含 R3-SDK-SCAN、R3-SCAN-SPEC、R3-GATHER-SPEC、R3-SDK-GATHER、R3-SCATTER-SPEC/ALGORITHM、R3-SORT-PATTERNS/MERGE、R3-SDK-PROPOSAL/TOPK、R3-HISTOGRAM、R3-COMPACTION。源码观察、以下数学推导与待测性能分开；已安装 CANN 9 的 dav-2201 API 可用性不由 arch35 源码保证。
+源码观察、以下数学推导与待测性能分开；已安装 CANN 9 的 dav-2201 API 可用性不由 arch35 源码保证。
 
 ## K-SCAN-HIERARCHY
 
@@ -8,13 +8,13 @@ inclusive scan 为 y[j]=Σ(i≤j)x[i]，exclusive 少含当前项，reverse 改�
 
 每块可用对数层数的树式扫描；一层读取上一层的值，不能不加证明地将同一向量的原地异步 Add 当作顺序标量循环。Hillis–Steele 以 d=1,2,4… 更新 next[j]=old[j]+(j≥d?old[j-d]:0)，ping-pong 可直接表达依赖；工作量 O(n log n)，并非所有长度最快。Sklansky/Blelloch 改变工作和同步结构，依然需尾部中性元与层间可见性。
 
-层级扫描改变 FP32 加法结合顺序；实数等价不是逐位等价，保留原容差并测消去/长行。块总和应来自相同块扫描的最后有效项，padding 不得改变定义。行数足够时按行分核避免全局 carry；长行且行数少时分块增加并行，但计入局部结果、总和、carry 的读写与全部启动。来源 R3-SDK-SCAN 的 2201 CumSum 采用转置/逐轴加法；头文件有算法枚举不意味着该架构会执行 Sklansky。
+层级扫描改变 FP32 加法结合顺序；实数等价不是逐位等价，保留原容差并测消去/长行。块总和应来自相同块扫描的最后有效项，padding 不得改变定义。行数足够时按行分核避免全局 carry；长行且行数少时分块增加并行，但计入局部结果、总和、carry 的读写与全部启动。2201 CumSum 采用转置/逐轴加法；头文件有算法枚举不意味着该架构会执行 Sklansky。
 
 ## K-INDEX-OWNERSHIP
 
 row gather 读取 x[index[i],:] 写 y[i,:]。保持输出 i 的顺序，重复 index 是合法重复读取；其只读复用与 scatter 的写冲突不同。批量搬连续列可减少标量访问；同一 owner 重用行或连续源带时才适合驻留。index 乱序不允许把 y 按 source index 重排。INT64 全局索引和乘法不能无界缩成 uint32；本地 Gather 的 uint32 offset 是 UB 字节地址偏移，先证明落在已装载局部区间。
 
-row scatter-add 先完整初始化 y=x，再对所有 i 累加 updates[i,:] 到 y[index[i],:]。重复目标的普通读改写并行执行会丢更新。合法选择包括：目标行唯一 owner 按原 i 顺序聚合；按键分组后局部归约再原子合并；独立 partial 后由唯一 owner 完整归并。局部无冲突不等于核间无冲突。初始 x 只能计一次，未更新的行也必须输出。重新结合或原子顺序允许与否由数值契约决定；“deterministic”源码中的量化方案不能据名称复制到 FP32 契约。来源 R3-SCATTER-ALGORITHM 仅用于分组/同步骨架，arch35 寄存器操作和量化不适用于当前 2201 默认路径。
+row scatter-add 先完整初始化 y=x，再对所有 i 累加 updates[i,:] 到 y[index[i],:]。重复目标的普通读改写并行执行会丢更新。合法选择包括：目标行唯一 owner 按原 i 顺序聚合；按键分组后局部归约再原子合并；独立 partial 后由唯一 owner 完整归并。局部无冲突不等于核间无冲突。初始 x 只能计一次，未更新的行也必须输出。重新结合或原子顺序允许与否由数值契约决定；“deterministic”源码中的量化方案不能据名称复制到 FP32 契约。已有 sorted scatter 算法仅用于分组/同步骨架，其 arch35 寄存器操作和量化不适用于当前 2201 默认路径。
 
 ## K-SELECT-MERGE
 

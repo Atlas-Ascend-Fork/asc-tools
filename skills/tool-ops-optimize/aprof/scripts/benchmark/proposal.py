@@ -48,8 +48,7 @@ def verify_generation(binding, snapshot, task_sha256, source_d, source_c):
         "skill snapshot mismatch",
     )
     snapshot_dir = Path(receipt["skill_snapshot"])
-    manifest = controller.verify_release(snapshot_dir)
-    dpo_dir = controller.release_skill_dir(snapshot_dir, manifest) / "dpo"
+    dpo_dir = controller.release_skill_dir(snapshot_dir) / "dpo"
     require(
         receipt["public_task_sha256"] == task_sha256
         and receipt["baseline_sha256"] == source_d
@@ -119,7 +118,6 @@ def propose(
     import run_task as controller
 
     release = controller.RELEASE
-    frozen = controller.verify_release(release)
     root = ram_path(output)
     require(
         not resume and not root.exists(),
@@ -130,9 +128,7 @@ def propose(
     result = {
         **binding,
         "status": "inputs_pending",
-        "release_version": frozen.get("version", frozen["aggregate_sha256"]),
         "snapshot_sha256": controller.identity(release),
-        "release_aggregate_sha256": frozen["aggregate_sha256"],
         "optimization_iteration": iteration,
         "candidate": str(root / "candidate"),
         "model": model,

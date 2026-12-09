@@ -1,6 +1,6 @@
 # D-ATTENTION-RAGGED
 
-适用：带 softmax 加权和的完整 attention，以及由长度/形状数组描述的独立矩阵或分段任务。先读 [K-ATTENTION-RAGGED](../../../../mental-model/knowledge/attention-and-ragged.md)。来源为该页所列 R3-FA 与 R3-GMM；知识已来源审读，当前快照实战待验。
+适用：带 softmax 加权和的完整 attention，以及由长度/形状数组描述的独立矩阵或分段任务。先读 [K-ATTENTION-RAGGED](../../../../mental-model/knowledge/attention-and-ragged.md)。知识已来源审读，当前快照实战待验。
 
 | 当前 execution 特征 | 机制假设与区分观测 | 反例与交接 |
 | --- | --- | --- |

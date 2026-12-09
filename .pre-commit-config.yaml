@@ -8,8 +8,6 @@ ci:
 
 repos:
   # pre-commit 基础检查
-  # skills/tool-ops-optimize/aprof/ 是 release.json 冻结载荷（逐文件 SHA-256 + 聚合哈希），
-  # 任何改写都会让 aprof-payload 校验失败，故排除所有格式化类钩子。
   - repo: https://gitcode.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
     hooks:
@@ -72,13 +70,3 @@ repos:
         exclude: ^skills/tool-ops-optimize/aprof/scripts/correctness/vendor/LICENSE$
         stages: [pre-commit]
         verbose: true
-
-  # Verify the package that tool-ops-optimize loads.
-  - repo: local
-    hooks:
-      - id: aprof-payload
-        name: Verify AProf package hashes
-        entry: python3 -B skills/tool-ops-optimize/aprof/scripts/run_task.py verify-release
-        language: system
-        files: ^skills/tool-ops-optimize/(?:aprof/|release\.json$)
-        pass_filenames: false

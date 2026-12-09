@@ -6,7 +6,7 @@
 
 workspace 至少包含实际分块的 FP32 dgamma partial；每段H尾补0但不计入均值分母H，按真实B/H有效长度。单行、H不整除、B跨核、gamma极值、抵消与重复运行验证清零/状态边。公式按固定 ops-nn 文档/ST 实现复核，见 [3.7 来源账本](../../../references/implementation-audit.md)；其他归一化轴或 dtype 契约需重新推导。O 核验时给 P 两条归约的 owner、容量与完整 launch 成本，不能只回答“可用 ReduceSum”。
 
-适用 CANN 9.0.0/2201；实现 [A-STATISTICS-FUSION](../../parallel-planning/actions/statistics-fusion.md)。[来源表](../../../mental-model/knowledge/sources-round2.json) 与 [统计公式](../../../mental-model/knowledge/statistics-and-fusion.md) 是正文的一部分。
+适用 CANN 9.0.0/2201；实现 [A-STATISTICS-FUSION](../../parallel-planning/actions/statistics-fusion.md)。[统计公式](../../../mental-model/knowledge/statistics-and-fusion.md) 是正文的一部分。
 
 ## O-STAT-UB
 
@@ -14,7 +14,7 @@ workspace 至少包含实际分块的 FP32 dgamma partial；每段H尾补0但不
 
 每个归约尾部填归约单位元：sum/square 为 0，max 为适合任务语义的 -inf/最小值。若 DMA 不保证尾部 padding，就不能假定初始化在 DMA 后仍有效；必要时等 DMA 完成再处理真实有效末尾到向量对齐末尾。padding 不计入统计分母。V→S 读取归约标量、S→V 使用标量写入、MTE2→V/S 消费输入、V→MTE3 输出等依赖分别遵守当前 API 的事件要求，不能只放一个 PIPE_V barrier 替代跨引擎同步。
 
-数值路径按契约选择最小足够的图：本地向量 ReduceSum 是候选，额外补偿层、每层 barrier 和标量归并都有真实成本；仅因“更稳定”就无条件增加补偿树没有依据。严格容差、动态范围和消减反例可能需要中心化/Welford/补偿；完整数值检查决定，不能降低容差。来源 R2-LAYERNORM、R2-WELFORD；向量调用与尾部约束同时见 [O-VECTOR-MEMORY](vector-memory.md)。
+数值路径按契约选择最小足够的图：本地向量 ReduceSum 是候选，额外补偿层、每层 barrier 和标量归并都有真实成本；仅因“更稳定”就无条件增加补偿树没有依据。严格容差、动态范围和消减反例可能需要中心化/Welford/补偿；完整数值检查决定，不能降低容差。向量调用与尾部约束同时见 [O-VECTOR-MEMORY](vector-memory.md)。
 
 ## O-SOFTMAX
 

@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// Original teaching code using public AscendC APIs; see references/vector-layout-sources.json.
-// Contract and validation status: references/vector-layout-examples.md.
+// Original teaching code using public AscendC APIs; see references/vector-layout-examples.md.
+// Source and license: this repository's skills/tool-ops-optimize/aprof; provenance lists are not shipped.
 #pragma once
 #include "kernel_operator.h"
 

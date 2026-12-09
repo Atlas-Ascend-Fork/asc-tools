@@ -3,11 +3,11 @@
 本目录由 `tool-ops-optimize` 入口调用 AProf。技能以共享任务模型串联诊断、并行规划、优化实施和验证反馈。规划知识包含 Matmul 分区、ScatterAdd 索引更新与 AddRMSNorm 提前加载的候选比较方法。
 
 - [仓库技能入口](SKILL.md)调用 [AProf 技能](aprof/SKILL.md)。
-- [交付校验清单](release.json)记录 `aprof/` 中的文件和 SHA-256。安装时保留整个 `tool-ops-optimize/` 目录。
+- 安装时保留整个 `tool-ops-optimize/` 目录。
 
 ## 加载 skill
 
-在支持按路径加载技能的宿主中使用仓库的 `SKILL.md`。在 Linux 上，可从本目录运行下列命令安装到 Codex，再输入 `$tool-ops-optimize`。符号链接保留了技能文件和校验清单的相对位置。
+在支持按路径加载技能的宿主中使用仓库的 `SKILL.md`。在 Linux 上，可从本目录运行下列命令安装到 Codex，再输入 `$tool-ops-optimize`。符号链接保留了技能文件的相对路径结构。
 
 ```bash
 TOOL_OPS_OPTIMIZE="$(pwd -P)"
@@ -39,7 +39,7 @@ ln -sT "$TOOL_OPS_OPTIMIZE" "$HOME/.agents/skills/tool-ops-optimize"
 
 ```bash
 APROF_SKILL="$(pwd -P)/aprof"
-python3 -B "$APROF_SKILL/scripts/run_task.py" verify-release
+python3 -B "$APROF_SKILL/scripts/run_task.py" --help
 python3 -B "$APROF_SKILL/scripts/dpo_flow.py" --help
 python3 -B "$APROF_SKILL/scripts/host_controller.py" --help
 ```
@@ -47,6 +47,5 @@ python3 -B "$APROF_SKILL/scripts/host_controller.py" --help
 ## 来源与授权
 
 本技能（AProf）的优化流程、共享任务模型和规划知识维护于本仓库 `skills/tool-ops-optimize/`。
-[交付校验清单](release.json)记录了 `aprof/` 下全部文件及内容 SHA-256，供安装与交付校验。
 算子正确性工具中的输入生成器、参考实现和比较器来自 [CANN-Bench](https://gitcode.com/cann/cann-bench)，
 [第三方清单](aprof/scripts/correctness/vendor/MANIFEST.json)记录了来源提交、原版文件校验值及接入版校验值。

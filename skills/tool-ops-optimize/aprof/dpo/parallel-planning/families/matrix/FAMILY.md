@@ -22,7 +22,7 @@ GEMV 可按多个输出共享同一输入向量，连续 DMA 矩阵行/列后向
 
 ## P-GROUPED-WORK
 
-多个矩阵共享一次调用时，先按各组的输出 tile 数与 K 工作量分配全局工作，不能默认一组一核。R2-CATLASS-GROUPED 在一组完成后按 `(startCore+groupTileCount)%coreNum` 旋转下一组起始核，避免每组尾块都落到相同核；各组的 layout、实际大小和 GM offset 仍单独维护。该方法只平衡 tile 计数，组间 K 差异大时不保证工作量均衡。持久循环减少启动，增加每核元数据和调度开销；动态任务队列只在实际同步/原子能力和任务许可明确时考虑，不以“persistent”名称证明有效。
+多个矩阵共享一次调用时，先按各组的输出 tile 数与 K 工作量分配全局工作，不能默认一组一核。已有 grouped 实现在一组完成后按 `(startCore+groupTileCount)%coreNum` 旋转下一组起始核，避免每组尾块都落到相同核；各组的 layout、实际大小和 GM offset 仍单独维护。该方法只平衡 tile 计数，组间 K 差异大时不保证工作量均衡。持久循环减少启动，增加每核元数据和调度开销；动态任务队列只在实际同步/原子能力和任务许可明确时考虑，不以“persistent”名称证明有效。
 
 ## P-EPILOGUE
 

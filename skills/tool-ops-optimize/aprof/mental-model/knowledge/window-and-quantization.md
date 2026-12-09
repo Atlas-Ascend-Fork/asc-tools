@@ -1,6 +1,6 @@
 # K-WINDOW-QUANT：窗口覆盖与参数复用
 
-适用：有限 FP32 NCHW AvgPool2d、ND 静态 INT8 量化以及动态量化的条件推导；CANN 9.0.0/2201。来源见 [R2 来源表](sources-round2.json)，实际任务语义优先，材料未证明当前候选性能。
+适用：有限 FP32 NCHW AvgPool2d、ND 静态 INT8 量化以及动态量化的条件推导；CANN 9.0.0/2201。实际任务语义优先，材料未证明当前候选性能。
 
 ## K-WINDOW-HALO
 
@@ -8,16 +8,16 @@
 
 输出 tile 大小 (Th,Tw) 时，无 dilation 的输入覆盖上界为 ((Th-1)*sH+kH)×((Tw-1)*sW+kW)，再与有效输入范围相交。相邻窗口复用 halo；加载一次输入矩形供多个输出消费，或保留滚动行缓冲，均可避免每个输出重读整个窗口。大 stride、很小 tile、大 kernel 或多边缘场景可能使保留成本高于节省。NCHW 的 W 连续，NHWC 的 C 连续，不能照搬索引和 DMA。
 
-来源 R2-POOL-API、R2-POOL-HOST、R2-POOL-WINDOW、R2-POOL-NORMAL 支持上述边界及 tile 复用。Conv/im2col 对照：有 dilation 时有效 kernel 跨度是 (k-1)*d+1，显式 GM 展开最多带来 output_positions*kH*kW*C 的中间量；L1→L0 的硬件 img2col 可在适用类型/布局下避免全量 GM 展开，但要核对 stride、pad、dilation、通道与对齐。R2-IM2COL-PARAMS/IMPL 显示 2201 底层参数和路径，不证明任意卷积可直接套用，也不为没有 dilation 参数的 AvgPool2d 增加语义。
+上述边界及 tile 复用按池化契约处理。Conv/im2col 对照：有 dilation 时有效 kernel 跨度是 (k-1)*d+1，显式 GM 展开最多带来 output_positions*kH*kW*C 的中间量；L1→L0 的硬件 img2col 可在适用类型/布局下避免全量 GM 展开，但要核对 stride、pad、dilation、通道与对齐。2201 底层参数和路径不证明任意卷积可直接套用，也不为没有 dilation 参数的 AvgPool2d 增加语义。
 
 ## K-QUANT-SEMANTICS
 
 本组静态量化来源的公式是 round(x*scale+offset)，sqrtMode 为 true 时是 round((x*scale)*scale+offset)，并按目标整数范围饱和。不能假定所有名为 scale 的参数都是除数。per-tensor、per-channel/axis、per-token 的索引与驻留作用域分别确定；一维 scale 的长度须等于指定轴或为 1，而不是任意展平周期。
 
-整数输出对半整数附近的舍入、饱和边界很敏感。nearest-even、away-from-zero、floor、ceil、trunc 不可互换。先转 FP16 再 round 可造成双重舍入；FMA 也可能改变 multiply 后 add 的舍入点。来源 R2-QUANT-REFERENCE 使用 FP32 multiply/add、指定 round、clip 到 [-128,127] 后转 int8；它有外部依赖和其他 dtype 分支，只是读过的数值参考，不是本任务 oracle。R2-QUANT-CAST 在当前 SDK 用 FP32→INT32 的指定舍入，再经 half 转 int8，说明需核对实际 API 支持及中间范围。
+整数输出对半整数附近的舍入、饱和边界很敏感。nearest-even、away-from-zero、floor、ceil、trunc 不可互换。先转 FP16 再 round 可造成双重舍入；FMA 也可能改变 multiply 后 add 的舍入点。读过的量化参考使用 FP32 multiply/add、指定 round、clip 到 [-128,127] 后转 int8；它有外部依赖和其他 dtype 分支，只是读过的数值参考，不是本任务 oracle。当前 SDK 的 cast 用 FP32→INT32 的指定舍入，再经 half 转 int8，说明需核对实际 API 支持及中间范围。
 
-相同 scale/offset tile 被多行消费时，先加载参数、内层循环处理多行、最后释放参数；这是复用机会，不能把 per-token 的不同参数当作跨行不变量。容量包括 FP32 输入/中间转换、参数、输出和全部 queue 副本。来源 R2-QUANT-RESIDENT 展示先列块后行块的组织。
+相同 scale/offset tile 被多行消费时，先加载参数、内层循环处理多行、最后释放参数；这是复用机会，不能把 per-token 的不同参数当作跨行不变量。容量包括 FP32 输入/中间转换、参数、输出和全部 queue 副本。已有实现展示先列块后行块的组织。
 
-动态量化需额外 max(abs(x*smooth)) 统计及输出 scale；常见公式 scale_out=max_abs/dtypeMax、q=round(value/scale_out)，所以实际量化 multiplier 与输出 scale 互为倒数。全部零、极小范围、无 smooth 情况必须由任务定义；R2-DYNAMIC-IMPL 所读路径直接除 max_abs，没有显式零分支，不能据此断言全零行结果。保持原输入或重读以完成最终 q，并保留 scale 输出。FP8/FP4/INT4 的硬件和 packing 限制单独判断，本条不默认支持。
+动态量化需额外 max(abs(x*smooth)) 统计及输出 scale；常见公式 scale_out=max_abs/dtypeMax、q=round(value/scale_out)，所以实际量化 multiplier 与输出 scale 互为倒数。全部零、极小范围、无 smooth 情况必须由任务定义；所读动态实现路径直接除 max_abs，没有显式零分支，不能据此断言全零行结果。保持原输入或重读以完成最终 q，并保留 scale 输出。FP8/FP4/INT4 的硬件和 packing 限制单独判断，本条不默认支持。
 
 路径：[D](../../dpo/diagnosis/families/window-and-quantization/FAMILY.md) → [P](../../dpo/parallel-planning/families/window-and-quantization/FAMILY.md) → [Action](../../dpo/parallel-planning/actions/window-and-quantization.md) → [O](../../dpo/optimization/techniques/window-and-quantization.md)。未知：具体 tile 的成本平衡、API 极端值转换和未声明格式，必须保留待验状态。

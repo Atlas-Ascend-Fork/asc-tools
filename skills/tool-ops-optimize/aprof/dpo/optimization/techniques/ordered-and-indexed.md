@@ -1,6 +1,6 @@
 # O-ORDERED-INDEXED
 
-来源身份见 [R3 来源表](../../../mental-model/knowledge/sources-round3.json)，语义公式见 [K](../../../mental-model/knowledge/ordered-and-indexed.md)。落实 [A-ORDERED-INDEXED](../../parallel-planning/actions/ordered-and-indexed.md)；保留已正确的当前源码/封装，只改 Action 所需关系。
+语义公式见 [K](../../../mental-model/knowledge/ordered-and-indexed.md)。落实 [A-ORDERED-INDEXED](../../parallel-planning/actions/ordered-and-indexed.md)；保留已正确的当前源码/封装，只改 Action 所需关系。
 
 ## O-SCAN-2201
 

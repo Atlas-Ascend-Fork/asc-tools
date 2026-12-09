@@ -1,6 +1,6 @@
 # O-ATTENTION-RAGGED
 
-来源：R3-CATLASS-FA-TILING/KERNEL/ONLINE/RESCALE、R3-FA-MODEL/DESIGN、R3-GMM-KERNEL，精确身份见 [来源表](../../../mental-model/knowledge/sources-round3.json)。CATLASS 读取的是 Atlas A2 示例；不把 arch35/950 的寄存器 API 或跨核 mode 带到 2201。用于落实 [A-ATTENTION-RAGGED](../../parallel-planning/actions/attention-and-ragged.md)。
+CATLASS 读取的是 Atlas A2 示例；不把 arch35/950 的寄存器 API 或跨核 mode 带到 2201。用于落实 [A-ATTENTION-RAGGED](../../parallel-planning/actions/attention-and-ragged.md)。
 
 P 定案前可用本条与 [矩阵 API](matrix-api-recipes.md)、[槽位与驻留](residency-pipeline.md) 核实资源/数值可行性。新增来源与当前验证范围见 [3.7 核验账本](../../../references/implementation-audit.md)。以下公式是通用算法说明，不要求替换任务原有数学契约。
 

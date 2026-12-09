@@ -1,6 +1,6 @@
 # D-REGULAR-VECTOR：逐元素、广播、布局与归约
 
-前提与来源：[K-VECTOR-RESOURCES](../../../../mental-model/knowledge/vector-resources.md)。本条由 CB-ELEWISE、CB-COPY、CB-BUFFER、CB-SCALAR、CB-BROADCAST、CB-REDUCE 及对应 SDK 源码形成；无通用收益保证。
+前提与来源：[K-VECTOR-RESOURCES](../../../../mental-model/knowledge/vector-resources.md)。本条由对应 SDK 源码与材料形成；无通用收益保证。
 
 | 当前 execution 特征 | 问题与判别 | 竞争解释/反例 | 交给 P 的对象 |
 |---|---|---|---|
