@@ -89,7 +89,7 @@ def main() -> int:
 
     if args.list or (not args.family and not args.kind):
         if not gaps.get("gaps"):
-            print("（无缺口记录）")
+            print("(no gap records)")
             return 0
         print(f"{'family':<14} {'kind':<16} {'count':>5}  first_seen   last_seen")
         for g in sorted(gaps["gaps"], key=lambda g: -g.get("count", 0)):
@@ -100,13 +100,13 @@ def main() -> int:
         return 0
 
     if not args.family or not args.kind:
-        print("ERROR: 需要 --family 与 --kind（或 --list）", file=sys.stderr)
+        print("ERROR: --family and --kind are required (or --list)", file=sys.stderr)
         return 1
     if args.kind not in KNOWN_KINDS:
         # 不拒绝：新类型是正常演进，但 stderr 提示核对（防拼写错误把计数写进错误桶）
         print(
-            f"WARN: kind {args.kind!r} 不在已知四类 {KNOWN_KINDS}——若是新类型忽略本提示；"
-            f"若是笔误请改正后重跑（写错桶会稀释排产信号）",
+            f"WARN: kind {args.kind!r} is not one of the four known kinds {KNOWN_KINDS} -- ignore this if it is"
+            f" a new kind; if it is a typo, fix it and rerun (a wrong bucket dilutes the scheduling signal)",
             file=sys.stderr,
         )
 
@@ -129,7 +129,7 @@ def main() -> int:
             "notes": [],
         }
         gaps["gaps"].append(entry)
-        print(f"[new] {args.family}/{args.kind} 条目登记")
+        print(f"[new] {args.family}/{args.kind} entry registered")
     else:
         print(f"[hit] {args.family}/{args.kind}")
     entry["count"] = entry.get("count", 0) + 1
@@ -137,7 +137,7 @@ def main() -> int:
     if args.note:
         entry.setdefault("notes", []).append(f"{today} {args.note}")
     save_gaps(gaps)
-    print(f"count={entry['count']}  → {GAPS_PATH}")
+    print(f"count={entry['count']}  -> {GAPS_PATH}")
     return 0
 
 

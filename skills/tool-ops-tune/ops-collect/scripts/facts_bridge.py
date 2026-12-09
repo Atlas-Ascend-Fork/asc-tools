@@ -425,7 +425,9 @@ def extract_from_db(db_path: Path, kernel_name: str | None) -> dict:
                 ).fetchall()
             }
             if "task_time" not in tables:
-                return {"error": f"task_time 表不存在（表集合 {sorted(tables)[:8]}）"}
+                return {
+                    "error": f"task_time table not found (tables: {sorted(tables)[:8]})"
+                }
             rows = db.execute(
                 "SELECT task_type, duration_time FROM task_time"
             ).fetchall()
@@ -442,13 +444,13 @@ def extract_from_db(db_path: Path, kernel_name: str | None) -> dict:
             if calc:
                 out["task_duration_us"] = round(sum(calc) / len(calc) / 1000.0, 2)
                 out["task_count"] = len(calc)
-                out["unit_note"] = "duration_time(ns)→us"
+                out["unit_note"] = "duration_time(ns) -> us"
             else:
-                out["error"] = "无 AI Core 计算类 task 行"
+                out["error"] = "no AI Core compute task rows"
         finally:
             db.close()
     except Exception as e:  # noqa: BLE001 —— DB 损坏/表结构漂移：missing 降级不崩
-        out = {"error": f"sqlite 读取失败：{e}"}
+        out = {"error": f"sqlite read failed: {e}"}
     return out
 
 
@@ -474,9 +476,9 @@ def csv_missing_reason(
         names = sorted({str(row.get("Op Name") or "").strip() for row in rows})
         if any(names):
             if kernel_name and kernel_name not in names:
-                return f"--kernel-name {kernel_name!r} 不在 CSV Op Name 集合中（实际：{names}）"
+                return f"--kernel-name {kernel_name!r} is not in the CSV Op Name set (actual: {names})"
             if not kernel_name and len(names) > 1:
-                return f"多个 kernel（{names}）且未指定 --kernel-name，不产出混采标量"
+                return f"multiple kernels ({names}) and no --kernel-name given; mixed-collection scalars are not produced"
     return fallback
 
 
@@ -532,7 +534,7 @@ def soc_gm_bw_gbps(
     """解析 GM 峰值带宽：优先 SKU 精确值，缺省用 reference（带溯源说明）。"""
     block = soc_spec.get("socs", {}).get(soc)
     if not block:
-        return None, f"soc-spec 无 {soc} 条目"
+        return None, f"soc-spec has no entry for {soc}"
     if sku:
         for s in block.get("skus", []):
             if s.get("sku") == sku:
@@ -540,9 +542,9 @@ def soc_gm_bw_gbps(
                 break
     ref = block.get("reference", {}).get("gm_bw_gbps", {})
     v = ref.get("value")
-    note = f"reference {v} GB/s（{ref.get('source', '?')}）"
+    note = f"reference {v} GB/s ({ref.get('source', '?')})"
     if not ref.get("verified", True):
-        note += " 🟡 未实测标定"
+        note += " (not calibrated by measurement)"
     return v, note
 
 
@@ -611,12 +613,12 @@ def main() -> int:
     else:
         # 路径不存在（拼错）：fail loud——不静默上移到 parent 的 rglob
         print(
-            f"ERROR: --manifest 路径不存在（文件或目录）: {manifest_path}",
+            f"ERROR: --manifest path does not exist (file or directory): {manifest_path}",
             file=sys.stderr,
         )
         return 1
     if not root.is_dir():
-        print(f"ERROR: 产物根目录不存在: {root}", file=sys.stderr)
+        print(f"ERROR: artifact root directory does not exist: {root}", file=sys.stderr)
         return 1
     # manifest 本体只做合法性校验（坏 JSON 应 fail loud）；产物定位走 root rglob
     if manifest_path.is_file():
@@ -637,8 +639,8 @@ def main() -> int:
             # npu-compute 目录无 DB（旧版 .npu-rep / --no-pack 无 sqlite 环境）：
             # 如实降级 CSV 通道并注记（DB 增益见 SKILL.md csv_to_db 升级路径）
             print(
-                "[warn] npu-compute 目录未见 summary.db——DB 通道降级 CSV（旧版报告可用"
-                " csv_to_db.py 升级为 DB 格式）",
+                "[warn] no summary.db in the npu-compute directory -- DB channel degraded to CSV (older reports can be"
+                " upgraded to DB format with csv_to_db.py)",
                 file=sys.stderr,
             )
 
@@ -691,8 +693,8 @@ def main() -> int:
                 "reason": csv_missing_reason(
                     csv_path,
                     args.kernel_name,
-                    f"列不存在或全空（DB 候选 {db_cols} / CSV 候选 {csv_cols[:3]}…，"
-                    f"表 {table}，CSV {csv_path}）",
+                    f"column missing or all-empty (DB candidates {db_cols} / CSV candidates {csv_cols[:3]}...,"
+                    f" table {table}, CSV {csv_path})",
                 ),
             }
         )
@@ -706,7 +708,9 @@ def main() -> int:
     ):
         """提取一个标量；失败记 missing（补采闭环 skipped[].missing 的真源）。"""
         if metric_csv is None or not Path(metric_csv).exists():
-            missing.append({"metric": name, "reason": f"产物缺失（{metric_csv}）"})
+            missing.append(
+                {"metric": name, "reason": f"artifact missing ({metric_csv})"}
+            )
             return
         val, n = extract_from_csv(Path(metric_csv), cols, args.kernel_name, agg)
         if val is None:
@@ -716,7 +720,7 @@ def main() -> int:
                     "reason": csv_missing_reason(
                         metric_csv,
                         args.kernel_name,
-                        f"列不存在或全空（候选列 {cols}，文件 {metric_csv}）",
+                        f"column missing or all-empty (candidate columns {cols}, file {metric_csv})",
                     ),
                 }
             )
@@ -724,7 +728,12 @@ def main() -> int:
         if transform:
             val = transform(val)
             if val is None:
-                missing.append({"metric": name, "reason": "换算失败（除零/缺失依赖）"})
+                missing.append(
+                    {
+                        "metric": name,
+                        "reason": "conversion failed (division by zero / missing dependency)",
+                    }
+                )
                 return
         scalars[name] = round(val, 2)
         sources[name] = str(metric_csv)
@@ -757,7 +766,7 @@ def main() -> int:
             l2c_csv,
             L2_HIT_COLS + L2_HIT_COLS_NPUCOMPUTE,
             "l2_hit_rate",
-            note_csv="（npu-compute 无 total 列时 read_hit_rate 口径补位）",
+            note_csv=" (read_hit_rate caliber fallback when npu-compute has no total column)",
         )
         bridge_db_first(
             "ArithmeticUtilization",
@@ -781,9 +790,7 @@ def main() -> int:
                 )
                 if v is not None:
                     v = v  # 分量和口径
-                    note_cflt = (
-                        "（stu+ldu+sfu 分量均值和口径——npu-compute 无 total 列）"
-                    )
+                    note_cflt = " (mean of stu+ldu+sfu components -- npu-compute has no total column)"
                 else:
                     note_cflt = None
             else:
@@ -801,8 +808,8 @@ def main() -> int:
                 missing.append(
                     {
                         "metric": "vec_total_cflt_ratio",
-                        "reason": "ResourceConflictRatio 无 total 及分项冲突列"
-                        f"（候选 {VEC_CFLT_COLS} / {VEC_CFLT_PART_COLS}）",
+                        "reason": "ResourceConflictRatio has no total or per-component conflict column"
+                        f" (candidates {VEC_CFLT_COLS} / {VEC_CFLT_PART_COLS})",
                     }
                 )
         else:
@@ -815,9 +822,7 @@ def main() -> int:
                         Path(rcr_csv), [VEC_CFLT_PART_COLS], args.kernel_name
                     )
                     if v is not None:
-                        note_cflt = (
-                            "（stu+ldu+sfu 分量均值和口径——npu-compute 无 total 列）"
-                        )
+                        note_cflt = " (mean of stu+ldu+sfu components -- npu-compute has no total column)"
                 if v is not None:
                     if v <= 1.5:
                         v = v * 100
@@ -830,8 +835,8 @@ def main() -> int:
                             "reason": csv_missing_reason(
                                 rcr_csv,
                                 args.kernel_name,
-                                "ResourceConflictRatio 无 total 及分项冲突列"
-                                f"（候选 {VEC_CFLT_COLS} / {VEC_CFLT_PART_COLS}）",
+                                "ResourceConflictRatio has no total or per-component conflict column"
+                                f" (candidates {VEC_CFLT_COLS} / {VEC_CFLT_PART_COLS})",
                             ),
                         }
                     )
@@ -839,7 +844,7 @@ def main() -> int:
                 missing.append(
                     {
                         "metric": "vec_total_cflt_ratio",
-                        "reason": f"产物缺失（{rcr_csv}）",
+                        "reason": f"artifact missing ({rcr_csv})",
                     }
                 )
         # task_duration_us / block_dim：Summary.jsonl OpInfoSummary（无 OpBasicInfo）
@@ -857,15 +862,15 @@ def main() -> int:
                 missing.append(
                     {
                         "metric": "task_duration_us",
-                        "reason": "OpInfoSummary Task Duration(us) 为 null/缺失"
-                        "（多 kernel 报告形态——逐 op 拆子报告，逐个解包判定）",
+                        "reason": "OpInfoSummary Task Duration(us) is null/missing"
+                        " (multi-kernel report form -- split per-op sub-reports and unpack each)",
                     }
                 )
         else:
             missing.append(
                 {
                     "metric": "task_duration_us",
-                    "reason": "Summary.jsonl OpInfoSummary 缺失（npu-compute 通道）",
+                    "reason": "Summary.jsonl OpInfoSummary missing (npu-compute channel)",
                 }
             )
         # top_stall_pct：PcSampling（DB 独有）——L0_STALL_DOMINANT 的生产者
@@ -874,16 +879,16 @@ def main() -> int:
             if pcs:
                 scalars["top_stall_pct"] = pcs["top_stall_pct"]
                 sources["top_stall_pct"] = (
-                    f"{npu_db_path}::PcSampling（DB 独有数据源；CSV 通道不存在该指标；"
-                    "⚠ 双口径指标：与 trace_bubble 的 cannsim 空泡归因同名不同义，"
-                    "L0_STALL_DOMINANT 阈值按本口径标定——trace 口径输入勿混比）"
+                    f"{npu_db_path}::PcSampling (DB-only data source; the CSV channel has no such metric;"
+                    " WARNING dual-caliber metric: same name but different meaning from trace_bubble's cannsim bubble attribution;"
+                    " the L0_STALL_DOMINANT threshold is calibrated on this caliber -- do not cross-compare trace-caliber input)"
                 )
             else:
                 missing.append(
                     {
                         "metric": "top_stall_pct",
-                        "reason": "summary.db 无 PcSampling 表/空表"
-                        "（未选 PmSampling Section 或 SIMD 算子无 SIMT 采样）",
+                        "reason": "summary.db has no PcSampling table / empty table"
+                        " (PmSampling Section not selected, or the SIMD operator has no SIMT sampling)",
                     }
                 )
     else:
@@ -944,8 +949,8 @@ def main() -> int:
                 missing.append(
                     {
                         "metric": "task_duration_us",
-                        "reason": f"OpBasicInfo 含多个 Op Name（{sorted(op_names)}）且未指定 "
-                        "--kernel-name：不产出张冠李戴标量，请补 --kernel-name 重跑",
+                        "reason": f"OpBasicInfo has multiple Op Names ({sorted(op_names)}) and no "
+                        "--kernel-name was given: refusing to produce a mismatched scalar; rerun with --kernel-name",
                     }
                 )
                 rows = []
@@ -971,12 +976,12 @@ def main() -> int:
                 missing.append(
                     {
                         "metric": "task_duration_us",
-                        "reason": "OpBasicInfo 无匹配行（kernel 过滤后为空）",
+                        "reason": "OpBasicInfo has no matching row (empty after kernel filtering)",
                     }
                 )
         else:
             missing.append(
-                {"metric": "task_duration_us", "reason": "OpBasicInfo.csv 缺失"}
+                {"metric": "task_duration_us", "reason": "OpBasicInfo.csv missing"}
             )
 
     # ---- P1-6 DB 双源：OpBasicInfo 缺失时 sqlite 补位 task_duration_us ----
@@ -994,23 +999,23 @@ def main() -> int:
             # --kernel-name 时拒绝 DB 补位——不产出跨 kernel 平均标量
             if args.kernel_name:
                 db_out = {
-                    "error": "指定 --kernel-name 时 DB 源不可过滤（无 kernel 名维度）"
+                    "error": "DB source cannot be filtered when --kernel-name is given (no kernel-name dimension)"
                 }
             else:
                 db_out = extract_from_db(db_path, args.kernel_name)
             if "task_duration_us" in db_out:
                 scalars["task_duration_us"] = db_out["task_duration_us"]
                 sources["task_duration_us"] = (
-                    f"{db_path}（sqlite 双源·DB 口径：task 级时长 ≠ op_summary 的"
-                    f" op 级 Task Duration 聚合，禁止混比；task_count={db_out.get('task_count')}，"
-                    f"{db_out.get('unit_note', '')}）"
+                    f"{db_path} (sqlite dual source, DB caliber: task-level duration != op_summary's"
+                    f" op-level Task Duration aggregate; do not cross-compare; task_count={db_out.get('task_count')},"
+                    f" {db_out.get('unit_note', '')})"
                 )
             elif args.kernel_name:
                 missing.append(
                     {
                         "metric": "task_duration_us",
-                        "reason": "DB 双源不产出（指定 --kernel-name 时 DB 无 kernel 名维度不可过滤）："
-                        f"{db_out.get('error', '—')}",
+                        "reason": "DB dual source skipped (DB has no kernel-name dimension to filter on when --kernel-name is given): "
+                        f"{db_out.get('error', '-')}",
                     }
                 )
             else:
@@ -1018,7 +1023,9 @@ def main() -> int:
                     (m for m in missing if m["metric"] == "task_duration_us"), None
                 )
                 if prev:
-                    prev["reason"] += f"；DB 双源亦失败（{db_out.get('error', '—')}）"
+                    prev["reason"] += (
+                        f"; DB dual source also failed ({db_out.get('error', '-')})"
+                    )
 
     # ---- physical_cores（soc-spec reference；调用方可用 --scalar 覆写为 SKU 精确值）----
     # 口径：verdict 的 row_count 是「活跃子块行数」（time_metrics_from_rows 不滤
@@ -1058,16 +1065,16 @@ def main() -> int:
     # cube 行集 → 分母取 AIC 数（与活跃 Cube 行同维）；其余（vector/不可判）→ AIV 数
     use_cores = ref_cores if (row_kind == "cube" and ref_cores) else vec_cores
     use_label = (
-        "AIC（cube 行集同维）"
+        "AIC (same dimension as the cube row set)"
         if row_kind == "cube"
-        else "AIV（Vec 行集同维；不可判时的默认）"
+        else "AIV (same dimension as the Vec row set; default when undecidable)"
     )
     if use_cores:
         scalars["physical_cores"] = float(use_cores)
         sources["physical_cores"] = (
-            f"soc-spec:{args.soc} reference（{vec_cores} AIV / "
-            f"{ref_cores} AIC；行集核型={row_kind or '不可判'} → 取 {use_label}；"
-            f"按实际 SKU 覆写可得精确值）"
+            f"soc-spec:{args.soc} reference ({vec_cores} AIV / "
+            f"{ref_cores} AIC; row-set core kind={row_kind or 'undecidable'} -> using {use_label};"
+            f" override with the actual SKU for an exact value)"
         )
 
     # ---- verdict --scalar 串 ----
@@ -1080,9 +1087,9 @@ def main() -> int:
         "kernel_name": args.kernel_name,
         "gm_bw_gbps": bw_gbps,
         "gm_bw_source": bw_note,
-        "db_dual_source": "sqlite 备位 task_duration_us（CSV OpBasicInfo 缺失时启用；--no-db 关闭）"
+        "db_dual_source": "sqlite fallback task_duration_us (used when CSV OpBasicInfo is missing; disabled by --no-db)"
         if str(sources.get("task_duration_us", "")).endswith(".db")
-        or "（sqlite 双源" in str(sources.get("task_duration_us", ""))
+        or "(sqlite dual source" in str(sources.get("task_duration_us", ""))
         else None,
         "npucompute_db": str(npu_db_path) if npu_db_path else None,
         "pcsampling": pcs_out,
@@ -1091,8 +1098,8 @@ def main() -> int:
         "sources": sources,
         "missing": missing,
         "next": (
-            f"喂判定引擎：python3 ../../ops-verdict/scripts/verdict.py "
-            f"--rules <规则包> --csv <PipeUtilization.csv> --soc {args.soc} "
+            f"Feed the verdict engine: python3 ../../ops-verdict/scripts/verdict.py "
+            f"--rules <rules-pack> --csv <PipeUtilization.csv> --soc {args.soc} "
             f"--scalar {scalar_str} -o verdict.json"
         ),
     }
@@ -1102,16 +1109,16 @@ def main() -> int:
         out.write_text(
             json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-        print(f"→ {out}")
+        print(f"-> {out}")
     if args.print_scalar:
         # 管道模式：stdout 只有裸 --scalar 串（human 摘要走 stderr，不污染管道）
         print(scalar_str)
     else:
         print(f"scalars: {scalar_str}")
     for m in missing:
-        print(f"  ⚠ missing: {m['metric']} — {m['reason']}", file=sys.stderr)
+        print(f"  WARNING missing: {m['metric']} - {m['reason']}", file=sys.stderr)
     if not args.print_scalar:
-        print(f"下一步：{result['next']}")
+        print(f"Next: {result['next']}")
     return 0
 
 

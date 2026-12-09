@@ -47,11 +47,11 @@ usage() {
 require_option_value() {
   local opt="$1" argc="$2" val="${3:-}" allow_dash="${4:-false}"
   if [[ "$argc" -lt 2 || -z "$val" ]]; then
-    echo "ERROR: $opt 缺少参数值" >&2
+    echo "ERROR: $opt requires a value" >&2
     usage
   fi
   if [[ "$allow_dash" != "true" && "$val" == -* ]]; then
-    echo "ERROR: $opt 缺少参数值（紧跟选项 ${val}）" >&2
+    echo "ERROR: $opt requires a value (option ${val} follows it)" >&2
     usage
   fi
 }
@@ -65,15 +65,15 @@ while [[ $# -gt 0 ]]; do
     --cores) require_option_value "$1" "$#" "${2:-}"; CORES="$2"; shift 2 ;;
     --timeout)
       require_option_value "$1" "$#" "${2:-}"
-      [[ "$2" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: --timeout 必须为正整数: $2" >&2; exit 1; }
+      [[ "$2" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: --timeout must be a positive integer: $2" >&2; exit 1; }
       TIMEOUT="$2"; shift 2 ;;
     -h|--help) usage ;;
     *) echo "unknown arg: $1" >&2; usage ;;
   esac
 done
 
-[[ -x "$EXE" || -f "$EXE" ]] || { echo "ERROR: --exe 不存在或不可执行: $EXE" >&2; exit 1; }
-[[ -n "$SOC_VERSION" ]] || { echo "ERROR: --soc-version 必填（仿真目标芯片，如 Ascend950）" >&2; exit 1; }
+[[ -x "$EXE" || -f "$EXE" ]] || { echo "ERROR: --exe does not exist or is not executable: $EXE" >&2; exit 1; }
+[[ -n "$SOC_VERSION" ]] || { echo "ERROR: --soc-version is required (simulation target chip, e.g. Ascend950)" >&2; exit 1; }
 
 # ---- 工具探测（cannsim 是 python 入口，PATH 或 CANN python 路径均可）----
 CANNBIN=""
@@ -82,8 +82,8 @@ if command -v cannsim >/dev/null 2>&1; then
 elif [[ -n "${ASCEND_HOME_PATH:-}" && -x "${ASCEND_HOME_PATH}/bin/cannsim" ]]; then
   CANNBIN="${ASCEND_HOME_PATH}/bin/cannsim"
 else
-  echo "ERROR: cannsim 不可用。检查 CANN 安装（simulation 组件）与 source set_env.sh。" >&2
-  echo "       cannsim 仅 A5 单卡 AI Core 仿真；MC²/HCCL 不支持（tool-routing 决策树④）。" >&2
+  echo "ERROR: cannsim is not available. Check the CANN installation (simulation component) and source set_env.sh." >&2
+  echo "       cannsim only simulates a single A5 AI Core; MC2/HCCL is not supported (tool-routing decision tree 4)." >&2
   exit 1
 fi
 echo "[probe] cannsim: $CANNBIN"
@@ -91,7 +91,7 @@ echo "[probe] cannsim: $CANNBIN"
 mkdir -p "$OUTPUT"
 MANIFEST="$OUTPUT/collection_manifest.json"
 if [[ -f "$MANIFEST" ]]; then
-  echo "ERROR: $MANIFEST 已存在 —— 该目录只允许解析，禁止重复采集（与上板同款闸门）。" >&2
+  echo "ERROR: $MANIFEST already exists -- this directory is parse-only; re-collection is forbidden (same gate as on-board)." >&2
   exit 2
 fi
 
@@ -101,7 +101,7 @@ record_block() {  # name status path note
 }
 
 # ---- cannsim record（精度+性能仿真，-g 顺带生成 report）----
-echo "[sim] cannsim record（soc=$SOC_VERSION）…"
+echo "[sim] cannsim record (soc=$SOC_VERSION)..."
 if timeout "$TIMEOUT" "$CANNBIN" record "$EXE" -s "$SOC_VERSION" -o "$OUTPUT" -g \
      ${EXE_ARGS:+-u "$EXE_ARGS"} > "$OUTPUT/cannsim_record.log" 2>&1; then
   # cannsim 输出目录形态：{output}/cannsim_<timestamp>_<appname>/
@@ -111,15 +111,15 @@ if timeout "$TIMEOUT" "$CANNBIN" record "$EXE" -s "$SOC_VERSION" -o "$OUTPUT" -g
             | sort -r | head -1 || true)
   if [[ -n "${SIM_DIR:-}" && -d "$SIM_DIR/report" ]]; then
     record_block "cannsim_record" ok "$SIM_DIR" "soc=$SOC_VERSION args=${EXE_ARGS:-<none>}"
-    record_block "cannsim_report" ok "$SIM_DIR/report" "trace_core*.json（Chrome Trace Format）"
+    record_block "cannsim_report" ok "$SIM_DIR/report" "trace_core*.json (Chrome Trace Format)"
   else
     record_block "cannsim_record" partial "$OUTPUT" \
-      "record 退出 0 但未发现 cannsim_*/report 目录（检查 cannsim_record.log）"
+      "record exited 0 but no cannsim_*/report directory found (check cannsim_record.log)"
   fi
 else
   rc=$?
   record_block "cannsim_record" failed "$OUTPUT" \
-    "cannsim record 退出非 0（rc=$rc），日志: $OUTPUT/cannsim_record.log"
+    "cannsim record exited non-zero (rc=$rc), log: $OUTPUT/cannsim_record.log"
 fi
 
 # ---- manifest 落盘（mode=sim；与上板同构，下游 facts_bridge/verdict 同链消费）----
@@ -142,8 +142,8 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
     f.write("\n")
 PYEOF
 
-echo "[done] manifest → $MANIFEST"
-echo "下一步："
-echo "  1. 空泡/重叠度分析：python3 ../ops-verdict/scripts/trace_bubble.py --trace <report>/trace_core0.json"
-echo "  2. 仿真口径快照：snapshot.py --mode sim --timing-method sim"
-echo "  3. 注意：sim 数字与上板数字禁止混比（snapshot HARD 口径；timing_method=sim 专用）"
+echo "[done] manifest -> $MANIFEST"
+echo "Next steps:"
+echo "  1. Bubble/overlap analysis: python3 ../ops-verdict/scripts/trace_bubble.py --trace <report>/trace_core0.json"
+echo "  2. Simulation-caliber snapshot: snapshot.py --mode sim --timing-method sim"
+echo "  3. Note: simulation and on-board numbers must not be compared (snapshot HARD caliber; timing_method=sim only)"

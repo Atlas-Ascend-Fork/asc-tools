@@ -74,7 +74,7 @@ def load_soc_caps(soc: str, soc_spec_path: Path) -> dict:
     spec = yaml.safe_load(Path(soc_spec_path).read_text(encoding="utf-8"))
     block = spec.get("socs", {}).get(soc)
     if not block:
-        raise SystemExit(f"ERROR: soc-spec 无 {soc} 条目（{soc_spec_path}）")
+        raise SystemExit(f"ERROR: soc-spec has no entry for {soc} ({soc_spec_path})")
     buf = block.get("buffer", {})
     ref = block.get("reference", {})
     return {
@@ -114,18 +114,22 @@ def prune(candidate: dict, ctx: dict) -> tuple[list[str], list[str]]:
     # ④ 对齐约束：分形对齐 16 是 Cube 硬约束（剪枝）；512B 对齐是搬运推荐态（警告）
     for k in ("long_m", "short_m"):
         if candidate[k] % FRACTAL_ALIGN != 0:
-            reasons.append(f"④ {k}={candidate[k]} 不满足分形对齐 {FRACTAL_ALIGN}")
+            reasons.append(
+                f"4) {k}={candidate[k]} violates fractal alignment {FRACTAL_ALIGN}"
+            )
     if candidate["long_m"] % ctx["elem_align_512b"] != 0:
         warns.append(
-            f"长块 M={candidate['long_m']} 非 512B 对齐粒度"
-            f"（{ctx['elem_align_512b']} 元素）——搬运效率推荐态，DataCopyPad 场景可接受"
+            f"long block M={candidate['long_m']} is not on the 512B alignment granularity"
+            f" ({ctx['elem_align_512b']} elements) -- recommended for transfer efficiency; acceptable under DataCopyPad"
         )
     if candidate["short_m"] % ctx["elem_align_512b"] != 0:
         warns.append(
-            f"短块 M={candidate['short_m']} 非 512B 对齐粒度——同上，记录不剪枝"
+            f"short block M={candidate['short_m']} is not on the 512B alignment granularity -- same as above; record only, no prune"
         )
     if ctx["base_n"] % FRACTAL_ALIGN != 0 or ctx["base_k"] % FRACTAL_ALIGN != 0:
-        reasons.append("④ baseN/baseK 未分形对齐（输入参数问题）")
+        reasons.append(
+            "4) baseN/baseK not fractally aligned (an input-parameter issue)"
+        )
 
     # ② L1/L0 容量：A/B tile + 双 buffer 不超预算（元素 × dtype 字节 × buffer 份数）
     elem_bytes = ctx["elem_bytes"]
@@ -135,29 +139,29 @@ def prune(candidate: dict, ctx: dict) -> tuple[list[str], list[str]]:
     l1_use_kb = (a_kb + b_kb) * buf_num
     if l1_use_kb > ctx["l1_kb"]:
         reasons.append(
-            f"② L1 超预算：({a_kb:.0f}+{b_kb:.0f})×{buf_num} = {l1_use_kb:.0f}KB"
+            f"2) L1 over budget: ({a_kb:.0f}+{b_kb:.0f})x{buf_num} = {l1_use_kb:.0f}KB"
             f" > {ctx['l1_kb']}KB"
         )
     l0a_use_kb = candidate["long_m"] * ctx["base_k"] * elem_bytes / 1024
     l0b_use_kb = ctx["base_n"] * ctx["base_k"] * elem_bytes / 1024
     if l0a_use_kb > ctx["l0a_kb"]:
-        reasons.append(f"② L0A 超预算：{l0a_use_kb:.0f}KB > {ctx['l0a_kb']}KB")
+        reasons.append(f"2) L0A over budget: {l0a_use_kb:.0f}KB > {ctx['l0a_kb']}KB")
     if l0b_use_kb > ctx["l0b_kb"]:
-        reasons.append(f"② L0B 超预算：{l0b_use_kb:.0f}KB > {ctx['l0b_kb']}KB")
+        reasons.append(f"2) L0B over budget: {l0b_use_kb:.0f}KB > {ctx['l0b_kb']}KB")
     l0c_use_kb = candidate["long_m"] * ctx["base_n"] * elem_bytes / 1024
     if l0c_use_kb > ctx["l0c_kb"]:
-        reasons.append(f"② L0C 超预算：{l0c_use_kb:.0f}KB > {ctx['l0c_kb']}KB")
+        reasons.append(f"2) L0C over budget: {l0c_use_kb:.0f}KB > {ctx['l0c_kb']}KB")
 
     # ① 核利用率：候选覆盖块数（长+短块要占满核）不下降
     if candidate["blocks_total"] < ctx["current_blocks"]:
         reasons.append(
-            f"① 核覆盖下降：候选块数 {candidate['blocks_total']}"
-            f" < 当前 {ctx['current_blocks']}"
+            f"1) core coverage drops: candidate block count {candidate['blocks_total']}"
+            f" < current {ctx['current_blocks']}"
         )
     if candidate["blocks_total"] < ctx["used_core_num"]:
         reasons.append(
-            f"① 块数 < usedCoreNum（{candidate['blocks_total']}"
-            f" < {ctx['used_core_num']}）：有空闲核"
+            f"1) block count < usedCoreNum ({candidate['blocks_total']}"
+            f" < {ctx['used_core_num']}): idle cores remain"
         )
 
     # ③ 膨胀下界：短块膨胀（补齐对齐引入的冗余计算）+ 排布浪费 ≤ 掩盖收益
@@ -168,9 +172,9 @@ def prune(candidate: dict, ctx: dict) -> tuple[list[str], list[str]]:
     )
     if inflate_pct > ctx["max_inflation_pct"]:
         reasons.append(
-            f"③ 膨胀 {inflate_pct:.1f}% > 上限 {ctx['max_inflation_pct']}%"
-            f"（对齐冗余 {candidate.get('inflation_pct', 0):.1f}% + "
-            f"尾部浪费 {candidate.get('tail_waste_pct', 0):.1f}%）"
+            f"3) inflation {inflate_pct:.1f}% > the {ctx['max_inflation_pct']}% cap"
+            f" (alignment overhead {candidate.get('inflation_pct', 0):.1f}% + "
+            f" tail waste {candidate.get('tail_waste_pct', 0):.1f}%)"
         )
     return reasons, warns
 
@@ -343,20 +347,20 @@ def main() -> int:
         out.write_text(
             json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-        print(f"→ {out}")
+        print(f"-> {out}")
     print(
-        f"MC² 配平搜索：R={args.r_value} ρ={rho:.2f} → 探索 {len(space)} / "
-        f"通过 {len(candidates)} / 剪枝 {len(pruned)}，Top-{len(top)}："
+        f"MC2 balancing search: R={args.r_value} rho={rho:.2f} -> explored {len(space)} / "
+        f"passed {len(candidates)} / pruned {len(pruned)}, Top-{len(top)}:"
     )
     for c in top:
         print(
-            f"  {c['variant']}: 长块×{c['long_blocks']} + 短块×{c['short_blocks']}"
-            f" = {c['blocks_total']} 块，膨胀 {c['inflation_pct'] + c['tail_waste_pct']:.1f}%，"
-            f"L1 {c['capacity_kb']['l1']}KB"
+            f"  {c['variant']}: long blocks x{c['long_blocks']} + short blocks x{c['short_blocks']}"
+            f" = {c['blocks_total']} blocks, inflation {c['inflation_pct'] + c['tail_waste_pct']:.1f}%,"
+            f" L1 {c['capacity_kb']['l1']}KB"
         )
     if not top:
         print(
-            "  （无候选通过四剪枝——检查 TilingData/R 输入或放宽 --max-inflation-pct）",
+            "  (no candidate passed the four prunes -- check the TilingData/R inputs or relax --max-inflation-pct)",
             file=sys.stderr,
         )
         return 1

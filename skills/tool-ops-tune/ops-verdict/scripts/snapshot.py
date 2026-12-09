@@ -190,17 +190,17 @@ def main() -> int:
     out.write_text(
         json.dumps(snap, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
-    print(f"snapshot → {out}")
+    print(f"snapshot -> {out}")
     if args.precision == "fail":
         print(
-            "⚠ 精度门禁未通过：本快照禁止用于性能结论"
-            "（delta_compare 将 exit 2 拒绝生成对比）",
+            "WARNING: precision gate not passed -- this snapshot must not be used for performance conclusions"
+            " (delta_compare will exit 2 and refuse to produce a comparison)",
             file=sys.stderr,
         )
     elif args.precision == "unverified":
         print(
-            "⚠ 精度未验证（collect 占位哨兵）：本快照可参与比较，"
-            "但 delta_compare 将把结论降级为 PROVISIONAL（精度未验证）",
+            "WARNING: precision unverified (collect placeholder sentinel) -- this snapshot may take part in comparisons,"
+            " but delta_compare will downgrade the conclusion to PROVISIONAL (precision unverified)",
             file=sys.stderr,
         )
     return 0

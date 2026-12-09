@@ -370,13 +370,13 @@ def main() -> int:
 
     data_dir = Path(args.dir)
     if not data_dir.is_dir():
-        print(f"ERROR: --dir 不是目录: {data_dir}", file=sys.stderr)
+        print(f"ERROR: --dir is not a directory: {data_dir}", file=sys.stderr)
         return 1
     if not (data_dir / f"{args.table}.csv").exists():
         print(
-            f"ERROR: 目录缺 {args.table}.csv（非 7 组 Section 解包形态——PmSampling 专项报告"
-            "（如 verify_pipeline_pm.npu-rep）只有 summary.db/objdump，无 Section CSV；"
-            "PcSampling 的消费链走 facts_bridge --db，不经本基准）: {data_dir}",
+            f"ERROR: directory lacks {args.table}.csv (not a 7-Section unpack layout -- PmSampling-specific reports"
+            " (e.g. verify_pipeline_pm.npu-rep) carry only summary.db/objdump and no Section CSV;"
+            " the PcSampling consumption chain goes through facts_bridge --db, not this benchmark): {data_dir}",
             file=sys.stderr,
         )
         return 1
@@ -401,7 +401,10 @@ def main() -> int:
             text=True,
         )
         if p.returncode != 0:
-            print(f"ERROR: csv_to_db 构造失败: {p.stderr.strip()}", file=sys.stderr)
+            print(
+                f"ERROR: csv_to_db construction failed: {p.stderr.strip()}",
+                file=sys.stderr,
+            )
             return 1
         built = True
 
@@ -533,11 +536,11 @@ def main() -> int:
 
     if not report["all_equivalent"]:
         print(
-            "ERROR: 等价性断言失败——双通道数值不一致，转换器或查询实现有 bug，禁止引用本数字",
+            "ERROR: equivalence assertion failed -- dual-channel values disagree; the converter or query implementation has a bug; do not cite these numbers",
             file=sys.stderr,
         )
         return 1
-    print("[gate] 等价性全过（W1-W3 双通道数值一致）")
+    print("[gate] equivalence fully passed (W1-W3 dual-channel values agree)")
     return 0
 
 

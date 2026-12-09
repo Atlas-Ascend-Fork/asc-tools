@@ -43,24 +43,25 @@ def main() -> int:
     rows = re.findall(r"^\|\s*([a-z0-9_]+)\s*\|[^|]+\|[^|]+\|\s*(\d+)\s*\|", text, re.M)
     if not rows:
         print(
-            "ERROR: SKILL.md 族表未解析出「模板数」列（表结构变化？）", file=sys.stderr
+            "ERROR: SKILL.md family table has no usable template-count column (table structure changed?)",
+            file=sys.stderr,
         )
         return 1
     failed = []
     for family, declared in rows:
         actual = actual_template_count(family)
         mark = "OK" if int(declared) == actual else "MISMATCH"
-        print(f"[{mark}] {family}: 表={declared} 实测={actual}")
+        print(f"[{mark}] {family}: table={declared} measured={actual}")
         if mark == "MISMATCH":
             failed.append(family)
     if failed:
         print(
-            f"\n族表模板数与实测不一致：{', '.join(failed)} —— 模板路由第一跳数据失真，"
-            f"请更新 SKILL.md 族表",
+            f"\nFamily-table template counts disagree with measurement: {', '.join(failed)} -- the first"
+            f" hop of template routing is distorted; update the SKILL.md family table",
             file=sys.stderr,
         )
         return 1
-    print(f"\n{len(rows)} 族模板数全部与实测一致")
+    print(f"\nAll {len(rows)} family template counts agree with measurement")
     return 0
 
 

@@ -52,13 +52,13 @@ def load_entries(paths: list[str]) -> list[dict]:
         data = json.loads(Path(p).read_text(encoding="utf-8"))
         if data.get("schema") != "opstune.calibration/1.0":
             print(
-                f"WARN: {p} schema != opstune.calibration/1.0，仍按字段尽力解析",
+                f"WARN: {p} schema != opstune.calibration/1.0; best-effort parsing by field",
                 file=sys.stderr,
             )
         for e in data.get("entries", []):
             if not e.get("mechanism") or not e.get("bound_rule"):
                 print(
-                    f"WARN: {p} 存在缺 mechanism/bound_rule 的条目，跳过: {e}",
+                    f"WARN: {p} has entries missing mechanism/bound_rule; skipped: {e}",
                     file=sys.stderr,
                 )
                 continue
@@ -120,7 +120,7 @@ def main() -> int:
 
     entries = load_entries(args.inputs)
     if not entries:
-        print("ERROR: 无有效条目（检查 calibration_data.json）", file=sys.stderr)
+        print("ERROR: no valid entries (check calibration_data.json)", file=sys.stderr)
         return 1
 
     # 噪声带内条目无方向信息，不进聚合（io-contracts 纪律：带内不判收益/劣化）
@@ -128,7 +128,8 @@ def main() -> int:
     skipped_band = len(entries) - len(usable)
     if skipped_band:
         print(
-            f"NOTE: {skipped_band} 条噪声带内/无 verdict 条目不进聚合", file=sys.stderr
+            f"NOTE: {skipped_band} in-noise-band / no-verdict entries are excluded from aggregation",
+            file=sys.stderr,
         )
 
     groups: dict[str, list[dict]] = {}
@@ -241,7 +242,9 @@ def main() -> int:
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(md) + "\n", encoding="utf-8")
-    print(f"calibration report → {out}（{len(groups)} 组 / {len(usable)} 轮）")
+    print(
+        f"calibration report -> {out} ({len(groups)} group(s) / {len(usable)} round(s))"
+    )
     return 0
 
 

@@ -66,7 +66,10 @@ def main() -> int:
     ap.add_argument("--output", required=True, help="结果 JSON 路径（由调用方指定）")
     args = ap.parse_args()
     if args.repeat < 3:
-        print("ERROR: repeat >= 3（稳态采样下限，ops-collect 计时口径表）", flush=True)
+        print(
+            "ERROR: repeat >= 3 (steady-state sampling floor; see the ops-collect timing caliber table)",
+            flush=True,
+        )
         return 1
 
     import torch  # noqa: F401  （模板运行环境：torch + torch_npu）
@@ -118,10 +121,10 @@ def main() -> int:
     )
     print(
         f"kernel_avg_us(p50)={p50:.3f}  p95={p95:.3f}  max={mx:.3f}"
-        f"  (warmup={args.warmup} repeat={args.repeat} × {args.launch_per_round} launch)"
+        f"  (warmup={args.warmup} repeat={args.repeat} x {args.launch_per_round} launch)"
     )
     print(
-        f"→ {out}（喂 snapshot.py：--kernel-avg-us {p50:.3f} --timing-method event ...）"
+        f"-> {out} (feed snapshot.py: --kernel-avg-us {p50:.3f} --timing-method event ...)"
     )
     return 0
 

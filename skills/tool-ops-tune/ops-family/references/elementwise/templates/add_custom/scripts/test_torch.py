@@ -34,8 +34,8 @@ SO_NAME = os.environ.get("OP_SO_NAME")
 OP_NAME = os.environ.get("OP_NAME")
 if not SO_NAME or not OP_NAME:
     print(
-        "ERROR: 请设置环境变量 OP_SO_NAME（.so 库名，与 CMakeLists.txt target 一致）"
-        "与 OP_NAME（算子注册名，与 register.cpp 一致）",
+        "ERROR: set the environment variables OP_SO_NAME (the .so library name, matching the CMakeLists.txt"
+        " target) and OP_NAME (the operator registration name, matching register.cpp)",
         file=sys.stderr,
     )
     sys.exit(1)

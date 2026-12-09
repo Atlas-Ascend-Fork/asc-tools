@@ -100,8 +100,8 @@ def load_db_rows(db_path: str, table: str) -> list[dict]:
         }
         if table not in tables:
             raise SystemExit(
-                f"ERROR: summary.db 无表 {table}（表集合 {sorted(tables)}）。"
-                f"检查 --db-table 或改喂 Section CSV（--csv）。"
+                f"ERROR: summary.db has no table {table} (tables: {sorted(tables)})."
+                f"Check --db-table or feed a Section CSV instead (--csv)."
             )
         units = {}
         if "FieldUnitMap" in tables:
@@ -418,7 +418,7 @@ def eval_rule(
         return {
             "rule_id": rid,
             "status": "SKIPPED",
-            "reason": f"disabled by routing rule ({rid} 被上层路由禁用)",
+            "reason": f"disabled by routing rule ({rid} disabled by a higher-layer route)",
         }
 
     missing = required_metrics_present(rule, facts, scalars)
@@ -426,7 +426,7 @@ def eval_rule(
         return {
             "rule_id": rid,
             "status": "SKIPPED",
-            "reason": f"REQUIRED 指标缺失: {', '.join(missing)}（绑定契约：未采集不判定）",
+            "reason": f"REQUIRED metric missing: {', '.join(missing)} (binding contract: no collection, no verdict)",
             "missing": missing,
         }
 
@@ -440,7 +440,7 @@ def eval_rule(
         return {
             "rule_id": rid,
             "status": "INSUFFICIENT_DATA",
-            "reason": "条件求值证据不足（存在 None 分支）",
+            "reason": "insufficient evidence to evaluate the condition (a None branch exists)",
             "missing_optional": optional_missing,
         }
     if not result:
@@ -510,7 +510,8 @@ def _counter_evidence(rule, facts, metrics_spec, scalars) -> list:
             out.append(
                 {
                     "id": ce["id"],
-                    "note": ce["note"] + "（反证指标缺失，未评估）",
+                    "note": ce["note"]
+                    + " (counter-evidence metric missing; not evaluated)",
                     "unevaluated": True,
                 }
             )
@@ -608,8 +609,8 @@ def validate_rules_pack(
         undeclared = refs - known
         if undeclared:
             errs.append(
-                f"[V1] {rid}: 引用了未声明指标 {sorted(undeclared)}"
-                f"（词汇表 + derived 白名单均无；rule-schema.md：未声明引用=配置错误）"
+                f"[V1] {rid}: references undeclared metric(s) {sorted(undeclared)}"
+                f" (absent from both the vocabulary and the derived whitelist; rule-schema.md: an undeclared reference is a configuration error)"
             )
         # V4 optional 不进 condition
         opt = set(rule.get("metrics_optional", []))
@@ -617,14 +618,14 @@ def validate_rules_pack(
         bad_opt = opt & cond_refs
         if bad_opt:
             errs.append(
-                f"[V4] {rid}: optional 指标 {sorted(bad_opt)} 出现在 condition 中"
-                f"（optional 仅用于反证；condition 引用必须 required，缺失即 INSUFFICIENT_DATA）"
+                f"[V4] {rid}: optional metric(s) {sorted(bad_opt)} appear in the condition"
+                f" (optional metrics are for counter-evidence only; condition references must be required, or a miss is INSUFFICIENT_DATA)"
             )
         # V1b REQUIRED 引用同样校验（防拼写错误）
         req_undeclared = set(rule.get("metrics_required", [])) - known
         if req_undeclared:
             errs.append(
-                f"[V1] {rid}: metrics_required 含未声明指标 {sorted(req_undeclared)}"
+                f"[V1] {rid}: metrics_required contains undeclared metric(s) {sorted(req_undeclared)}"
             )
         # V2 路由目标存在。on_hit 支持两种形态（rule-schema.md）：
         #   位置式列表 [disable_rule, <rule_id>]（首元素为动作名，第二元素为目标）
@@ -643,7 +644,7 @@ def validate_rules_pack(
         for target in targets:
             if target not in ids:
                 errs.append(
-                    f"[V2] {rid}: routing.on_hit 禁用了不存在的规则 {target}（悬空路由）"
+                    f"[V2] {rid}: routing.on_hit disables a nonexistent rule {target} (dangling route)"
                 )
 
     # V3 同指标区间无重叠（档位类判定）
@@ -685,8 +686,8 @@ def validate_rules_pack(
             lo2, hi2, id2 = bands[i + 1]
             if hi1 is not None and lo2 is not None and hi1 > lo2:
                 errs.append(
-                    f"[V3] 指标 {m} 档位区间重叠：{id1}({lo1},{hi1}) 与 "
-                    f"{id2}({lo2},{hi2})（同一值可双命中，机制方向可能矛盾）"
+                    f"[V3] metric {m} band intervals overlap: {id1}({lo1},{hi1}) and "
+                    f"{id2}({lo2},{hi2}) (one value can hit both; the mechanism directions may conflict)"
                 )
     return errs
 
@@ -739,16 +740,22 @@ def headline_and_verdict(
         if not evaluated:
             # 没有任何规则被完整评估（全部因指标缺失跳过）→ 证据不足，不判 NEAR_LIMIT
             return (
-                "证据不足，无法判定：全部规则因 REQUIRED 指标缺失被跳过（绑定契约：未采集不判定）",
+                "Insufficient evidence to judge: every rule was skipped for missing REQUIRED"
+                " metrics (binding contract: no collection, no verdict)",
                 "INSUFFICIENT_DATA",
-                ["按 skipped[].missing 提示补采指标后重跑 verdict.py"],
+                [
+                    "Collect the metrics listed in skipped[].missing, then rerun verdict.py"
+                ],
             )
         # 「未命中任何规则」≠「接近上限」：前者是「该换更深的指标」，后者是「该收手」
         # ——拆分为独立 verdict 值 NO_BOUND_FOUND（schema 1.1）
         return (
-            "未命中任何瓶颈规则（各 pipe 占比均衡且低于判定线）",
+            "No bottleneck rule hit (pipe shares are balanced and below the decision lines)",
             "NO_BOUND_FOUND",
-            ["评估是否已达性能目标；如仍需提升，采集 L0 源码级指标做深度分析"],
+            [
+                "Check whether the performance target is already met; if more is needed,"
+                " collect L0 source-level metrics for deeper analysis"
+            ],
         )
     order = {"critical": 0, "moderate": 1, "light": 2}
     conf = {"high": 0, "medium": 1, "low": 2}
@@ -759,8 +766,8 @@ def headline_and_verdict(
         )
     )
     top = hits[0]
-    headline = f"{top['name']}（{top['severity']}）" + (
-        f"；另有 {len(hits) - 1} 项命中" if len(hits) > 1 else ""
+    headline = f"{top['name']} ({top['severity']})" + (
+        f"; {len(hits) - 1} more hit(s)" if len(hits) > 1 else ""
     )
     # 接近上限判定（数据驱动阈值）：唯一 critical+high 命中且其 speedup 上界 ≤ 阈值
     # → NEAR_LIMIT 提示（阈值 = 全部 critical+high 规则上界的 min，见 near_limit_threshold）
@@ -777,14 +784,18 @@ def headline_and_verdict(
             headline,
             "NEAR_LIMIT",
             [
-                f"唯一瓶颈已接近理论上限（预估收益上界 {top['speedup_range'][1]}x，"
-                f"阈值 {threshold}x 由规则集 critical+high 上界派生），确认标尺后再投入"
+                f"The only bottleneck is near its theoretical ceiling (estimated gain ceiling"
+                f" {top['speedup_range'][1]}x; the {threshold}x threshold is derived from the rule set's"
+                f" critical+high upper bounds). Confirm the yardstick before investing"
             ],
         )
     return (
         headline,
         "NEEDS_OPTIMIZATION",
-        [f"按 speedup_range 排序实施机制：{h['rule_id']}" for h in hits[:3]],
+        [
+            f"Implement mechanisms in speedup_range order: {h['rule_id']}"
+            for h in hits[:3]
+        ],
     )
 
 
@@ -840,7 +851,7 @@ def main() -> int:
                     # INSUFFICIENT/SKIPPED 降级），不进 facts 参与比较——
                     # 字符串进比较会 TypeError 崩溃）
                     print(
-                        f"WARN: 标量 {k.strip()}={v!r} 非数值，按缺失处理（不参与判定）",
+                        f"WARN: scalar {k.strip()}={v!r} is not numeric; treated as missing (excluded from the verdict)",
                         file=sys.stderr,
                     )
                     scalars[k.strip()] = None
@@ -858,18 +869,18 @@ def main() -> int:
 
     if args.csv and args.db:
         print(
-            "ERROR: --csv 与 --db 互斥（同一指标源选一个输入形态）",
+            "ERROR: --csv and --db are mutually exclusive (pick one input form per metric source)",
             file=sys.stderr,
         )
         return 1
     if args.db:
         if not Path(args.db).exists():
-            print(f"ERROR: --db 文件不存在: {args.db}", file=sys.stderr)
+            print(f"ERROR: --db file does not exist: {args.db}", file=sys.stderr)
             return 1
         rows = load_db_rows(args.db, args.db_table)
         print(
-            f"[db] {args.db}::{args.db_table}：{len(rows)} 行（DB 通道；列名按"
-            f" FieldUnitMap 还原单位后缀）",
+            f"[db] {args.db}::{args.db_table}: {len(rows)} rows (DB channel; column names restore"
+            f" their unit suffixes via FieldUnitMap)",
             file=sys.stderr,
         )
     else:
@@ -882,23 +893,24 @@ def main() -> int:
         available = ", ".join(sorted(kernel_groups))
         if not args.kernel_name:
             print(
-                f"ERROR: CSV 含 {len(kernel_groups)} 个 kernel（Op Name 多值：{available}）。"
-                "全行 mean/max 是跨 kernel 平均，判定无意义——请用 --kernel-name 指定目标 kernel"
-                "（多 kernel 程序逐 kernel 判定），或改喂单 kernel 导出的 CSV。",
+                f"ERROR: the CSV contains {len(kernel_groups)} kernels (multiple Op Name values: {available})."
+                "A whole-row mean/max is a cross-kernel average and the verdict would be meaningless -- use"
+                " --kernel-name to name the target kernel (verdict each kernel of a multi-kernel program)"
+                " or feed a CSV exported for a single kernel.",
                 file=sys.stderr,
             )
             return 4
         if args.kernel_name not in kernel_groups:
             print(
-                f"ERROR: --kernel-name {args.kernel_name!r} 不在 CSV Op Name 集合中"
-                f"（实际：{available}）。检查 kernel 名拼写或去掉过滤重采。",
+                f"ERROR: --kernel-name {args.kernel_name!r} is not in the CSV Op Name set"
+                f" (actual: {available}). Check the kernel name spelling or re-collect without the filter.",
                 file=sys.stderr,
             )
             return 4
         rows = kernel_groups[args.kernel_name]
         print(
-            f"[kernel] 按 Op Name={args.kernel_name} 过滤：{len(rows)} 行"
-            f"（共 {sum(len(v) for v in kernel_groups.values())} 行）",
+            f"[kernel] filtered by Op Name={args.kernel_name}: {len(rows)} rows"
+            f" (of {sum(len(v) for v in kernel_groups.values())} total)",
             file=sys.stderr,
         )
     all_findings, all_skipped = [], []
@@ -932,7 +944,10 @@ def main() -> int:
         errs = validate_rules_pack(pack, rf, all_ids=rule_universe)
         load_errors.extend(f"{Path(rf).name}: {e}" for e in errs)
     if load_errors:
-        print("ERROR: 规则包加载校验失败（配置错误，拒绝求值）：", file=sys.stderr)
+        print(
+            "ERROR: rules-pack load validation failed (configuration error; refusing to evaluate):",
+            file=sys.stderr,
+        )
         for e in load_errors:
             print(f"  {e}", file=sys.stderr)
         return 3
@@ -943,7 +958,7 @@ def main() -> int:
                 {
                     "rule_id": f"pack:{Path(rf).stem}",
                     "status": "SKIPPED",
-                    "reason": f"规则包 soc 域 {pack['soc']} 不含 {soc}",
+                    "reason": f"rules pack soc domain {pack['soc']} does not include {soc}",
                 }
             )
             continue
@@ -1051,8 +1066,8 @@ def main() -> int:
     if watches:
         # watch 档进 recommended_next（判定书与终端同源）
         next_steps.append(
-            f"watch 档灰度输出：{', '.join(rid for rid, _ in watches)}"
-            f"（指标已具备优化价值但未达判定线，可低成本先行）"
+            f"Watch-tier output: {', '.join(rid for rid, _ in watches)}"
+            f" (metrics show optimization value but are below the decision line; low-cost early work allowed)"
         )
 
     out = {
@@ -1089,10 +1104,11 @@ def main() -> int:
     print(f"verdict: {verdict}  |  {headline}")
     if dual_caliber_scalars:
         print(
-            "WARN: 双口径标量 " + ", ".join(dual_caliber_scalars) + " ——"
-            " top_stall_pct 有两个生产者（PcSampling 上板采样 / cannsim trace 空泡归因），"
-            "同名 --scalar 后到者覆盖先到者；L0_STALL_DOMINANT 阈值按 PcSampling 口径标定，"
-            "trace 口径输入请先确认可比性",
+            "WARN: dual-caliber scalar " + ", ".join(dual_caliber_scalars) + " --"
+            " top_stall_pct has two producers (PcSampling on-board sampling / cannsim trace bubble"
+            " attribution); a later same-name --scalar overwrites the earlier one. The L0_STALL_DOMINANT"
+            " threshold is calibrated on the PcSampling caliber -- confirm comparability before feeding"
+            " trace-caliber input",
             file=sys.stderr,
         )
     for f in all_findings:
@@ -1102,15 +1118,15 @@ def main() -> int:
                 f"(est {f.get('speedup_range')})  evidence: {f['evidence']}"
             )
             for ce in f.get("counter_evidence", []):
-                print(f"        ⚠ 反证[{ce['id']}]: {ce['note']}")
+                print(f"        WARNING counter-evidence[{ce['id']}]: {ce['note']}")
     if watches:
-        print(f"  watch 档（未达判定线，观察项 {len(watches)}）：")
+        print(f"  watch tier (below the decision line; {len(watches)} item(s)):")
         for rid, note in watches:
-            print(f"    👁 watch [{rid}]: {note}")
+            print(f"    watch [{rid}]: {note}")
     n_skip = len([s for s in all_skipped if s.get("status") == "SKIPPED"])
     n_ins = len([s for s in all_skipped if s.get("status") == "INSUFFICIENT_DATA"])
     print(f"  skipped={n_skip}  insufficient_data={n_ins}")
-    print(f"  → {out_path}")
+    print(f"  -> {out_path}")
     return 0
 
 

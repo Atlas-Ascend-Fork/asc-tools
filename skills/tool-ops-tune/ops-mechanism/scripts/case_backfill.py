@@ -135,12 +135,12 @@ def main() -> int:
     data = json.loads(Path(args.input).read_text(encoding="utf-8"))
     cands = as_candidates(data)
     if not cands:
-        print("ERROR: 输入无有效条目", file=sys.stderr)
+        print("ERROR: input has no valid entries", file=sys.stderr)
         return 1
     schema = data.get("schema") if isinstance(data, dict) else None
     if schema and schema != "opstune.case-candidate/1.0":
         print(
-            f"WARN: schema {schema} != opstune.case-candidate/1.0，仍按字段尽力解析",
+            f"WARN: schema {schema} != opstune.case-candidate/1.0; best-effort parsing by field",
             file=sys.stderr,
         )
 
@@ -158,10 +158,10 @@ def main() -> int:
             written.append(p)
 
     for p in written:
-        print(f"draft → {p}")
+        print(f"draft -> {p}")
     print(
-        "下一步：人工评审（检查单在草稿尾部）→ 补全警示列 → 移入 cases/ 并摘水印"
-        + (f"（目标目录参考：{args.cases_dir}）" if args.cases_dir else "")
+        "Next: manual review (checklist at the end of the draft) -> fill in warning columns -> move into cases/ and remove the watermark"
+        + (f" (target directory reference: {args.cases_dir})" if args.cases_dir else "")
     )
     return 0
 

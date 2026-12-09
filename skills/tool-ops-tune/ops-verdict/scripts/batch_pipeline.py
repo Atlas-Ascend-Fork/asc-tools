@@ -62,7 +62,9 @@ DELTA_COMPARE = HERE / "delta_compare.py"
 # 的单点定义在 delta_compare.py（PRECISION_UNVERIFIED / PROV_MARK），本模块与
 # render_html.py 的剥离字面量必须与其保持一致——措辞改动须三处同步。
 PRECISION_UNVERIFIED = "unverified"
-PROV_PREFIX = "**PROVISIONAL（精度未验证）："  # = "**" + delta_compare.PROV_MARK
+PROV_PREFIX = (
+    "**PROVISIONAL (precision unverified): "  # = "**" + delta_compare.PROV_MARK
+)
 
 HARD_KEYS = (
     "op",
@@ -85,7 +87,9 @@ def load_cases(path: str) -> list[dict]:
         rows = list(csv.DictReader(f))
     for r in rows:
         if not r.get("case_id") or not r.get("shape") or not r.get("dtype"):
-            raise SystemExit(f"ERROR: cases.csv 行缺必需列（case_id/shape/dtype）: {r}")
+            raise SystemExit(
+                f"ERROR: cases.csv row missing required columns (case_id/shape/dtype): {r}"
+            )
     return rows
 
 
@@ -99,7 +103,10 @@ def load_perf(path: str) -> dict[tuple[str, str], dict]:
         for row in csv.DictReader(f):
             key = (row["case_id"], row["variant"])
             if not str(row.get("kernel_avg_us", "")).strip():
-                print(f"WARN: perf 行无 kernel_avg_us，跳过: {key}", file=sys.stderr)
+                print(
+                    f"WARN: perf row has no kernel_avg_us; skipping: {key}",
+                    file=sys.stderr,
+                )
                 continue
             out[key] = {
                 "kernel_avg_us": float(row["kernel_avg_us"]),
@@ -168,7 +175,7 @@ def run_snapshot(
             cmd += [opt, str(perf[key])]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
-        raise SystemExit(f"ERROR: snapshot 失败 {out_path}: {proc.stderr[:300]}")
+        raise SystemExit(f"ERROR: snapshot failed for {out_path}: {proc.stderr[:300]}")
 
 
 def run_compare(base: Path, after: Path, out_md: Path) -> tuple[int, str]:
@@ -196,9 +203,9 @@ def run_compare(base: Path, after: Path, out_md: Path) -> tuple[int, str]:
 def parse_conclusion(md_text: str) -> tuple[str, float | None]:
     """从 comparison.md 提取三段结论类型与 speedup。
 
-    只匹配「## 结论」段的行首加粗结论词（**提升 / **劣化 / **噪声带内 / **UNRESOLVED），
-    不做全文子串匹配——噪声带结论文案含「不判收益也不劣化」，
-    全文匹配会先命中「劣化」把噪声带误判为 REVERT（issue #308）。
+    只匹配「## 结论」段的行首加粗结论词（**KEEP / **REVERT / **NOISE / **UNRESOLVED），
+    不做全文子串匹配——噪声带结论文案含 "neither a gain nor a regression"，
+    全文匹配会先命中 regression 把噪声带误判为 REVERT（issue #308）。
     """
     speedup = None
     for line in md_text.splitlines():
@@ -215,12 +222,12 @@ def parse_conclusion(md_text: str) -> tuple[str, float | None]:
         # 按结论词分类——分类语义不变，降级可见性走 precision 列（unverified）；
         # 前缀字面量走 PROV_PREFIX（与 delta_compare PROV_MARK 同步契约）
         if s.startswith("**PROVISIONAL"):
-            s = "**" + s[len(PROV_PREFIX):]
-        if s.startswith("**提升"):
+            s = "**" + s[len(PROV_PREFIX) :]
+        if s.startswith("**KEEP"):
             return "KEEP", speedup
-        if s.startswith("**劣化"):
+        if s.startswith("**REVERT"):
             return "REVERT", speedup
-        if s.startswith("**噪声带内"):
+        if s.startswith("**NOISE"):
             return "NOISE", speedup
         if s.startswith("**UNRESOLVED"):
             return "UNRESOLVED", speedup
@@ -265,7 +272,7 @@ def main() -> int:
     scope = json.loads(Path(args.scope).read_text(encoding="utf-8"))
     missing = [k for k in HARD_KEYS if k not in scope]
     if missing:
-        print(f"ERROR: scope.json 缺 HARD 字段 {missing}", file=sys.stderr)
+        print(f"ERROR: scope.json is missing HARD fields {missing}", file=sys.stderr)
         return 1
 
     cases = load_cases(args.cases)
@@ -274,17 +281,17 @@ def main() -> int:
         cases = cases[: args.max_cases]
         truncated = True
         print(
-            f"WARN: cases {len(load_cases(args.cases))} > {args.max_cases}，取前 {args.max_cases}"
-            f"（A1 铁律截断，报告必须告知用户）",
+            f"WARN: cases {len(load_cases(args.cases))} > {args.max_cases}; taking the first {args.max_cases}"
+            f" (A1 rule truncation; the report must tell the user)",
             file=sys.stderr,
         )
 
     if not args.perf and not args.from_collect:
-        print("ERROR: --perf 与 --from-collect 必须提供其一", file=sys.stderr)
+        print("ERROR: one of --perf or --from-collect is required", file=sys.stderr)
         return 1
     if args.perf and args.from_collect:
         print(
-            "ERROR: --perf 与 --from-collect 互斥（直连模式自带 perf_data.csv）",
+            "ERROR: --perf and --from-collect are mutually exclusive (direct mode carries its own perf_data.csv)",
             file=sys.stderr,
         )
         return 1
@@ -294,7 +301,7 @@ def main() -> int:
         candidate = collect_root / "perf_data.csv"
         if not candidate.exists():
             print(
-                f"ERROR: {candidate} 不存在（--from-collect 需要 collect_cases.py 产物目录）",
+                f"ERROR: {candidate} does not exist (--from-collect needs a collect_cases.py output directory)",
                 file=sys.stderr,
             )
             return 1
@@ -306,8 +313,8 @@ def main() -> int:
             bad = summary.get("failed_or_partial", [])
             if bad:
                 print(
-                    f"WARN: collect 侧 {len(bad)} 项 failed/partial 将无数据（详见 "
-                    f"{summary_path}，伪 Green 防护不抹掉）",
+                    f"WARN: {len(bad)} failed/partial item(s) on the collect side will have no data (see "
+                    f"{summary_path}; the false-green guard does not erase them)",
                     file=sys.stderr,
                 )
 
@@ -322,7 +329,7 @@ def main() -> int:
         cid = case["case_id"]
         base_perf = perf.get((cid, args.baseline_variant))
         if base_perf is None:
-            print(f"WARN: case {cid} 无基线数据，跳过", file=sys.stderr)
+            print(f"WARN: case {cid} has no baseline data; skipping", file=sys.stderr)
             continue
         base_snap = out_dir / cid / "baseline.json"
         run_snapshot(scope, case, args.baseline_variant, base_perf, base_snap)
@@ -330,7 +337,7 @@ def main() -> int:
             v_perf = perf.get((cid, variant))
             if v_perf is None:
                 print(
-                    f"WARN: case {cid} 变体 {variant} 无数据，记 MISSING",
+                    f"WARN: case {cid} variant {variant} has no data; recorded as MISSING",
                     file=sys.stderr,
                 )
                 matrix[(cid, variant)] = {
@@ -441,8 +448,8 @@ def main() -> int:
                 "**汇总**：",
                 f"- geomean speedup：**{geomean:.3f}x**（{len(speeds)}/{len(cases)} case 有可比数据）",
                 f"- 最好 case：{best:.3f}x ｜ 最差 case：{worst:.3f}x",
-                f"- KEEP {n_keep} ｜ REVERT {n_revert} ｜ 噪声带内 {n_noise} ｜ UNRESOLVED {n_unresolved}"
-                f" ｜ 拒绝比较 {n_rej} ｜ MISSING {n_missing}",
+                f"- KEEP {n_keep} | REVERT {n_revert} | NOISE {n_noise} | UNRESOLVED {n_unresolved}"
+                f" | REJECTED {n_rej} | MISSING {n_missing}",
                 "",
                 "> 汇总口径：拒绝比较（口径漂移/精度 fail）与 MISSING 的 case 不进 geomean；"
                 "REVERT case 计入（负样本是瓶颈证据）。逐 case comparison.md 见各 case 子目录。",
@@ -472,8 +479,8 @@ def main() -> int:
     out_md.write_text("\n".join(md) + "\n", encoding="utf-8")
     n_rows = sum(1 for k in matrix if k[1] in variants)
     print(
-        f"matrix → {out_md}（{n_rows} 行 = {len(cases)} case × {len(variants)} 机制；"
-        f"产物索引：{n_snap} snapshot + {n_comp} comparison）"
+        f"matrix -> {out_md} ({n_rows} rows = {len(cases)} cases x {len(variants)} mechanisms;"
+        f" artifact index: {n_snap} snapshots + {n_comp} comparisons)"
     )
     return 0
 

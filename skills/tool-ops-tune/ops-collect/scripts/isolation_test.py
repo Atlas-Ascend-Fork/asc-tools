@@ -107,7 +107,7 @@ def r_bands_from_rules(rules_path: str) -> list[tuple]:
             )
     if not bands:
         raise RuntimeError(
-            f"无法从 {rules_path} 解析出 r_value 档位（规则结构变化？fail loud 退出）"
+            f"cannot parse r_value bands from {rules_path} (rule structure changed? failing loud)"
         )
     return sorted(bands, key=lambda b: b[1])
 
@@ -140,7 +140,10 @@ def classify_r(r: float, bands: list[tuple]) -> tuple[str, str]:
     for lo, hi, bid, name, closed_upper in bands:
         if r <= hi:
             return bid, name
-    return "UNRESOLVED", "超出规则档位覆盖范围（检查 L3 规则包区间连续性）"
+    return (
+        "UNRESOLVED",
+        "outside the rule band coverage (check L3 rules-pack interval continuity)",
+    )
 
 
 def _collect_metric_leaves(cond, metric: str) -> list[dict]:
@@ -263,7 +266,7 @@ def run_msprof_task_based(
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, env=env)
     if proc.returncode != 0:
-        raise RuntimeError(f"msprof 失败: {proc.stderr[:400]}")
+        raise RuntimeError(f"msprof failed: {proc.stderr[:400]}")
     return parse_task_durations(out)
 
 
@@ -314,7 +317,7 @@ def main() -> int:
         compute_groups = parse_task_durations(args.compute_prof)
         if not comm_groups or not compute_groups:
             print(
-                "ERROR: from-prof 目录中未找到 op_summary Task Duration 数据",
+                "ERROR: no op_summary Task Duration data found in the from-prof directory",
                 file=sys.stderr,
             )
             return 1
@@ -341,13 +344,15 @@ def main() -> int:
         compute_env = parse_switch(args.compute_switch) or {"MC2_MODE": "COMPUTE_ONLY"}
         comm_out = str(Path(args.prof_dir) / "comm")
         compute_out = str(Path(args.prof_dir) / "compute")
-        print(f"[iso] 采集纯通信（{args.comm_switch}）…")
+        print(f"[iso] collecting pure communication ({args.comm_switch})...")
         comm_groups = run_msprof_task_based(args.exe, args.args, comm_out, comm_env)
-        print(f"[iso] 采集纯计算（{args.compute_switch}）…")
+        print(f"[iso] collecting pure compute ({args.compute_switch})...")
         compute_groups = run_msprof_task_based(
             args.exe, args.args, compute_out, compute_env
         )
-        print("[iso] 采集融合态（全量，F8：mte2_ratio_full / mask_ratio 生产者）…")
+        print(
+            "[iso] collecting the fused state (full; F8: mte2_ratio_full / mask_ratio producer)..."
+        )
         full_out = str(Path(args.prof_dir) / "full")
         full_groups = run_msprof_task_based(args.exe, args.args, full_out, {})
         t_comm, t_compute = (
@@ -369,7 +374,10 @@ def main() -> int:
         mte2_ratio_full = round(max(full_ratio.values()), 1) if full_ratio else None
 
     if not t_comm or not t_compute:
-        print("ERROR: 稳态数据为空（检查 op_summary 行数 ≥ loops）", file=sys.stderr)
+        print(
+            "ERROR: steady-state data is empty (check that op_summary rows >= loops)",
+            file=sys.stderr,
+        )
         return 1
 
     # F8：rank_imbalance = max(rank 稳态均值)/mean(rank 稳态均值)（融合态，跨 rank 木桶离散度）
@@ -439,12 +447,12 @@ def main() -> int:
     out.write_text(
         json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
-    print(f"T_comm={t_comm:.1f}us  T_compute={t_compute:.1f}us  R={r:.3f} → {bound}")
+    print(f"T_comm={t_comm:.1f}us  T_compute={t_compute:.1f}us  R={r:.3f} -> {bound}")
     if mte2_ratio_pure is not None or mte2_ratio_full is not None:
         print(f"mte2_ratio: pure={mte2_ratio_pure} full={mte2_ratio_full}")
     if rank_imbalance is not None:
         print(f"rank_imbalance={rank_imbalance}  mask_ratio={mask_ratio}")
-    print(f"→ {out}")
+    print(f"-> {out}")
     return 0
 
 

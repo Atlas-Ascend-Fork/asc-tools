@@ -45,53 +45,53 @@ for arg in "$@"; do
     esac
 done
 
-# 统一错误输出函数
+# Unified error output helper
 die() { echo "ERROR: $*" >&2; exit 1; }
 
-# 统一 PyTorch 通路验证：固定在工程根目录执行并校验前置产物
+# Unified PyTorch-path verification: run from the project root and check prerequisites
 run_torch_verify() {
     cd "${SCRIPT_DIR}"
-    [ -d "${BUILD_DIR}" ] || die "build 目录不存在（${BUILD_DIR}），请先去掉 --torch 执行 bash run.sh 完成编译"
-    [ -f "${BUILD_DIR}/${OP_SO_NAME}" ] || die "动态库 ${BUILD_DIR}/${OP_SO_NAME} 不存在（OP_NAME=${OP_NAME}），请先完成编译或检查 OP_NAME/OP_SO_NAME 是否与 CMakeLists.txt 扩展库产物一致"
-    echo "=== PyTorch 通路验证 ==="
-    python3 "${SCRIPT_DIR}/scripts/test_torch.py" || die "PyTorch 通路验证失败（test_torch.py 返回非零）"
+    [ -d "${BUILD_DIR}" ] || die "build directory does not exist (${BUILD_DIR}); run bash run.sh without --torch first to build"
+    [ -f "${BUILD_DIR}/${OP_SO_NAME}" ] || die "shared library ${BUILD_DIR}/${OP_SO_NAME} does not exist (OP_NAME=${OP_NAME}); finish the build first or check that OP_NAME/OP_SO_NAME match the CMakeLists.txt extension target"
+    echo "=== PyTorch path verification ==="
+    python3 "${SCRIPT_DIR}/scripts/test_torch.py" || die "PyTorch path verification failed (test_torch.py returned non-zero)"
 }
 
-echo "=== [1/4] 设置 CANN 环境 ==="
-[ -n "${ASCEND_HOME_PATH:-}" ] || die "ASCEND_HOME_PATH 未设置，请先配置 CANN 环境"
-source "${ASCEND_HOME_PATH}/set_env.sh" || die "set_env.sh 执行失败"
+echo "=== [1/4] Set up the CANN environment ==="
+[ -n "${ASCEND_HOME_PATH:-}" ] || die "ASCEND_HOME_PATH is not set; configure the CANN environment first"
+source "${ASCEND_HOME_PATH}/set_env.sh" || die "set_env.sh failed"
 
 if [ "${TORCH_ONLY}" -eq 1 ]; then
     run_torch_verify
-    echo "=== 完成 ==="
+    echo "=== Done ==="
     exit 0
 fi
 
 if [ "${SKIP_BUILD}" -eq 1 ]; then
-    [ -f "${BUILD_DIR}/${OP_NAME}" ] || die "--skip-build 指定但 ${BUILD_DIR}/${OP_NAME} 不存在，请先完整编译"
-    echo "=== [2/4] 跳过编译（复用已有产物）==="
+    [ -f "${BUILD_DIR}/${OP_NAME}" ] || die "--skip-build given but ${BUILD_DIR}/${OP_NAME} does not exist; run a full build first"
+    echo "=== [2/4] Skip the build (reuse existing artifacts) ==="
 else
-    echo "=== [2/4] 编译 ==="
+    echo "=== [2/4] Build ==="
     mkdir -p "${BUILD_DIR}"
     cd "${BUILD_DIR}"
-    cmake "${SCRIPT_DIR}" || die "cmake 配置失败"
-    make -j4 || die "make 编译失败"
+    cmake "${SCRIPT_DIR}" || die "cmake configure failed"
+    make -j4 || die "make build failed"
 fi
 
-echo "=== [3/4] 生成测试数据 ==="
+echo "=== [3/4] Generate test data ==="
 cd "${BUILD_DIR}"
-python3 "${SCRIPT_DIR}/scripts/gen_data.py" || die "gen_data.py 执行失败"
+python3 "${SCRIPT_DIR}/scripts/gen_data.py" || die "gen_data.py failed"
 
-echo "=== [4/4] 运行 Kernel ==="
+echo "=== [4/4] Run the kernel ==="
 rm -f "${BUILD_DIR}/output/output.bin"
-"${BUILD_DIR}/${OP_NAME}" || die "Kernel 运行失败（exit code $?）"
-[ -f "${BUILD_DIR}/output/output.bin" ] || die "Kernel 运行后 output.bin 不存在（静默失败）"
+"${BUILD_DIR}/${OP_NAME}" || die "kernel run failed (exit code $?)"
+[ -f "${BUILD_DIR}/output/output.bin" ] || die "output.bin missing after the kernel run (silent failure)"
 
-echo "=== 精度验证 ==="
+echo "=== Precision verification ==="
 python3 "${SCRIPT_DIR}/scripts/verify_result.py" "${BUILD_DIR}/output/output.bin" "${BUILD_DIR}/output/golden.bin" \
-    || die "精度验证失败（verify_result.py 返回非零）"
+    || die "precision verification failed (verify_result.py returned non-zero)"
 
 run_torch_verify
 
-echo "=== 完成 ==="
+echo "=== Done ==="
 exit 0

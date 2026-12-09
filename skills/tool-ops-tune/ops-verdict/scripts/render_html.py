@@ -46,7 +46,7 @@ from pathlib import Path
 NOISE_BAND = 0.05
 # PROVISIONAL 前缀契约（与 delta_compare.py PROV_MARK / batch_pipeline.py
 # PROV_PREFIX 同步）：delta_compare 产出的结论行前缀，剥离后按结论词分类。
-PROV_PREFIX = "**PROVISIONAL（精度未验证）："
+PROV_PREFIX = "**PROVISIONAL (precision unverified): "
 
 
 def load_matrix(matrix_dir: Path) -> dict:
@@ -68,8 +68,8 @@ def load_matrix(matrix_dir: Path) -> dict:
 def conclusion_of(comp_md: str | None, speedup: float | None) -> str:
     """由 comparison.md 结论段分类（与 batch_pipeline.parse_conclusion 同判定语义）。
 
-    只匹配「## 结论」段的行首加粗结论词——噪声带结论文案含「不判收益也不劣化」，
-    全文子串匹配会先命中「劣化」把噪声带误判为 REVERT（issue #308）。
+    只匹配「## 结论」段的行首加粗结论词——噪声带结论文案含 "neither a gain nor a regression"，
+    全文子串匹配会先命中 regression 把噪声带误判为 REVERT（issue #308）。
     结论词与 speedup 数值交叉校验：文案 KEEP/REVERT 但数值落噪声带（±5%）时
     以数值为准返回 NOISE——comparison.md 非本工具生成（--snapshots 手工对/
     文件被改）时，文案 bug 不得单方面定结论。
@@ -83,14 +83,14 @@ def conclusion_of(comp_md: str | None, speedup: float | None) -> str:
             # （unverified 占位）——剥前缀后按结论词分类，分类语义不变；
             # 降级可见性走 snapshot 的 precision=unverified 列，不混入分类
             if s.startswith("**PROVISIONAL"):
-                s = "**" + s[len(PROV_PREFIX):]
-            if s.startswith("**提升"):
+                s = "**" + s[len(PROV_PREFIX) :]
+            if s.startswith("**KEEP"):
                 verdict = "KEEP"
                 break
-            if s.startswith("**劣化"):
+            if s.startswith("**REVERT"):
                 verdict = "REVERT"
                 break
-            if s.startswith("**噪声带内"):
+            if s.startswith("**NOISE"):
                 verdict = "NOISE"
                 break
             if s.startswith("**UNRESOLVED"):
@@ -295,11 +295,14 @@ def main() -> int:
 
     matrix_dir = Path(args.matrix_dir)
     if not matrix_dir.is_dir():
-        print(f"ERROR: {matrix_dir} 不是目录", file=sys.stderr)
+        print(f"ERROR: {matrix_dir} is not a directory", file=sys.stderr)
         return 1
     data = load_matrix(matrix_dir)
     if not data["cases"]:
-        print("ERROR: 矩阵目录无 case 子目录（先跑 batch_pipeline）", file=sys.stderr)
+        print(
+            "ERROR: the matrix directory has no case subdirectories (run batch_pipeline first)",
+            file=sys.stderr,
+        )
         return 1
 
     title = (
@@ -310,7 +313,9 @@ def main() -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render(data, title), encoding="utf-8")
     n = sum(len(v) - (1 if "baseline" in v else 0) for v in data["cases"].values())
-    print(f"html → {out}（{len(data['cases'])} case × {n} 对比，静态单文件零依赖）")
+    print(
+        f"html -> {out} ({len(data['cases'])} cases x {n} comparisons; static single file, zero dependencies)"
+    )
     return 0
 
 

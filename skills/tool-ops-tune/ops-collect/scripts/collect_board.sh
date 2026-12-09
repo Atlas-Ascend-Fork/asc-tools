@@ -49,11 +49,11 @@ usage() {
 require_option_value() {
   local opt="$1" argc="$2" val="${3:-}" allow_dash="${4:-false}"
   if [[ "$argc" -lt 2 || -z "$val" ]]; then
-    echo "ERROR: $opt 缺少参数值" >&2
+    echo "ERROR: $opt requires a value" >&2
     usage
   fi
   if [[ "$allow_dash" != "true" && "$val" == -* ]]; then
-    echo "ERROR: $opt 缺少参数值（紧跟选项 ${val}）" >&2
+    echo "ERROR: $opt requires a value (option ${val} follows it)" >&2
     usage
   fi
 }
@@ -66,11 +66,11 @@ while [[ $# -gt 0 ]]; do
     -o|--output) require_option_value "$1" "$#" "${2:-}"; OUTPUT="$2"; shift 2 ;;
     --timeout)
       require_option_value "$1" "$#" "${2:-}"
-      [[ "$2" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: --timeout 必须为正整数: $2" >&2; exit 1; }
+      [[ "$2" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: --timeout must be a positive integer: $2" >&2; exit 1; }
       MSPROF_TIMEOUT="$2"; shift 2 ;;
     --ranks)
       require_option_value "$1" "$#" "${2:-}"
-      [[ "$2" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: --ranks 必须为正整数: $2" >&2; exit 1; }
+      [[ "$2" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: --ranks must be a positive integer: $2" >&2; exit 1; }
       RANKS="$2"; shift 2 ;;
     --kernel-name) require_option_value "$1" "$#" "${2:-}"; KERNEL_NAME="$2"; shift 2 ;;
     --sections) require_option_value "$1" "$#" "${2:-}"; NPU_SECTIONS="$2"; shift 2 ;;
@@ -79,31 +79,31 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -x "$EXE" || -f "$EXE" ]] || { echo "ERROR: --exe 不存在或不可执行: $EXE" >&2; exit 1; }
+[[ -x "$EXE" || -f "$EXE" ]] || { echo "ERROR: --exe does not exist or is not executable: $EXE" >&2; exit 1; }
 
 # ---- 工具探测（先探测再选命令：本机帮助为门禁，不复制跨版本命令）----
 # npu-compute 模式（Roadmap #4）：950/A5 单卡 DB 格式采集——工具探测与
 # msprof 分开（不同二进制）；timing 模式两者都不依赖。
 if [[ "$MODE" == "npu-compute" ]]; then
   command -v npu-compute >/dev/null 2>&1 || {
-    echo "ERROR: npu-compute 不可用（本机未安装或不在 PATH）。" >&2
-    echo "       npu-compute 为 950/A5 平台采集器（随本仓 npu_tools 构建）；" >&2
-    echo "       非 950 环境请回退 --mode standard（msprof 7 组）路径。" >&2
+    echo "ERROR: npu-compute is not available (not installed or not on PATH)." >&2
+    echo "       npu-compute is the 950/A5 platform collector (built from this repo npu_tools);" >&2
+    echo "       on non-950 environments fall back to --mode standard (msprof 7 metric groups)." >&2
     exit 1
   }
   npu-compute --list-sets >/dev/null 2>&1 || {
-    echo "ERROR: npu-compute --list-sets 探测失败（工具异常）。" >&2
+    echo "ERROR: npu-compute --list-sets probe failed (tool error)." >&2
     exit 1
   }
 fi
 # P0-2：timing 模式跑 event harness 不依赖 msprof，探测跳过（harness 直跑）
 if [[ "$MODE" != "timing" && "$MODE" != "npu-compute" ]] && ! command -v msprof >/dev/null 2>&1; then
-  echo "ERROR: msprof 不可用。检查 CANN 安装与 source set_env.sh" >&2
+  echo "ERROR: msprof is not available. Check the CANN installation and source set_env.sh" >&2
   exit 1
 fi
 if [[ "$MODE" != "timing" && "$MODE" != "npu-compute" ]]; then
   msprof op --help >/dev/null 2>&1 && MSPROF_OP_OK=1 || MSPROF_OP_OK=0
-  echo "[probe] msprof op 支持: $MSPROF_OP_OK"
+  echo "[probe] msprof op support: $MSPROF_OP_OK"
   # F17：MSPROF_OP_OK 真正参与路由（tool-routing 决策树：单卡且本机 msprof op
   # 可用 → msprof op 分支；不可用 → 完整 msprof 7 组）。kernel-name 仅
   # msprof op 形态有效（本机 --help 实测），完整 msprof 透传无此参数。
@@ -118,8 +118,8 @@ MANIFEST="$OUTPUT/collection_manifest.json"
 
 # ---- 已有 manifest 的目录禁止重复采集（只允许重解析）----
 if [[ -f "$MANIFEST" ]]; then
-  echo "ERROR: $MANIFEST 已存在 —— 该目录只允许解析（verdict.py），禁止重复采集。" >&2
-  echo "       如需重新采集，请指定新的 --output 目录。" >&2
+  echo "ERROR: $MANIFEST already exists -- this directory is parse-only (verdict.py); re-collection is forbidden." >&2
+  echo "       To collect again, pass a new --output directory." >&2
   exit 2
 fi
 
@@ -146,7 +146,7 @@ pick_device_structured() {
       fi
     else
       # 结构化解析失败（版本差异）：退化到字面启发（原实现），并在 stderr 提示
-      echo "[warn] npu-smi usages 结构化解析失败（设备 $dev）——退化到 info 表字面匹配" >&2
+      echo "[warn] npu-smi usages structured parsing failed (device $dev) -- falling back to literal match on the info table" >&2
       local fallback
       fallback=$(npu-smi info 2>/dev/null | awk -F'|' -v d="$dev" 'NR>3 && NF>3 {
         gsub(/ /,"",$2);
@@ -207,13 +207,13 @@ assert_block_artifacts() {  # prof_dir metrics_name
     csv=$(find "$dir" -name "PipeUtilization.csv" -o -name "OpBasicInfo.csv" 2>/dev/null | head -1)
   fi
   if [[ -z "$csv" ]]; then
-    echo "产物缺失：无 op_summary_*.csv / ${metric}.csv / OPPROF 指标 CSV"
+    echo "Artifacts missing: no op_summary_*.csv / ${metric}.csv / OPPROF metric CSV"
     return 1
   fi
   local rows
   rows=$(wc -l < "$csv")
   if [[ "$rows" -lt 2 ]]; then
-    echo "产物空（${rows} 行 < 2：表头+数据）"
+    echo "Artifacts empty (${rows} rows < 2: header + data)"
     return 1
   fi
   # Task Duration 列只在 op_summary/OpBasicInfo 形态存在；OPPROF 逐核明细 CSV
@@ -223,7 +223,7 @@ assert_block_artifacts() {  # prof_dir metrics_name
   elif [[ -n "$(find "$dir" -name "OpBasicInfo.csv" 2>/dev/null | head -1)" ]]; then
     :
   else
-    echo "Task Duration 列缺失且无 OpBasicInfo.csv（verdict/isolation 主消费字段）"
+    echo "Task Duration column missing and no OpBasicInfo.csv (primary field consumed by verdict/isolation)"
     return 1
   fi
   if [[ "$metric" == "PipeUtilization" ]] || [[ "$metric" == "msprof_op" ]]; then
@@ -233,7 +233,7 @@ assert_block_artifacts() {  # prof_dir metrics_name
       pipe_csv="$csv"
     fi
     if ! grep -qE "vec_ratio|cube_ratio|mte2_ratio|VectorUtilization|CubeUtilization|Mte2Utilization" "$pipe_csv"; then
-      echo "pipe 比例列缺失（判定引擎主输入，检查 $pipe_csv）"
+      echo "Pipe utilization columns missing (primary verdict-engine input; check $pipe_csv)"
       return 1
     fi
   fi
@@ -254,14 +254,14 @@ run_msprof() {  # metrics_name aic_metrics_value extra_flags...
     if [[ -z "${assert_note:-}" ]]; then
       record_block "$name" ok "$out" "aic-metrics=$metric"
     else
-      record_block "$name" partial "$out" "断言未过：${assert_note}（msprof 退出 0 但产物不可用——伪 Green 防护，P2-1）"
+      record_block "$name" partial "$out" "Assertion failed: ${assert_note} (msprof exited 0 but artifacts are unusable -- false-green guard, P2-1)"
     fi
   else
     local rc=$?
     if [[ $rc -eq 124 ]]; then
-      record_block "$name" failed "$out" "msprof 超时（>${MSPROF_TIMEOUT}s），日志: $log"
+      record_block "$name" failed "$out" "msprof timed out (>${MSPROF_TIMEOUT}s), log: $log"
     else
-      record_block "$name" failed "$out" "msprof 退出非 0（rc=$rc），日志: $log"
+      record_block "$name" failed "$out" "msprof exited non-zero (rc=$rc), log: $log"
     fi
   fi
 }
@@ -283,14 +283,14 @@ run_msprof_mc2() {  # task-based 多 rank 采集（MC² 专用路径）
     if [[ -z "${assert_note:-}" ]]; then
       record_block "mc2_taskbased" ok "$out" "aic-mode=task-based ranks=$RANKS"
     else
-      record_block "mc2_taskbased" partial "$out" "断言未过：${assert_note}（伪 Green 防护，P2-1）"
+      record_block "mc2_taskbased" partial "$out" "Assertion failed: ${assert_note} (false-green guard, P2-1)"
     fi
   else
     local rc=$?
     if [[ $rc -eq 124 ]]; then
-      record_block "mc2_taskbased" failed "$out" "msprof 超时（>${MSPROF_TIMEOUT}s），日志: $log"
+      record_block "mc2_taskbased" failed "$out" "msprof timed out (>${MSPROF_TIMEOUT}s), log: $log"
     else
-      record_block "mc2_taskbased" failed "$out" "msprof 退出非 0（rc=$rc；检查 rank≤空闲卡数），日志: $log"
+      record_block "mc2_taskbased" failed "$out" "msprof exited non-zero (rc=$rc; check ranks <= idle device count), log: $log"
     fi
   fi
 }
@@ -312,14 +312,14 @@ run_msprof_op() {  # msprof op 分支（单卡 + 本机支持；tool-routing 决
     if [[ -z "${assert_note:-}" ]]; then
       record_block "msprof_op" ok "$out" "kernel_name=${KERNEL_NAME:-<all>}"
     else
-      record_block "msprof_op" partial "$out" "断言未过：${assert_note}（伪 Green 防护，P2-1）"
+      record_block "msprof_op" partial "$out" "Assertion failed: ${assert_note} (false-green guard, P2-1)"
     fi
   else
     local rc=$?
     if [[ $rc -eq 124 ]]; then
-      record_block "msprof_op" failed "$out" "msprof op 超时（>${MSPROF_TIMEOUT}s），日志: $log"
+      record_block "msprof_op" failed "$out" "msprof op timed out (>${MSPROF_TIMEOUT}s), log: $log"
     else
-      record_block "msprof_op" failed "$out" "msprof op 退出非 0（rc=$rc），日志: $log"
+      record_block "msprof_op" failed "$out" "msprof op exited non-zero (rc=$rc), log: $log"
     fi
   fi
 }
@@ -331,18 +331,18 @@ case "$MODE" in
     # 路由决策树：MC²/多 rank 必须走 --mode mc2）。此前 standard 模式静默
     # 接受 ranks>1（ranks 只参与 msprof op 分支路由），采出不可靠数据。
     if [[ $RANKS -gt 1 ]]; then
-      echo "ERROR: --ranks $RANKS > 1 是 fork 多 rank 程序，--mode standard 对其采集数据不可靠" >&2
-      echo "       （msprof op 对 fork 行为未定义；非 task-based 采集混入跨 rank 噪声）。" >&2
-      echo "       请改用 --mode mc2（msprof --aic-mode=task-based 强制路由）。" >&2
+      echo "ERROR: --ranks $RANKS > 1 is a forking multi-rank program; --mode standard collects unreliable data for it" >&2
+      echo "       (msprof op behavior under fork is undefined; non task-based collection mixes in cross-rank noise)." >&2
+      echo "       Use --mode mc2 instead (msprof --aic-mode=task-based forced routing)." >&2
       exit 4
     fi
     # 采集模式路由（tool-routing 决策树）：单卡在本机 msprof op 可用时优先
     # msprof op（探测结果真正参与路由，不再只是打印）
     if [[ $MSPROF_OP_OK -eq 1 ]]; then
-      echo "[route] 单卡 + msprof op 可用 → msprof op 分支"
+      echo "[route] single card + msprof op available -> msprof op branch"
       run_msprof_op
     else
-      echo "[route] 走完整 msprof 7 组 aic-metrics 顺序采集"
+      echo "[route] running the full 7-group msprof aic-metrics sequential collection"
       for m in PipeUtilization ArithmeticUtilization Memory MemoryL0 MemoryUB L2Cache ResourceConflictRatio; do
         run_msprof_metrics "$m" "$m"
       done
@@ -373,12 +373,12 @@ case "$MODE" in
     timeout "$MSPROF_TIMEOUT" bash -c "cd '$PWD' && '${EXE}' ${EXE_ARGS} --output '$PWD/result.json'" >"$TIMING_LOG" 2>&1 || harness_rc=$?
     if [[ $harness_rc -eq 0 ]] && [[ -f "result.json" ]]; then
       mv "result.json" "$TIMING_JSON"
-      record_block "timing_harness" ok "$TIMING_JSON" "harness 直跑（event 口径，warmup/repeat 见 result.json）"
+      record_block "timing_harness" ok "$TIMING_JSON" "harness run directly (event timing; see result.json for warmup/repeat)"
     elif [[ -f "result.json" ]]; then
       mv "result.json" "$TIMING_JSON"
-      record_block "timing_harness" failed "$TIMING_JSON" "harness 产出 result.json 但退出非 0（rc=$harness_rc），日志: $TIMING_LOG"
+      record_block "timing_harness" failed "$TIMING_JSON" "harness produced result.json but exited non-zero (rc=$harness_rc), log: $TIMING_LOG"
     else
-      record_block "timing_harness" failed "$TIMING_LOG" "harness 退出非 0 且无 result.json（rc=$harness_rc），日志: $TIMING_LOG"
+      record_block "timing_harness" failed "$TIMING_LOG" "harness exited non-zero without result.json (rc=$harness_rc), log: $TIMING_LOG"
     fi
     ;;
   mc2)
@@ -404,7 +404,7 @@ case "$MODE" in
         if npu-compute --list-sections 2>/dev/null | grep -qx "$s"; then
           npc_cmd+=(--section "$s")
         else
-          echo "[warn] 本机 npu-compute 不支持 Section $s（--list-sections 为门禁），跳过" >&2
+          echo "[warn] local npu-compute does not support Section $s (--list-sections is the gate); skipping" >&2
         fi
       done
     fi
@@ -426,27 +426,27 @@ case "$MODE" in
       # （PipeUtilization.csv 或 summary.db 任一）
       ASSERT_NOTE=""
       if [[ -z "$UNPACKED_DIR" || ! -d "$UNPACKED_DIR" ]]; then
-        ASSERT_NOTE="解包目录缺失或未解析到 unpacked= 路径（日志: $UNPACK_LOG）"
+        ASSERT_NOTE="unpacked directory missing or no unpacked= path found (log: $UNPACK_LOG)"
       elif [[ ! -f "$UNPACKED_DIR/PipeUtilization.csv" && ! -f "$UNPACKED_DIR/summary.db" ]]; then
-        ASSERT_NOTE="解包目录无 PipeUtilization.csv / summary.db（判定引擎主输入）"
+        ASSERT_NOTE="unpacked directory lacks PipeUtilization.csv / summary.db (primary verdict-engine input)"
       fi
-      DB_NOTE="无 summary.db"
-      [[ -f "$UNPACKED_DIR/summary.db" ]] && DB_NOTE="含 summary.db（DB 通道可用）"
+      DB_NOTE="no summary.db"
+      [[ -f "$UNPACKED_DIR/summary.db" ]] && DB_NOTE="has summary.db (DB channel available)"
       if [[ -z "$ASSERT_NOTE" ]]; then
-        record_block "npu-compute" ok "$NPU_REP" "unpacked=$UNPACKED_DIR（$DB_NOTE）"
+        record_block "npu-compute" ok "$NPU_REP" "unpacked=$UNPACKED_DIR ($DB_NOTE)"
       else
-        record_block "npu-compute" partial "$NPU_REP" "断言未过：$ASSERT_NOTE（伪 Green 防护，P2-1）"
+        record_block "npu-compute" partial "$NPU_REP" "Assertion failed: $ASSERT_NOTE (false-green guard, P2-1)"
       fi
     else
       rc=$?
       if [[ $rc -eq 124 ]]; then
-        record_block "npu-compute" failed "$NPU_REP" "npu-compute 超时（>${MSPROF_TIMEOUT}s），日志: $NPU_LOG"
+        record_block "npu-compute" failed "$NPU_REP" "npu-compute timed out (>${MSPROF_TIMEOUT}s), log: $NPU_LOG"
       else
-        record_block "npu-compute" failed "$NPU_REP" "npu-compute 退出非 0（rc=$rc），日志: $NPU_LOG"
+        record_block "npu-compute" failed "$NPU_REP" "npu-compute exited non-zero (rc=$rc), log: $NPU_LOG"
       fi
     fi
     ;;
-  *) echo "ERROR: 未知 mode: $MODE（standard/quick/timing/mc2/npu-compute）" >&2; exit 1 ;;
+  *) echo "ERROR: unknown mode: $MODE (standard/quick/timing/mc2/npu-compute)" >&2; exit 1 ;;
 esac
 
 # ---- manifest 落盘（采集块唯一真源；verdict.py 与报告按此定位产物）----
@@ -471,7 +471,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
     f.write("\n")
 PYEOF
 
-echo "[done] manifest → $MANIFEST"
-echo "下一步："
-echo "  1. 在 op_summary/PipeUtilization CSV 上运行 ops-verdict/scripts/verdict.py"
-echo "  2. 基线落盘：ops-verdict/scripts/snapshot.py（口径指纹）"
+echo "[done] manifest -> $MANIFEST"
+echo "Next steps:"
+echo "  1. Run ops-verdict/scripts/verdict.py on the op_summary/PipeUtilization CSV"
+echo "  2. Persist the baseline: ops-verdict/scripts/snapshot.py (caliber fingerprint)"

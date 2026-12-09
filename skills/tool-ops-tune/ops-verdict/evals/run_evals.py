@@ -55,7 +55,7 @@ BATCH_PIPELINE = SCRIPTS / "batch_pipeline.py"
 CASES = [
     {
         "id": "E1-mte2-bound",
-        "desc": "MTE2 占比 78% 且为最大 pipe → MTE2_BOUND 命中（主判定阈值表）",
+        "desc": "MTE2 share 78% and the largest pipe -> MTE2_BOUND hits (main threshold table)",
         "args": [
             "--rules",
             str(RULES / "L1-single-core.yaml"),
@@ -72,7 +72,7 @@ CASES = [
     },
     {
         "id": "E2-mte2-counter-evidence",
-        "desc": "同 E1 输入 + active_bw=85%峰值 → 命中反证『真带宽饱和』（优化方向改变）",
+        "desc": 'E1 input + active_bw=85% of peak -> counter-evidence "true bandwidth saturation" hits (optimization direction changes)',
         "args": [
             "--rules",
             str(RULES / "L1-single-core.yaml"),
@@ -90,7 +90,7 @@ CASES = [
     },
     {
         "id": "E3-serial-no-overlap",
-        "desc": "cube 0.44+mte2 0.42+mte1 0.18≈1 且最大 pipe<70% → 串行无重叠指纹命中（串行无重叠实测案例）",
+        "desc": "cube 0.44+mte2 0.42+mte1 0.18~1 with max pipe<70% -> serial-no-overlap fingerprint hits (measured case)",
         "args": [
             "--rules",
             str(RULES / "L1-single-core.yaml"),
@@ -106,7 +106,7 @@ CASES = [
     },
     {
         "id": "E4-core-tail",
-        "desc": "逐核耗时均值~93us 峰值~185us（≈2x）→ 核间长尾命中 critical（a2 48 AIV 场景）",
+        "desc": "per-core duration mean ~93us, peak ~185us (~2x) -> inter-core tail hits critical (a2 48 AIV scene)",
         "args": [
             "--rules",
             str(RULES / "L2-inter-core.yaml"),
@@ -124,7 +124,7 @@ CASES = [
     },
     {
         "id": "E5-underutilization",
-        "desc": "仅 8 个 block 行（<48×0.33）→ 切核不足命中（occupancy 判定档）",
+        "desc": "only 8 block rows (<48x0.33) -> under-splitting hits (occupancy band)",
         "args": [
             "--rules",
             str(RULES / "L2-inter-core.yaml"),
@@ -139,7 +139,7 @@ CASES = [
     },
     {
         "id": "E6-mc2-compute-bound",
-        "desc": "T_comm=420 T_compute=880 → R=2.10 → 强计算 bound（R 值五档判定）",
+        "desc": "T_comm=420 T_compute=880 -> R=2.10 -> strong compute bound (five R bands)",
         "args": [
             "--rules",
             str(RULES / "L3-inter-card.yaml"),
@@ -155,7 +155,7 @@ CASES = [
     },
     {
         "id": "E7-mc2-balanced",
-        "desc": "T_comm=500 T_compute=505 → R=1.01 → 完美平衡（等分切分即最优）",
+        "desc": "T_comm=500 T_compute=505 -> R=1.01 -> perfect balance (even split is optimal)",
         "args": [
             "--rules",
             str(RULES / "L3-inter-card.yaml"),
@@ -171,7 +171,7 @@ CASES = [
     },
     {
         "id": "E8-mc2-mte2-pollution-routing",
-        "desc": "ratio_full=62 ratio_pure=41（gap=21>10 且 pure/full=66%<80%）→ 污染命中 + L1_MTE2_BOUND 被禁用",
+        "desc": "ratio_full=62 ratio_pure=41 (gap=21>10 and pure/full=66%<80%) -> pollution hits + L1_MTE2_BOUND disabled",
         "args": [
             "--rules",
             str(RULES / "L3-inter-card.yaml")
@@ -186,12 +186,14 @@ CASES = [
             "hit": ["L3_MTE2_POLLUTED"],
             "hit_either": ["L3_MC2_COMPUTE_BOUND"],
             "skipped_contains": ["L1_MTE2_BOUND"],
-            "skipped_reason_contains": {"L1_MTE2_BOUND": "被上层路由禁用"},
+            "skipped_reason_contains": {
+                "L1_MTE2_BOUND": "disabled by a higher-layer route"
+            },
         },
     },
     {
         "id": "E9-binding-contract-skip",
-        "desc": "L1 规则包但无 CSV 且无标量 → REQUIRED 指标缺失 → SKIPPED（绑定契约：未采集不判定）",
+        "desc": "L1 rules pack with no CSV and no scalars -> REQUIRED metrics missing -> SKIPPED (binding contract: no collection, no verdict)",
         "args": ["--rules", str(RULES / "L1-single-core.yaml"), "--soc", "a5"],
         "assert": {
             "skipped_contains": ["L1_MTE2_BOUND"],
@@ -200,7 +202,7 @@ CASES = [
     },
     {
         "id": "E10-no-bound-near-limit",
-        "desc": "各 pipe 均 <50% 且求和不落串行指纹 → LATENCY/SYNC 可疑命中而非『无 bound』",
+        "desc": "every pipe <50% and the sum misses the serial fingerprint -> LATENCY/SYNC suspect hits instead of no-bound",
         "args": [
             "--rules",
             str(RULES / "L1-single-core.yaml"),
@@ -213,7 +215,7 @@ CASES = [
     },
     {
         "id": "E11-r-boundary-089-vs-090",
-        "desc": "F3 边界：R=0.89 → COMM_BOUND（唯一）；R=0.90 → BALANCED（唯一）——重叠区已消除",
+        "desc": "F3 boundary: R=0.89 -> COMM_BOUND (only); R=0.90 -> BALANCED (only) -- overlap removed",
         "args": [
             "--rules",
             str(RULES / "L3-inter-card.yaml"),
@@ -226,7 +228,7 @@ CASES = [
     },
     {
         "id": "E12-r-boundary-0110-vs-0111",
-        "desc": "F3 边界：R=1.10 → BALANCED；R=1.11 → COMPUTE_BOUND（档位连续无重叠无双命中）",
+        "desc": "F3 boundary: R=1.10 -> BALANCED; R=1.11 -> COMPUTE_BOUND (continuous bands, no overlap or double hit)",
         "args": [
             "--rules",
             str(RULES / "L3-inter-card.yaml"),
@@ -239,7 +241,7 @@ CASES = [
     },
     {
         "id": "E12b-r-boundary-090-balanced",
-        "desc": "区间上界临界值：R=0.90 → 仅 BALANCED 命中——COMM_BOUND 上界与 BALANCED 下界在 0.90 不重叠（改 <= 即双命中，本用例守护）",
+        "desc": "upper-bound critical value: R=0.90 -> only BALANCED hits -- the COMM_BOUND upper and BALANCED lower bounds do not overlap at 0.90 (changing to <= causes a double hit; this case guards it)",
         "args": [
             "--rules",
             str(RULES / "L3-inter-card.yaml"),
@@ -255,7 +257,7 @@ CASES = [
     },
     {
         "id": "E12c-r-boundary-110-balanced",
-        "desc": "区间上界临界值：R=1.10 → 仅 BALANCED 命中——BALANCED 上界与 COMPUTE_BOUND 下界在 1.10 不重叠（改 <= 即双命中，本用例守护）",
+        "desc": "upper-bound critical value: R=1.10 -> only BALANCED hits -- the BALANCED upper and COMPUTE_BOUND lower bounds do not overlap at 1.10 (changing to <= causes a double hit; this case guards it)",
         "args": [
             "--rules",
             str(RULES / "L3-inter-card.yaml"),
@@ -271,7 +273,7 @@ CASES = [
     },
     {
         "id": "E13-waterfall-layered-facts",
-        "desc": "F4 全瀑布：facts 按包分层，L1 pipe 指标不丢失（审计承诺）",
+        "desc": "F4 full waterfall: facts layered per pack; L1 pipe metrics are not lost (audit promise)",
         "args": [
             "--rules",
             str(RULES / "L3-inter-card.yaml")
@@ -299,7 +301,7 @@ CASES = [
     },
     {
         "id": "E14-l2-head-overhead-derived",
-        "desc": "F6 头开销：task_duration=700（头开销 31%>30%）→ L2_HEAD_OVERHEAD 命中（修复前永 SKIPPED）",
+        "desc": "F6 head overhead: task_duration=700 (31%>30%) -> L2_HEAD_OVERHEAD hits (always SKIPPED before the fix)",
         "args": [
             "--rules",
             str(RULES / "L2-inter-core.yaml"),
@@ -314,7 +316,7 @@ CASES = [
     },
     {
         "id": "E15-occupancy-critical-band",
-        "desc": "F6 分档：4 活跃核/48 物理核（8.3%<10%）→ L2_UNDERUTILIZATION critical 档生效（修复前永 light）",
+        "desc": "F6 banding: 4 active/48 physical cores (8.3%<10%) -> L2_UNDERUTILIZATION critical band applies (always light before the fix)",
         "args": [
             "--rules",
             str(RULES / "L2-inter-core.yaml"),
@@ -332,7 +334,7 @@ CASES = [
     },
     {
         "id": "E16-near-limit-branch",
-        "desc": "F7 接近上限：唯一 critical+high 命中且上界 1.2 ≤ 阈值 1.2 → NEAR_LIMIT（修复前死分支）",
+        "desc": "F7 near limit: the only critical+high hit with upper bound 1.2 <= threshold 1.2 -> NEAR_LIMIT (dead branch before the fix)",
         "args": [
             "--rules",
             str(RULES / "L3-inter-card.yaml"),
@@ -345,7 +347,7 @@ CASES = [
     },
     {
         "id": "E17-no-bound-found-branch",
-        "desc": "F7 语义分离：数据完整但无命中 → NO_BOUND_FOUND（≠ NEAR_LIMIT；下游可区分收手/换指标）",
+        "desc": "F7 split semantics: data complete but nothing hits -> NO_BOUND_FOUND (!= NEAR_LIMIT; downstream can tell stop from re-measure)",
         "args": [
             "--rules",
             str(RULES / "L1-single-core.yaml"),
@@ -358,7 +360,7 @@ CASES = [
     },
     {
         "id": "E18-dirty-scalar-degrade",
-        "desc": "F18 脏输入：--scalar 值 N/A → 警告 + None 降级，引擎不崩溃，反证标 unevaluated",
+        "desc": "F18 dirty input: --scalar value N/A -> warning + None degrade; the engine does not crash and counter-evidence is marked unevaluated",
         "args": [
             "--rules",
             str(RULES / "L1-single-core.yaml"),
@@ -378,7 +380,7 @@ CASES = [
     },
     {
         "id": "E19-vec-counter-evidence-scalar",
-        "desc": "F5 反证复活：--scalar vec_fp32_ratio=61 → cast-heavy 反证命中（修复前永久 unevaluated）",
+        "desc": "F5 counter-evidence revived: --scalar vec_fp32_ratio=61 -> cast-heavy counter-evidence hits (permanently unevaluated before the fix)",
         "args": [
             "--rules",
             str(RULES / "L1-single-core.yaml"),
@@ -398,7 +400,7 @@ CASES = [
     },
     {
         "id": "E20-multikernel-no-name-fail-loud",
-        "desc": "G15：多 kernel CSV 无 --kernel-name → exit 4 拒判（修复前静默跨 kernel 平均错判）",
+        "desc": "G15: multi-kernel CSV without --kernel-name -> exit 4, refuses to judge (silently cross-averaged before the fix)",
         "args": [
             "--rules",
             str(RULES / "L1-single-core.yaml"),
@@ -411,8 +413,8 @@ CASES = [
     },
     {
         "id": "E21-multikernel-filtered",
-        "desc": "G15：--kernel-name matmul_mix 过滤后单 kernel 判定（cube 87.5% critical 命中，"
-        "混合均值会被 gelu 行拉低到 ~50 错过 critical 档）",
+        "desc": "G15: single-kernel verdict after --kernel-name matmul_mix filtering (cube 87.5% critical hit;"
+        " the mixed mean is dragged down to ~50 by the gelu rows and misses the critical band)",
         "args": [
             "--rules",
             str(RULES / "L1-single-core.yaml"),
@@ -431,7 +433,7 @@ CASES = [
     },
     {
         "id": "E22-multikernel-bad-name-fail-loud",
-        "desc": "G15：--kernel-name 拼错 → exit 4（不静默空集判定）",
+        "desc": "G15: misspelled --kernel-name -> exit 4 (no silent empty-set verdict)",
         "args": [
             "--rules",
             str(RULES / "L1-single-core.yaml"),
@@ -446,7 +448,7 @@ CASES = [
     },
     {
         "id": "E23-host-dispatch-cluster-rule",
-        "desc": "P2-4/G17：host_dispatch_us=80 / task=200（40%>30%）→ L2_HOST_DISPATCH_BLOCK 命中 moderate",
+        "desc": "P2-4/G17: host_dispatch_us=80 / task=200 (40%>30%) -> L2_HOST_DISPATCH_BLOCK hits moderate",
         "args": [
             "--rules",
             str(RULES / "L2-inter-core.yaml"),
@@ -464,7 +466,7 @@ CASES = [
     },
     {
         "id": "E24-host-dispatch-no-scalar-skip",
-        "desc": "P2-4/G17：无 host_dispatch_us 标量 → SKIPPED（绑定契约：无生产者不判定）",
+        "desc": "P2-4/G17: no host_dispatch_us scalar -> SKIPPED (binding contract: no producer, no verdict)",
         "args": [
             "--rules",
             str(RULES / "L2-inter-core.yaml"),
@@ -477,9 +479,9 @@ CASES = [
     },
     {
         "id": "E25-dual-caliber-scalar-warning",
-        "desc": "双口径标量警示：--scalar 提供 top_stall_pct → verdict.json 落"
-        "dual_caliber_scalars 登记且 stderr WARN（PcSampling/trace 同名不同义，"
-        "同名输入后到者覆盖不可辨）",
+        "desc": "dual-caliber scalar warning: --scalar supplies top_stall_pct -> verdict.json records"
+        " dual_caliber_scalars and stderr WARNs (PcSampling/trace share a name but not a meaning;"
+        " a later same-name input overwrites the earlier one and the source cannot be told)",
         "args": [
             "--rules",
             str(RULES / "L0-instruction.yaml"),
@@ -496,47 +498,68 @@ CASES = [
 # 加载校验负例）——Step 4 结论门禁的回归网
 # ---------------------------------------------------------------------------
 SCRIPT_CASES = [
-    {"id": "S1-delta-hard-reject", "desc": "口径漂移（device 0→1）→ exit 2 拒绝比较"},
-    {"id": "S2-delta-precision-reject", "desc": "精度非 pass → exit 2 拒绝比较"},
-    {"id": "S3-delta-keep", "desc": "speedup≈1.053（>1.05 边界）→ KEEP"},
+    {
+        "id": "S1-delta-hard-reject",
+        "desc": "caliber drift (device 0->1) -> exit 2, comparison refused",
+    },
+    {
+        "id": "S2-delta-precision-reject",
+        "desc": "precision not pass -> exit 2, comparison refused",
+    },
+    {"id": "S3-delta-keep", "desc": "speedup~1.053 (>1.05 boundary) -> KEEP"},
     {
         "id": "S4-delta-noise-band",
-        "desc": "speedup≈0.992（带内边界）→ 复测处置（含同步重采基线文案）",
+        "desc": "speedup~0.992 (in-band boundary) -> re-measure action (with re-collect-baseline wording)",
     },
-    {"id": "S5-delta-revert", "desc": "speedup≈0.909 → REVERT"},
-    {"id": "S6-mechanism-warn", "desc": "tiling_key/block_dim 变化 → WARN 记录不阻断"},
-    {"id": "S7-repeat-conflict", "desc": "repeat 20 vs 40 → exit 2（HARD 不变量）"},
-    {"id": "S8-noise-band-override", "desc": "--noise-band 0.01 覆写 → 1% 差异判劣化"},
+    {"id": "S5-delta-revert", "desc": "speedup~0.909 -> REVERT"},
+    {
+        "id": "S6-mechanism-warn",
+        "desc": "tiling_key/block_dim change -> WARN recorded, not blocking",
+    },
+    {"id": "S7-repeat-conflict", "desc": "repeat 20 vs 40 -> exit 2 (HARD invariant)"},
+    {
+        "id": "S8-noise-band-override",
+        "desc": "--noise-band 0.01 override -> a 2% difference is judged REVERT (1% falls inside the new band)",
+    },
     {
         "id": "S9-jitter-diagnostics",
-        "desc": "分布字段（p95>2×p50）→ 抖动诊断段 + 双峰提示",
+        "desc": "distribution fields (p95>2xp50) -> jitter-diagnostics section + bimodal hint",
     },
-    {"id": "S10-validation-v1", "desc": "加载校验 V1：未声明指标 → exit 3"},
-    {"id": "S11-validation-v3", "desc": "加载校验 V3：区间重叠→ exit 3"},
-    {"id": "S12-validation-v4", "desc": "加载校验 V4：optional 进 condition → exit 3"},
+    {
+        "id": "S10-validation-v1",
+        "desc": "load validation V1: undeclared metric -> exit 3",
+    },
+    {
+        "id": "S11-validation-v3",
+        "desc": "load validation V3: overlapping intervals -> exit 3",
+    },
+    {
+        "id": "S12-validation-v4",
+        "desc": "load validation V4: optional in condition -> exit 3",
+    },
     {
         "id": "S13-batch-noise-classification",
-        "desc": "issue #308 问题 1：噪声带内/KEEP/REVERT 三对快照过 batch_pipeline，"
-        "矩阵分类须与 delta_compare 结论一致（噪声带文案含「劣化」，子串匹配会误判 REVERT）",
+        "desc": "issue #308 problem 1: three snapshot pairs (noise band/KEEP/REVERT) through batch_pipeline;"
+        " matrix classification must agree with delta_compare (the noise-band wording contains a regression word a substring match would misread as REVERT)",
     },
     {
         "id": "S14-delta-hard-missing-warn",
-        "desc": "issue #308 问题 2：HARD 键单侧缺失（baseline 无 device_id）→ 不阻断但 stderr WARN 留痕",
+        "desc": "issue #308 problem 2: HARD key missing on one side (baseline has no device_id) -> not blocking but recorded as stderr WARN",
     },
     {
         "id": "S15-precision-unverified-provisional",
-        "desc": "精度哨兵：两侧 precision=unverified（collect 占位）→ 不阻断、结论降级"
-        "PROVISIONAL 且 stderr WARN——pass 占位会让第三道精度门禁永真放行（伪 Green）",
+        "desc": "precision sentinel: both sides precision=unverified (collect placeholder) -> not blocking, conclusion downgraded to"
+        " PROVISIONAL with stderr WARN -- a pass placeholder would let the third precision gate pass forever (false green)",
     },
     {
         "id": "S16-precision-fail-still-rejects",
-        "desc": "精度门禁回归：任一侧 fail 仍 exit 2（哨兵引入不放松 fail 的硬拒绝）",
+        "desc": "precision gate regression: either side fail still exits 2 (the sentinel does not relax the hard fail rejection)",
     },
     {
         "id": "S17-precision-missing-invalid-rejects",
-        "desc": "精度白名单回归（检视 P1，fail-closed）：precision 缺失/枚举外值"
-        "（None/PASS/na）→ exit 2——黑名单形态会把无 precision 的手写 result.json"
-        " 静默放行为正式结论",
+        "desc": "precision whitelist regression (review P1, fail-closed): missing/out-of-enum precision"
+        " (None/PASS/na) -> exit 2 -- a blacklist form would silently pass a hand-written result.json without precision"
+        " as a formal conclusion",
     },
 ]
 
@@ -623,35 +646,41 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
             a = _mk_snap(td, "after", device_id="1")
             p = _run_delta(td, b, a)
             if p.returncode != 2 or "device_id" not in p.stderr:
-                errs.append(f"应 exit 2 且 stderr 含 device_id（rc={p.returncode}）")
+                errs.append(
+                    f"expected exit 2 and device_id on stderr (rc={p.returncode})"
+                )
         elif cid == "S2-delta-precision-reject":
             b = _mk_snap(td, "baseline")
             a = _mk_snap(td, "after", precision="fail")
             p = _run_delta(td, b, a)
-            if p.returncode != 2 or "精度" not in p.stderr:
-                errs.append(f"应 exit 2 且 stderr 含精度（rc={p.returncode}）")
+            if p.returncode != 2 or "precision" not in p.stderr:
+                errs.append(
+                    f"expected exit 2 and precision on stderr (rc={p.returncode})"
+                )
         elif cid == "S3-delta-keep":
             b = _mk_snap(td, "baseline", kernel_avg_us=100.0)
             a = _mk_snap(td, "after", kernel_avg_us=95.0)  # 1.0526 > 1.05
             p = _run_delta(td, b, a)
             if p.returncode != 0 or "KEEP" not in p.stdout:
-                errs.append(f"应 KEEP（rc={p.returncode}, out={p.stdout[:80]}）")
+                errs.append(f"expected KEEP (rc={p.returncode}, out={p.stdout[:80]})")
         elif cid == "S4-delta-noise-band":
             b = _mk_snap(td, "baseline", kernel_avg_us=100.0)
             a = _mk_snap(td, "after", kernel_avg_us=100.8)  # 0.992 within band
             p = _run_delta(td, b, a)
             if (
                 p.returncode != 0
-                or "噪声带内" not in p.stdout
-                or "同步重采基线" not in p.stdout
+                or "NOISE" not in p.stdout
+                or "re-collect both the baseline" not in p.stdout
             ):
-                errs.append(f"应噪声带内 + 同步重采文案（out={p.stdout[:120]}）")
+                errs.append(
+                    f"expected the noise band + re-collect-both wording (out={p.stdout[:120]})"
+                )
         elif cid == "S5-delta-revert":
             b = _mk_snap(td, "baseline", kernel_avg_us=100.0)
             a = _mk_snap(td, "after", kernel_avg_us=110.0)  # 0.909
             p = _run_delta(td, b, a)
             if p.returncode != 0 or "REVERT" not in p.stdout:
-                errs.append(f"应 REVERT（out={p.stdout[:80]}）")
+                errs.append(f"expected REVERT (out={p.stdout[:80]})")
         elif cid == "S6-mechanism-warn":
             b = _mk_snap(td, "baseline", tiling_key="tiling_v1", block_dim=24)
             a = _mk_snap(
@@ -659,19 +688,23 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
             )
             p = _run_delta(td, b, a)
             if p.returncode != 0 or "WARN" not in p.stdout:
-                errs.append(f"机制变量应 WARN 不阻断（rc={p.returncode}）")
+                errs.append(
+                    f"mechanism variables should WARN without blocking (rc={p.returncode})"
+                )
         elif cid == "S7-repeat-conflict":
             b = _mk_snap(td, "baseline", repeat=20)
             a = _mk_snap(td, "after", repeat=40)
             p = _run_delta(td, b, a)
             if p.returncode != 2 or "repeat" not in p.stderr:
-                errs.append(f"repeat 漂移应 exit 2（rc={p.returncode}）")
+                errs.append(f"repeat drift should exit 2 (rc={p.returncode})")
         elif cid == "S8-noise-band-override":
             b = _mk_snap(td, "baseline", kernel_avg_us=100.0)
-            a = _mk_snap(td, "after", kernel_avg_us=101.0)  # 0.990
+            a = _mk_snap(td, "after", kernel_avg_us=102.0)  # 0.980 < 0.99
             p = _run_delta(td, b, a, ["--noise-band", "0.01"])
-            if p.returncode != 0 or "劣化" not in p.stdout:
-                errs.append(f"noise-band 0.01 覆写后应判劣化（out={p.stdout[:80]}）")
+            if p.returncode != 0 or "REVERT" not in p.stdout:
+                errs.append(
+                    f"after the --noise-band 0.01 override this should be REVERT (out={p.stdout[:80]})"
+                )
         elif cid == "S9-jitter-diagnostics":
             b = _mk_snap(
                 td,
@@ -686,7 +719,7 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
             p = _run_delta(td, b, a)
             md = (Path(td) / "comp.md").read_text(encoding="utf-8")
             if "抖动诊断" not in md or "双峰" not in md:
-                errs.append("应输出抖动诊断段 + 双峰提示")
+                errs.append("expected the jitter-diagnostics section + bimodal hint")
         elif cid == "S10-validation-v1":
             pack = {
                 "schema": "opstune.rules/1.0",
@@ -702,7 +735,7 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
             }
             rc, err = _run_with_pack(td, pack)
             if rc != 3 or "[V1]" not in err:
-                errs.append(f"V1 应 exit 3（rc={rc}）")
+                errs.append(f"V1 should exit 3 (rc={rc})")
         elif cid == "S11-validation-v3":
             pack = {
                 "schema": "opstune.rules/1.0",
@@ -732,7 +765,7 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
             }
             rc, err = _run_with_pack(td, pack)
             if rc != 3 or "[V3]" not in err:
-                errs.append(f"V3 应 exit 3（rc={rc}）")
+                errs.append(f"V3 should exit 3 (rc={rc})")
         elif cid == "S12-validation-v4":
             pack = {
                 "schema": "opstune.rules/1.0",
@@ -749,7 +782,7 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
             }
             rc, err = _run_with_pack(td, pack)
             if rc != 3 or "[V4]" not in err:
-                errs.append(f"V4 应 exit 3（rc={rc}）")
+                errs.append(f"V4 should exit 3 (rc={rc})")
         elif cid == "S13-batch-noise-classification":
             # 四对快照过 batch_pipeline：噪声带内（100→100.5）/ KEEP（100→80）/
             # REVERT（100→110）/ UNRESOLVED（kernel_avg_us 缺失），矩阵分类必须
@@ -802,7 +835,9 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
                 timeout=120,
             )
             if p.returncode != 0:
-                errs.append(f"batch_pipeline 退出码 {p.returncode}: {p.stderr[:200]}")
+                errs.append(
+                    f"batch_pipeline exit code {p.returncode}: {p.stderr[:200]}"
+                )
             else:
                 md = (c_dir / "matrix" / "comparison_matrix.md").read_text(
                     encoding="utf-8"
@@ -835,7 +870,7 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
                                 break
                     if f"| {expect} |" not in row:
                         errs.append(
-                            f"{variant} 矩阵行应分类 {expect}，实际行：{row or '(未找到)'}"
+                            f"{variant} matrix row should be classified {expect}; actual row: {row or '(not found)'}"
                         )
                 # 汇总桶逐状态断言：UNRESOLVED 计数必须显式出现（修复前无此桶）
                 for variant in ("round-01-noise", "round-02-keep"):
@@ -847,8 +882,8 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
                     seg = m.group(0) if m else ""
                     if "UNRESOLVED" not in seg:
                         errs.append(
-                            f"{variant} 汇总段应含 UNRESOLVED 桶（逐状态计数，"
-                            "case 不得从汇总静默消失）"
+                            f"{variant} summary section should contain the UNRESOLVED bucket (per-status"
+                            " counting; a case must not silently vanish from the summary)"
                         )
         elif cid == "S14-delta-hard-missing-warn":
             # baseline 不带 device_id（snapshot 缺省 None）、after 带 device_id=1：
@@ -858,10 +893,12 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
             a = _mk_snap(td, "after", device_id="1", kernel_avg_us=50.0)
             p = _run_delta(td, b, a)
             if p.returncode != 0:
-                errs.append(f"单侧缺失应放行（rc={p.returncode}）：{p.stderr[:120]}")
+                errs.append(
+                    f"one-sided missing keys should pass (rc={p.returncode}): {p.stderr[:120]}"
+                )
             elif "device_id" not in p.stderr or "WARN" not in p.stderr:
                 errs.append(
-                    f"stderr 应含 device_id WARN 留痕，实际 stderr：{p.stderr[:200]}"
+                    f"stderr should record the device_id WARN; actual stderr: {p.stderr[:200]}"
                 )
         elif cid == "S15-precision-unverified-provisional":
             # 精度哨兵：两侧 unverified（collect_cases 占位形态）→ rc 0 放行但
@@ -873,36 +910,48 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
             p = _run_delta(td, b, a)
             comp = (Path(td) / "comp.md").read_text(encoding="utf-8")
             if p.returncode != 0:
-                errs.append(f"unverified 应放行（rc={p.returncode}）：{p.stderr[:120]}")
+                errs.append(
+                    f"unverified should pass (rc={p.returncode}): {p.stderr[:120]}"
+                )
             # 断言收紧（检视意见）：裸 "PROVISIONAL" 在报告头静态文案行恒出现
             # （「（工程现有测试口径；unverified=未验证，结论 PROVISIONAL）」），
             # 不能作降级证据——只认「## 结论」段的加粗行前缀
             concl = [
                 ln.strip()
                 for ln in comp.splitlines()
-                if ln.strip().startswith("**PROVISIONAL（精度未验证）：")
+                if ln.strip().startswith("**PROVISIONAL (precision unverified): ")
             ]
             if not concl:
                 errs.append(
-                    "结论行应带 **PROVISIONAL（精度未验证）： 前缀（报告头静态文案不算）"
+                    "the conclusion line should carry the **PROVISIONAL (precision unverified):  prefix"
+                    " (static report-header wording does not count)"
                 )
             elif not any(
-                ln.startswith("**PROVISIONAL（精度未验证）：提升") for ln in concl
+                ln.startswith("**PROVISIONAL (precision unverified): KEEP")
+                for ln in concl
             ):
-                errs.append(f"提升结论应带前缀，实际结论行：{concl[0][:80]}")
+                errs.append(
+                    f"the KEEP conclusion should carry the prefix; actual line: {concl[0][:80]}"
+                )
             # 降级后不存在裸 **提升 结论行（前缀插在 ** 与结论词之间）——
             # 旧写法 "**提升 in comp" 守卫恒假使断言空转
-            if any(ln.strip().startswith("**提升") for ln in comp.splitlines()):
-                errs.append("存在无前缀的裸 **提升 结论行（降级未生效或部分回退）")
+            if any(ln.strip().startswith("**KEEP") for ln in comp.splitlines()):
+                errs.append(
+                    "a bare **KEEP conclusion line without the prefix exists (downgrade ineffective or partly reverted)"
+                )
             if "PROVISIONAL" not in p.stderr or "WARN" not in p.stderr:
-                errs.append(f"stderr 应含精度未验证 WARN，实际：{p.stderr[:200]}")
+                errs.append(
+                    f"stderr should carry the precision-unverified WARN; actual: {p.stderr[:200]}"
+                )
         elif cid == "S16-precision-fail-still-rejects":
             # fail 语义不因哨兵引入而放松：任一侧 fail → exit 2 硬拒绝
             b = _mk_snap(td, "baseline")
             a = _mk_snap(td, "after", precision="fail", kernel_avg_us=50.0)
             p = _run_delta(td, b, a)
-            if p.returncode != 2 or "精度" not in p.stderr:
-                errs.append(f"fail 应 exit 2 且 stderr 含精度（rc={p.returncode}）")
+            if p.returncode != 2 or "precision" not in p.stderr:
+                errs.append(
+                    f"fail should exit 2 with precision on stderr (rc={p.returncode})"
+                )
         elif cid == "S17-precision-missing-invalid-rejects":
             # 白名单判定（检视 P1）：precision 缺失（手写/旧版 result.json 形态）
             # 与非法值（PASS/na）须与 fail 同判 exit 2——此前黑名单形态下
@@ -937,12 +986,12 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
                 p = _run_delta(td, b, str(a_path))
                 if p.returncode != 2 or "precision" not in (p.stderr or ""):
                     errs.append(
-                        f"precision {tag} 应 exit 2 且 stderr 含 precision"
-                        f"（rc={p.returncode}，stderr={p.stderr[:150] if p.stderr else ''}）"
+                        f"precision {tag} should exit 2 with precision on stderr"
+                        f" (rc={p.returncode}, stderr={p.stderr[:150] if p.stderr else ''})"
                     )
     if verbose and errs:
         for e in errs:
-            print(f"       ✗ {e}")
+            print(f"       X {e}")
     return (not errs), errs
 
 
@@ -955,15 +1004,19 @@ def run_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
             # 门禁类用例：只断言退出码与 stderr 片段（fail-loud 语义回归）
             if proc.returncode != case["assert"]["exit_code"]:
                 return False, [
-                    f"应 exit {case['assert']['exit_code']}，实际 {proc.returncode}"
-                    f"（stderr: {proc.stderr[:200]}）"
+                    f"expected exit {case['assert']['exit_code']}, actual {proc.returncode}"
+                    f" (stderr: {proc.stderr[:200]})"
                 ]
             frag = case["assert"].get("stderr_contains")
             if frag and frag not in proc.stderr:
-                return False, [f"stderr 应含 {frag!r}，实际 {proc.stderr[:200]!r}"]
+                return False, [
+                    f"stderr should contain {frag!r}, actual {proc.stderr[:200]!r}"
+                ]
             return True, []
         if proc.returncode != 0:
-            return False, [f"verdict.py 退出码 {proc.returncode}: {proc.stderr[:300]}"]
+            return False, [
+                f"verdict.py exit code {proc.returncode}: {proc.stderr[:300]}"
+            ]
         v = json.loads(out.read_text(encoding="utf-8"))
 
     errs = []
@@ -973,13 +1026,15 @@ def run_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
 
     for rid in a.get("hit", []):
         if rid not in hits:
-            errs.append(f"应命中未命中: {rid}（实际命中: {sorted(hits)}）")
+            errs.append(f"should hit but did not: {rid} (actual hits: {sorted(hits)})")
     for rid in a.get("not_hit", []):
         if rid in hits:
-            errs.append(f"不应命中却命中: {rid}")
+            errs.append(f"should not hit but did: {rid}")
     if "hit_either" in a:
         if not set(a["hit_either"]) & hits:
-            errs.append(f"应至少命中其一: {a['hit_either']}（实际: {sorted(hits)}）")
+            errs.append(
+                f"at least one should hit: {a['hit_either']} (actual: {sorted(hits)})"
+            )
     if "hit_or_insufficient" in a:
         ok = set(a["hit_or_insufficient"]) & hits or any(
             rid in skipped
@@ -987,23 +1042,27 @@ def run_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
             for rid in a["hit_or_insufficient"]
         )
         if not ok:
-            errs.append(f"应命中或因证据不足跳过: {a['hit_or_insufficient']}")
+            errs.append(
+                f"should hit or be skipped for insufficient evidence: {a['hit_or_insufficient']}"
+            )
     for rid in a.get("skipped_contains", []):
         if rid not in skipped:
-            errs.append(f"应出现在 skipped: {rid}")
+            errs.append(f"should appear in skipped: {rid}")
     # 双口径标量登记断言（E25）：同名多生产者指标进 --scalar 时判定书必须落
     # dual_caliber_scalars（警示由 verdict stderr 同步输出）
     for name in a.get("dual_caliber_registered", []):
         reg = v.get("dual_caliber_scalars") or []
         if name not in reg:
             errs.append(
-                f"dual_caliber_scalars 应含 {name}，实际 {reg}——同名双口径指标"
-                "（PcSampling/trace）输入不可辨源，判定书必须登记警示"
+                f"dual_caliber_scalars should contain {name}, actual {reg} -- a same-name dual-caliber"
+                " (PcSampling/trace) input has an untraceable source; the verdict must record the warning"
             )
     for rid, frag in a.get("skipped_reason_contains", {}).items():
         entry = skipped.get(rid)
         if entry is None:
-            errs.append(f"应出现在 skipped: {rid}（reason 断言无从检查）")
+            errs.append(
+                f"should appear in skipped: {rid} (the reason assertion cannot be checked)"
+            )
         elif frag not in (entry.get("reason") or ""):
             errs.append(
                 f"skipped[{rid}].reason 应含 {frag!r}，实际 {entry.get('reason')!r}"
@@ -1013,38 +1072,44 @@ def run_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
         for rid, want in a["severity"].items():
             got = hit_map.get(rid, {}).get("severity")
             if got != want:
-                errs.append(f"{rid} severity 应为 {want}，实际 {got}")
+                errs.append(f"{rid} severity should be {want}, actual {got}")
     if "counter_evidence_hit" in a:
         hit_map = {f["rule_id"]: f for f in v["findings"]}
         for rid, ce_ids in a["counter_evidence_hit"].items():
             ces = {c["id"]: c for c in hit_map.get(rid, {}).get("counter_evidence", [])}
             for ce_id in ce_ids:
                 if ce_id not in ces:
-                    errs.append(f"{rid} 反证 {ce_id} 缺失")
+                    errs.append(f"{rid} counter-evidence {ce_id} missing")
                 elif ces[ce_id].get("unevaluated"):
-                    errs.append(f"{rid} 反证 {ce_id} 应已评估（实际 unevaluated）")
+                    errs.append(
+                        f"{rid} counter-evidence {ce_id} should be evaluated (actually unevaluated)"
+                    )
     if "counter_evidence_unevaluated" in a:
         hit_map = {f["rule_id"]: f for f in v["findings"]}
         for rid, ce_ids in a["counter_evidence_unevaluated"].items():
             ces = {c["id"]: c for c in hit_map.get(rid, {}).get("counter_evidence", [])}
             for ce_id in ce_ids:
                 if ce_id not in ces:
-                    errs.append(f"{rid} 反证 {ce_id} 缺失")
+                    errs.append(f"{rid} counter-evidence {ce_id} missing")
                 elif not ces[ce_id].get("unevaluated"):
-                    errs.append(f"{rid} 反证 {ce_id} 应为 unevaluated（缺失语义）")
+                    errs.append(
+                        f"{rid} counter-evidence {ce_id} should be unevaluated (missing-metric semantics)"
+                    )
     if "facts_pack_contains" in a:
         facts = v.get("facts", {})
         for pack, metrics in a["facts_pack_contains"].items():
             if pack not in facts:
-                errs.append(f"facts 应含包层 {pack}（实际键: {list(facts)}）")
+                errs.append(
+                    f"facts should contain pack {pack} (actual keys: {list(facts)})"
+                )
                 continue
             for m in metrics:
                 if m not in facts[pack]:
-                    errs.append(f"facts[{pack}] 应含指标 {m}")
+                    errs.append(f"facts[{pack}] should contain metric {m}")
     if "verdict" in a and v["verdict"] != a["verdict"]:
-        errs.append(f"verdict 应为 {a['verdict']}，实际 {v['verdict']}")
+        errs.append(f"verdict should be {a['verdict']}, actual {v['verdict']}")
     if "rows" in a and v.get("rows") != a["rows"]:
-        errs.append(f"rows 应为 {a['rows']}，实际 {v.get('rows')}")
+        errs.append(f"rows should be {a['rows']}, actual {v.get('rows')}")
 
     if verbose:
         print(
@@ -1066,11 +1131,11 @@ def main() -> int:
         else:
             failed.append(case["id"])
             for e in errs:
-                print(f"       ✗ {e}")
-    print(f"\n{passed}/{len(CASES) + len(SCRIPT_CASES)} 通过")
+                print(f"       X {e}")
+    print(f"\n{passed}/{len(CASES) + len(SCRIPT_CASES)} passed")
     if failed:
         print(
-            f"失败用例: {', '.join(failed)} —— 规则/阈值变更未过回归，禁止合入（阈值纪律）"
+            f"Failed cases: {', '.join(failed)} -- a rule/threshold change failed regression; merge blocked (threshold discipline)"
         )
         return 1
     return 0

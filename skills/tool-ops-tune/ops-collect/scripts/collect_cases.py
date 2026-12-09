@@ -72,7 +72,9 @@ def load_cases(path: str) -> list[dict]:
         rows = list(csv.DictReader(f))
     for r in rows:
         if not r.get("case_id") or not r.get("shape") or not r.get("dtype"):
-            raise SystemExit(f"ERROR: cases.csv 行缺必需列（case_id/shape/dtype）: {r}")
+            raise SystemExit(
+                f"ERROR: cases.csv row missing required columns (case_id/shape/dtype): {r}"
+            )
     return rows
 
 
@@ -117,7 +119,7 @@ def run_collect(
         return {
             "status": "failed",
             "rc": proc.returncode,
-            "stderr": "collect_board 退出 0 但无 manifest",
+            "stderr": "collect_board exited 0 but produced no manifest",
             "manifest": None,
         }
     blocks_ok = all(b.get("status") == "ok" for b in manifest.get("blocks", []))
@@ -211,14 +213,14 @@ def main() -> int:
         cases = [c for c in cases if c["case_id"] in wanted]
         if not cases:
             print(
-                f"ERROR: --cases-subset 无匹配 case（{sorted(wanted)}）",
+                f"ERROR: --cases-subset matched no case ({sorted(wanted)})",
                 file=sys.stderr,
             )
             return 1
     elif args.max_cases and len(cases) > args.max_cases:
         cases = cases[: args.max_cases]
         print(
-            f"WARN: cases 截断为前 {args.max_cases}（A1 铁律，报告必须告知用户）",
+            f"WARN: cases truncated to the first {args.max_cases} (A1 rule; the report must tell the user)",
             file=sys.stderr,
         )
 
@@ -260,7 +262,7 @@ def main() -> int:
                             "case_id": cid,
                             "variant": vname,
                             "status": "skipped",
-                            "reason": "cases.csv 无 ref_impl（该 case 无标杆定义）",
+                            "reason": "cases.csv has no ref_impl (this case defines no reference)",
                         }
                     )
                     continue
@@ -287,7 +289,7 @@ def main() -> int:
                         "case_id": cid,
                         "variant": vname,
                         "status": "reused",
-                        "reason": "已有 manifest（防重采闸门），直接复用",
+                        "reason": "existing manifest (re-collection gate); reused as-is",
                     }
                 )
                 continue
@@ -357,15 +359,15 @@ def main() -> int:
     )
 
     print(
-        f"perf_data.csv → {perf_path}（{len(perf_rows)} 行 = {len(cases)} case × {len(variants)} variant）"
+        f"perf_data.csv -> {perf_path} ({len(perf_rows)} rows = {len(cases)} cases x {len(variants)} variants)"
     )
     if failed:
         print(
-            f"⚠ {len(failed)} 项 failed/partial（详见 collect_summary.json）——伪 Green 防护：不得从清单抹掉",
+            f"WARNING: {len(failed)} failed/partial item(s) (see collect_summary.json) -- false-green guard: must not be dropped from the list",
             file=sys.stderr,
         )
     print(
-        f"下一步：batch_pipeline.py --from-collect {out_root} --baseline-variant "
+        f"Next: batch_pipeline.py --from-collect {out_root} --baseline-variant "
         f"{'system' if len(variants) > 1 else 'custom'} ..."
     )
     return 1 if any(s["status"] == "failed" for s in status_rows) else 0

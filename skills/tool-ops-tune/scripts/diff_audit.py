@@ -172,7 +172,8 @@ def main() -> int:
     baseline, opt = Path(args.baseline), Path(args.opt)
     if not baseline.is_dir() or not opt.is_dir():
         print(
-            f"ERROR: --baseline/--opt 必须是目录（{baseline} / {opt}）", file=sys.stderr
+            f"ERROR: --baseline/--opt must be directories ({baseline} / {opt})",
+            file=sys.stderr,
         )
         return 1
 
@@ -186,7 +187,8 @@ def main() -> int:
         )
         if not isinstance(cards, list) or args.index >= len(cards):
             print(
-                f"ERROR: candidates.json 无序号 {args.index} 的方案卡", file=sys.stderr
+                f"ERROR: candidates.json has no plan card with index {args.index}",
+                file=sys.stderr,
             )
             return 1
         card = cards[args.index]
@@ -246,30 +248,31 @@ def main() -> int:
         out.write_text(
             json.dumps(audit, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-        print(f"audit → {out}")
+        print(f"audit -> {out}")
 
     print(
-        f"diff audit: {audit['verdict']}（{len(changed)} 文件 / {n_lines} 行"
-        f"{'，方案卡未声明范围：仅记录' if declared is None else ''}）"
+        f"diff audit: {audit['verdict']} ({len(changed)} file(s) / {n_lines} line(s)"
+        f"{'; plan card declares no scope: record only' if declared is None else ''})"
     )
     for rel, st in sorted(changed.items()):
-        mark = "  ✗ 超范围" if rel in out_of_scope else ""
+        mark = "  X out-of-scope" if rel in out_of_scope else ""
         print(f"  [{st}] {rel}{mark}")
     if out_of_scope:
         print(
-            f"\nERROR: {len(out_of_scope)} 个文件超出方案卡 diff_sketch_files 声明范围——"
-            "该轮收益不可归因（UNATTRIBUTABLE），禁止进 KEEP 仲裁；",
+            f"\nERROR: {len(out_of_scope)} file(s) fall outside the plan card's declared diff_sketch_files range --"
+            " this round's gain is unattributable (UNATTRIBUTABLE) and must not enter KEEP arbitration;",
             file=sys.stderr,
         )
         print(
-            "  处置：回滚超范围改动重测，或确认后把文件补进方案卡并说明为何属同一原子机制。",
+            "  Handle it by rolling back the out-of-scope changes and re-measuring, or confirm the files, add them to the"
+            " plan card and explain why they belong to the same atomic mechanism.",
             file=sys.stderr,
         )
         return 2
     if oversized:
         print(
-            f"\nERROR: 改动 {n_lines} 行 > 上限 {args.max_changed_lines}——疑似混入无关改动"
-            "（UNATTRIBUTABLE）。确属大改（如模板整体替换）时用 --max-changed-lines 重估。",
+            f"\nERROR: {n_lines} changed lines > the cap {args.max_changed_lines} -- unrelated changes may have crept in"
+            " (UNATTRIBUTABLE). If this is genuinely a large change (e.g. a whole-template replacement), re-evaluate with --max-changed-lines.",
             file=sys.stderr,
         )
         return 2

@@ -110,11 +110,11 @@ int main(int argc, char** argv)
             outPath = argv[i + 1];
     }
     if (outPath == nullptr) {
-        std::fprintf(stderr, "ERROR: --output <path> 必填（结果 JSON 路径由调用方指定）\n");
+        std::fprintf(stderr, "ERROR: --output <path> is required (the caller specifies the result JSON path)\n");
         return 1;
     }
     if (repeat < 3) {
-        std::fprintf(stderr, "ERROR: repeat >= 3（稳态采样下限，SKILL.md 计时口径）\n");
+        std::fprintf(stderr, "ERROR: repeat >= 3 (steady-state sampling floor; see the SKILL.md timing caliber)\n");
         return 1;
     }
 
@@ -124,14 +124,14 @@ int main(int argc, char** argv)
     BenchContext ctx;
     ACL_CHECK(aclrtCreateStream(&ctx.stream));
     if (!setup(ctx)) {
-        std::fprintf(stderr, "ERROR: setup 失败（检查输入分配/初始化）\n");
+        std::fprintf(stderr, "ERROR: setup failed (check input allocation/initialization)\n");
         return 1;
     }
 
     // ---- warmup 轮（剔除冷跑：首次含初始化与缓存预热）----
     for (int i = 0; i < warmup; ++i) {
         if (!run_once(ctx)) {
-            std::fprintf(stderr, "ERROR: warmup run 失败\n");
+            std::fprintf(stderr, "ERROR: warmup run failed\n");
             return 1;
         }
     }
@@ -148,7 +148,7 @@ int main(int argc, char** argv)
         ACL_CHECK(aclrtRecordEvent(evStart, ctx.stream));
         for (int i = 0; i < kLaunchPerRound; ++i) {
             if (!run_once(ctx)) {
-                std::fprintf(stderr, "ERROR: steady run 失败\n");
+                std::fprintf(stderr, "ERROR: steady run failed\n");
                 return 1;
             }
         }
@@ -190,7 +190,7 @@ int main(int argc, char** argv)
     std::printf(
         "kernel_avg_us(p50)=%.3f  p95=%.3f  max=%.3f  (warmup=%d repeat=%d × %d launch)\n", avg, p95, maxv, warmup,
         repeat, kLaunchPerRound);
-    std::printf("→ %s（喂 snapshot.py：--kernel-avg-us %.3f --timing-method event ...）\n", outPath, avg);
+    std::printf("-> %s (feed snapshot.py: --kernel-avg-us %.3f --timing-method event ...)\n", outPath, avg);
 
     teardown(ctx);
     ACL_CHECK(aclrtDestroyStream(ctx.stream));

@@ -65,17 +65,17 @@ def convert_row(idx: int, row: dict) -> tuple[dict | None, str | None]:
     case_id = row.get("case_id") or row.get("name") or f"c{idx:02d}"
     inputs = row.get("inputs")
     if not isinstance(inputs, list) or not inputs:
-        return None, f"{case_id}: 无 inputs 数组"
+        return None, f"{case_id}: no inputs array"
     tensors = [i for i in inputs if isinstance(i, dict) and i.get("type") == "tensor"]
     if not tensors:
-        return None, f"{case_id}: 无 tensor 输入（无可比性能形态）"
+        return None, f"{case_id}: no tensor input (no comparable performance form)"
     t = tensors[0]
     shape = t.get("shape")
     if not isinstance(shape, (list, tuple)) or not shape:
-        return None, f"{case_id}: tensor 输入无 shape"
+        return None, f"{case_id}: tensor input has no shape"
     dtype = DTYPE_MAP.get(str(t.get("dtype", "")).lower())
     if not dtype:
-        return None, f"{case_id}: 未知 dtype {t.get('dtype')!r}"
+        return None, f"{case_id}: unknown dtype {t.get('dtype')!r}"
     attrs = []
     for i in inputs:
         if isinstance(i, dict) and i.get("type") != "tensor" and "name" in i:
@@ -114,10 +114,10 @@ def main() -> int:
             try:
                 row = json.loads(line)
             except json.JSONDecodeError as e:
-                skipped.append(f"line {idx}: JSON 解析失败（{e}）")
+                skipped.append(f"line {idx}: JSON parsing failed ({e})")
                 continue
             if not isinstance(row, dict):
-                skipped.append(f"line {idx}: JSON 顶层必须是对象")
+                skipped.append(f"line {idx}: top-level JSON must be an object")
                 continue
             converted, reason = convert_row(idx, row)
             if converted is None:
@@ -126,9 +126,9 @@ def main() -> int:
                 rows_out.append(converted)
 
     if not rows_out:
-        print("ERROR: 无可转换行（全部 skipped，见 stderr）", file=sys.stderr)
+        print("ERROR: no convertible rows (all skipped; see stderr)", file=sys.stderr)
         for s in skipped:
-            print(f"  ⚠ {s}", file=sys.stderr)
+            print(f"  SKIPPED: {s}", file=sys.stderr)
         return 1
 
     truncated = False
@@ -136,8 +136,8 @@ def main() -> int:
         rows_out = rows_out[: args.max_cases]
         truncated = True
         print(
-            f"WARN: 用例 {len(rows_out)} > {args.max_cases}，取前 {args.max_cases}"
-            f"（A1 铁律截断，报告必须告知用户）",
+            f"WARN: cases {len(rows_out)} > {args.max_cases}; taking the first {args.max_cases}"
+            f" (A1 rule truncation; the report must tell the user)",
             file=sys.stderr,
         )
 
@@ -152,13 +152,13 @@ def main() -> int:
             writer.writerow([r["case_id"], r["shape"], r["dtype"], r["attrs"]])
 
     print(
-        f"cases.csv → {out}（{len(rows_out)} 行"
-        f"{'（A1 截断）' if truncated else ''}，skipped {len(skipped)}）"
+        f"cases.csv -> {out} ({len(rows_out)} rows"
+        f"{' (A1 truncated)' if truncated else ''}, skipped {len(skipped)})"
     )
     for s in skipped[:10]:
-        print(f"  ⚠ skipped: {s}", file=sys.stderr)
+        print(f"  SKIPPED: {s}", file=sys.stderr)
     if len(skipped) > 10:
-        print(f"  ⚠ …共 {len(skipped)} 条 skipped", file=sys.stderr)
+        print(f"  ... {len(skipped)} skipped in total", file=sys.stderr)
     return 0
 
 

@@ -56,7 +56,7 @@ NOISE_BAND = 0.05  # ±5%：噪声带内不归因（run 间噪声 >5% 时小于�
 # 三处必须同步，改措辞须连同消费方一起改（跨文件契约）。
 PRECISION_STATES = ("pass", "fail", "unverified")
 PRECISION_UNVERIFIED = "unverified"
-PROV_MARK = "PROVISIONAL（精度未验证）："  # 结论行前缀（不含 **；行首 ** 由 md 模板加）
+PROV_MARK = "PROVISIONAL (precision unverified): "  # 结论行前缀（不含 **；行首 ** 由 md 模板加）
 
 
 def load(p: str) -> dict:
@@ -97,10 +97,14 @@ def main() -> int:
     ]
     if diffs:
         print(
-            "ERROR: 基线与优化后口径不一致，禁止比较：\n  " + "\n  ".join(diffs),
+            "ERROR: baseline and after calibers disagree; comparison forbidden:\n  "
+            + "\n  ".join(diffs),
             file=sys.stderr,
         )
-        print("任一口径字段变化都应重建基线（跨口径比较禁令）。", file=sys.stderr)
+        print(
+            "Any caliber field change requires rebuilding the baseline (cross-caliber comparison ban).",
+            file=sys.stderr,
+        )
         return 2
     # 口径键缺失留痕（issue #308）：任一侧缺失的 HARD 键跳过比对，但口径
     # 不完整必须可见——不静默放行后直接产出 KEEP/REVERT 结论（snapshot 的
@@ -108,19 +112,21 @@ def main() -> int:
     missing_side = [
         (
             k,
-            "双侧缺" if (base.get(k) is None and after.get(k) is None) else "单侧缺",
-            f"baseline={'缺' if base.get(k) is None else base.get(k)!r}"
-            f" / after={'缺' if after.get(k) is None else after.get(k)!r}",
+            "missing on both sides"
+            if (base.get(k) is None and after.get(k) is None)
+            else "missing on one side",
+            f"baseline={'missing' if base.get(k) is None else base.get(k)!r}"
+            f" / after={'missing' if after.get(k) is None else after.get(k)!r}",
         )
         for k in hard
         if base.get(k) is None or after.get(k) is None
     ]
     if missing_side:
         print(
-            "WARN: 口径键缺失（缺失键不参与硬校验；本结论建立在口径不完整的数据上，"
-            "snapshot 侧补齐后重比）：\n"
+            "WARN: caliber keys missing (missing keys are excluded from the hard check; this conclusion rests on"
+            " incomplete caliber data; fill them in on the snapshot side and re-compare):\n"
             + "\n".join(
-                f"  {k} [{which}]：{detail}" for k, which, detail in missing_side
+                f"  {k} [{which}]: {detail}" for k, which, detail in missing_side
             ),
             file=sys.stderr,
         )
@@ -147,33 +153,33 @@ def main() -> int:
     # 合法三态走 PRECISION_STATES 单点定义。
     if any(s not in PRECISION_STATES for s in precision_states):
         print(
-            "ERROR: precision 取值非法，必须为 pass/fail/unverified（unverified"
-            " 哨兵除外，降级 PROVISIONAL） "
+            "ERROR: illegal precision value; must be pass/fail/unverified (unverified"
+            " is the only sentinel and downgrades to PROVISIONAL) "
             f"(baseline={base.get('precision')!r}, after={after.get('precision')!r})",
             file=sys.stderr,
         )
         return 2
     if any(s == "fail" for s in precision_states):
         print(
-            "ERROR: 精度门禁未通过（precision=fail 的结果禁止生成性能结论） "
-            f"(baseline={base.get('precision')}, after={after.get('precision')})；"
-            "unverified 不拒绝但降级为 PROVISIONAL",
+            "ERROR: precision gate failed (results with precision=fail must not yield performance conclusions) "
+            f"(baseline={base.get('precision')}, after={after.get('precision')}); "
+            "unverified is not rejected but downgrades to PROVISIONAL",
             file=sys.stderr,
         )
         return 2
     if unverified_side:
         print(
-            "WARN: 精度未验证（"
+            "WARN: precision unverified ("
             + "/".join(unverified_side)
-            + " 侧 precision=unverified）："
-            "结论降级为 PROVISIONAL——Phase 4 精度验证填真值"
-            "（改 perf_data.csv 后重跑本对比）后方可作为正式归档依据",
+            + " side(s) have precision=unverified): "
+            "conclusion downgraded to PROVISIONAL -- fill in the real Phase 4 precision values"
+            " (edit perf_data.csv and rerun this comparison) before it can serve as a formal archive basis",
             file=sys.stderr,
         )
 
     # 机制变量 WARN ----
     mech_warns = [
-        f"{k}: {base.get(k)!r} → {after.get(k)!r}"
+        f"{k}: {base.get(k)!r} -> {after.get(k)!r}"
         for k in MECHANISM_KEYS
         if base.get(k) is not None
         and after.get(k) is not None
@@ -188,32 +194,40 @@ def main() -> int:
     prov_mark = PROV_MARK if provisional else ""
     if speedup is None:
         conclusion = (
-            f"{prov_mark}UNRESOLVED：缺少可比的 kernel_avg_us"
-            "（或标记为 partial/dry_run）"
+            f"{prov_mark}UNRESOLVED: no comparable kernel_avg_us"
+            " (or marked partial/dry_run)"
         )
-        action = "补齐性能数据或更换计时口径后重比"
+        action = (
+            "Fill in the performance data or switch timing caliber, then re-compare"
+        )
     elif speedup > 1 + args.noise_band:
         conclusion = (
-            f"{prov_mark}提升：speedup={speedup:.3f}x"
-            f"（>{1 + args.noise_band:.2f} 超出噪声带）"
+            f"{prov_mark}KEEP: speedup={speedup:.3f}x"
+            f" (>{1 + args.noise_band:.2f}, beyond the noise band)"
         )
-        action = "KEEP：该轮保留，进入下一轮单变量迭代"
+        action = (
+            "KEEP: retain this round and proceed to the next single-variable iteration"
+        )
     elif speedup < 1 - args.noise_band:
         conclusion = (
-            f"{prov_mark}劣化：speedup={speedup:.3f}x（<{1 - args.noise_band:.2f}）"
+            f"{prov_mark}REVERT: speedup={speedup:.3f}x (<{1 - args.noise_band:.2f})"
         )
-        action = "REVERT：回滚本轮改动；回滚后须复跑确认回到基线水平再进入下一轮"
+        action = (
+            "REVERT: roll back this round's changes; after rolling back, rerun to confirm the"
+            " baseline level before the next round"
+        )
     else:
         conclusion = (
-            f"{prov_mark}噪声带内（{speedup:.3f}x，"
-            f"±{args.noise_band * 100:.0f}% 内）：不判收益也不判劣化"
+            f"{prov_mark}NOISE: {speedup:.3f}x,"
+            f" within ±{args.noise_band * 100:.0f}%: neither a gain nor a regression"
         )
         # F9：repeat 是 HARD key——翻倍复测必须「以新 repeat 同步重采基线与优化侧、
         # 重建快照（新目录）后再比」，直接翻倍 after 会被口径硬校验 exit 2 拒绝
         action = (
-            "增加采样轮次（repeat 翻倍）复测：以新 repeat **同步重采基线与优化侧**、"
-            "在新目录重建两侧快照后再比（repeat 属口径指纹，单侧翻倍会被 HARD 校验拒绝）；"
-            "仍落带内按无稳定收益处置"
+            "Re-measure with more sampling rounds (double repeat): with the new repeat, **re-collect both the"
+            " baseline and the optimized side** and rebuild both snapshots in a new directory before comparing"
+            " (repeat is part of the caliber fingerprint; doubling only one side is rejected by the HARD check);"
+            " if it still falls inside the band, treat it as having no stable gain"
         )
 
     # 误差指纹对照（精度数字必须同量级）
@@ -322,11 +336,11 @@ def main() -> int:
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(md) + "\n", encoding="utf-8")
-    print(f"结论: {conclusion}")
-    print(f"处置: {action}")
+    print(f"conclusion: {conclusion}")
+    print(f"action: {action}")
     if mech_warns:
-        print("WARN 机制变量变化（预期内）: " + "; ".join(mech_warns))
-    print(f"→ {out}")
+        print("WARN mechanism variable change (expected): " + "; ".join(mech_warns))
+    print(f"-> {out}")
     return 0
 
 

@@ -26,11 +26,11 @@ pass() { echo "[PASS] $1"; }
 fail() { echo "[FAIL] $1"; FAILURES=$((FAILURES + 1)); }
 check() { if [[ $? -eq 0 ]]; then pass "$1"; else fail "$1"; fi }
 
-echo "=== smoke 1: bash 语法检查（collect_board.sh）==="
+echo "=== smoke 1: bash syntax check (collect_board.sh) ==="
 bash -n "$REPO_ROOT/ops-collect/scripts/collect_board.sh" 2>/dev/null
 check "bash -n collect_board.sh"
 
-echo "=== smoke 2: msprof shim 三模式干跑 ==="
+echo "=== smoke 2: msprof shim dry run in three modes ==="
 SMOKE_TMP="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_TMP"' EXIT
 SHIM_BIN="$SMOKE_TMP/bin"; mkdir -p "$SHIM_BIN"
@@ -62,7 +62,7 @@ m = json.load(open('$OUT_DIR/collection_manifest.json'))
 assert m['mode'] == '$MODE'
 assert m['blocks'] and all(b['status'] == 'ok' for b in m['blocks']), m['blocks']
 " 2>/dev/null; then
-    pass "collect_board.sh --mode $MODE（shim 干跑 + manifest 全 ok）"
+    pass "collect_board.sh --mode $MODE (shim dry run + all manifest blocks ok)"
   else
     fail "collect_board.sh --mode $MODE"
   fi
@@ -76,14 +76,14 @@ GUARD_RC=0
 GUARD_ERR=$(PATH="$SHIM_BIN:$PATH" bash "$REPO_ROOT/ops-collect/scripts/collect_board.sh" \
     --exe /bin/true --mode standard --ranks 4 --output "$SMOKE_TMP/prof_guard" 2>&1) || GUARD_RC=$?
 if [[ $GUARD_RC -ne 0 ]] && grep -q -- "--mode mc2" <<< "$GUARD_ERR"; then
-  pass "collect_board.sh --mode standard --ranks 4 拒绝并引导 mc2（rc=$GUARD_RC）"
+  pass "collect_board.sh --mode standard --ranks 4 rejected with mc2 guidance (rc=$GUARD_RC)"
 else
-  fail "collect_board.sh ranks 守卫（rc=$GUARD_RC，stderr 未含引导）"
+  fail "collect_board.sh ranks guard (rc=$GUARD_RC, stderr lacked guidance)"
 fi
 
-echo "=== smoke 3: isolation from-prof 干跑（R 值档位从规则 YAML 派生）==="
+echo "=== smoke 3: isolation from-prof dry run (R bands derived from the rules YAML) ==="
 if [ ! -f "$REPO_ROOT/ops-collect/scripts/isolation_test.py" ]; then
-  echo "[SKIP] isolation_test.py 未交付（随多卡域 PR），smoke 3 暂跳过——交付后本段自动生效"
+  echo "[SKIP] isolation_test.py not delivered yet (ships with the multi-card PR); smoke 3 skipped -- this section activates once it lands"
 else
 ISO_TMP="$SMOKE_TMP/iso"
 mkdir -p "$ISO_TMP/comm/PROF_x/mindstudio_profiler_output" "$ISO_TMP/compute/PROF_y/mindstudio_profiler_output"
@@ -102,7 +102,7 @@ assert d['bound_hint'] == 'L3_MC2_STRONG_COMPUTE', d['bound_hint']
 assert d['mte2_ratio_pure'] is not None
 assert 'mte2_ratio_pure' in d['verdict_scalar']
 " 2>/dev/null; then
-  pass "isolation_test from-prof（R≈2.4 → STRONG_COMPUTE + mte2_ratio_pure 产出）"
+  pass "isolation_test from-prof (R~2.4 -> STRONG_COMPUTE + mte2_ratio_pure produced)"
 else
   fail "isolation_test from-prof"
 fi
@@ -125,23 +125,23 @@ for r, want in cases.items():
     got, _ = classify_r(r, bands)
     assert got == want, f'R={r}: {got} != {want}'
 " 2>/dev/null; then
-  pass "isolation_test 档界值双侧（0.5/0.9/1.1/2.0 开闭语义正确）"
+  pass "isolation_test band boundary both sides (0.5/0.9/1.1/2.0 open/closed semantics correct)"
 else
-  fail "isolation_test 档界值双侧（开闭语义回归）"
+  fail "isolation_test band boundary both sides (open/closed semantics regressed)"
 fi
 fi
 
-echo "=== smoke 4: 规则包加载校验（四包零误报）==="
+echo "=== smoke 4: rules-pack load validation (four packs, zero false positives) ==="
 if python3 "$REPO_ROOT/ops-verdict/scripts/verdict.py" \
     --rules "$REPO_ROOT/ops-verdict/rules/L3-inter-card.yaml,$REPO_ROOT/ops-verdict/rules/L2-inter-core.yaml,$REPO_ROOT/ops-verdict/rules/L1-single-core.yaml,$REPO_ROOT/ops-verdict/rules/L0-instruction.yaml" \
     --soc a5 --scalar t_comm_us=100,t_compute_us=250 \
     -o "$SMOKE_TMP/v.json" >/dev/null 2>&1; then
-  pass "四规则包全瀑布加载校验通过（V1-V4 零误报）"
+  pass "all four rules packs passed waterfall load validation (V1-V4 zero false positives)"
 else
-  fail "四规则包全瀑布加载校验"
+  fail "four-pack waterfall load validation"
 fi
 
-echo "=== smoke 5: 防回归自证——顶层 local 注入必须被冒烟抓住 ==="
+echo "=== smoke 5: regression self-proof -- a top-level local injection must be caught by smoke ==="
 INJECT_TMP="$SMOKE_TMP/inject.sh"
 cp "$REPO_ROOT/ops-collect/scripts/collect_board.sh" "$INJECT_TMP"
 # 在 mc2 case 前注入一行顶层 local（复刻「local 函数外使用」bug 形态）
@@ -154,20 +154,20 @@ t = t.replace("  mc2)\n    run_msprof_mc2\n", "  mc2)\n    local injected=1\n   
 p.write_text(t, encoding="utf-8")
 PYEOF
 if bash "$INJECT_TMP" --exe /bin/true --mode mc2 --output "$SMOKE_TMP/prof_inject" >/dev/null 2>&1; then
-  fail "顶层 local 注入未被抓住（冒烟网失效）"
+  fail "top-level local injection was not caught (smoke net broken)"
 else
-  pass "顶层 local 注入 → mc2 模式退出非 0（bash -n 查不出类 bug 冒烟可抓）"
+  pass "top-level local injection -> mc2 mode exits non-zero (smoke catches bugs bash -n cannot)"
 fi
 
-echo "=== smoke 6: 族表资产静态断言（防 SKILL.md 数据漂移）==="
+echo "=== smoke 6: family-table asset static assertion (guards against SKILL.md data drift) ==="
 if [ -f "$REPO_ROOT/ops-family/scripts/family_asset_audit.py" ]; then
   python3 "$REPO_ROOT/ops-family/scripts/family_asset_audit.py" >/dev/null 2>&1
-  check "family_asset_audit.py（族表模板数与实测一致）"
+  check "family_asset_audit.py (family template counts match measurement)"
 else
-  echo "[SKIP] family_asset_audit.py 未交付（随算子族 PR），smoke 6 暂跳过——交付后本段自动生效"
+  echo "[SKIP] family_asset_audit.py not delivered yet (ships with the operator-family PR); smoke 6 skipped -- this section activates once it lands"
 fi
 
-echo "=== smoke 7: facts_bridge 真实导出干跑（--scalar 标量生产者）==="
+echo "=== smoke 7: facts_bridge real-export dry run (--scalar scalar producer) ==="
 BRIDGE_TMP="$SMOKE_TMP/bridge"
 mkdir -p "$BRIDGE_TMP/fixtures"
 # 用 fixture 形态（本仓 6 个 fixtures 同款逐核明细 + 顶层 7 组导出）构造最小产物集
@@ -192,9 +192,9 @@ assert abs(s['task_duration_us'] - 14.7) < 0.01, s
 assert s['block_dim'] == 8 and s['physical_cores'] == 48, s
 assert d['missing'] == [], d['missing']
 " 2>/dev/null; then
-  pass "facts_bridge 标量提取与峰值换算（7 标量 + 换算正确）"
+  pass "facts_bridge scalar extraction and peak conversion (7 scalars + conversions correct)"
 else
-  fail "facts_bridge 标量提取"
+  fail "facts_bridge scalar extraction"
 fi
 
 # physical_cores 分母按行集核型选择：row_count 是活跃子块行数
@@ -218,14 +218,14 @@ s = d['scalars']
 # cube 主导行集 → 分母按行型选 ai_core_cnt（a2=24；非 48 的 AIV 值）
 assert s['physical_cores'] == 24, s
 " 2>/dev/null; then
-  pass "facts_bridge cube 行集分母按行型选择（physical_cores=ai_core_cnt 24）"
+  pass "facts_bridge cube row-set denominator picked by row kind (physical_cores=ai_core_cnt 24)"
 else
-  fail "facts_bridge cube 行集分母（行型错维回归）"
+  fail "facts_bridge cube row-set denominator (row-kind dimension regressed)"
 fi
 
 
 
-echo "=== smoke 8: timing 模式干跑（event 计时 harness 归档）==="
+echo "=== smoke 8: timing mode dry run (event timing harness archived) ==="
 TIMING_TMP="$SMOKE_TMP/timing"
 mkdir -p "$TIMING_TMP"
 cat > "$TIMING_TMP/fake_harness.sh" <<'HARNESS'
@@ -243,7 +243,7 @@ assert m['blocks'][0]['name'] == 'timing_harness' and m['blocks'][0]['status'] =
 r = json.load(open('$TIMING_TMP/prof/result.json'))
 assert r['kernel_avg_us'] == 14.2
 " 2>/dev/null; then
-  pass "collect_board.sh --mode timing（harness result.json 归档 + manifest ok）"
+  pass "collect_board.sh --mode timing (harness result.json archived + manifest ok)"
 else
   fail "collect_board.sh --mode timing"
 fi
@@ -270,15 +270,15 @@ assert m['blocks'][0]['name'] == 'timing_harness', m['blocks']
 assert m['blocks'][0]['status'] == 'failed', m['blocks']
 assert 'rc=3' in m['blocks'][0]['note'], m['blocks']
 " 2>/dev/null; then
-  pass "collect_board.sh --mode timing 失败分支（manifest 落盘 + failed 块 + rc 留痕）"
+  pass "collect_board.sh --mode timing failure branch (manifest written + failed block + rc recorded)"
 else
-  fail "collect_board.sh --mode timing 失败分支（manifest 丢失=死代码回归）"
+  fail "collect_board.sh --mode timing failure branch (manifest lost = dead-code regression)"
 fi
 
 
-echo "=== smoke 9: tiling_candidates 四族干跑（候选生成 + 容量校验）==="
+echo "=== smoke 9: tiling_candidates dry run for four families (candidate generation + capacity check) ==="
 if [ ! -f "$REPO_ROOT/ops-family/scripts/tiling_candidates.py" ]; then
-  echo "[SKIP] tiling_candidates.py 未交付（随算子族 PR），smoke 9 暂跳过——交付后本段自动生效"
+  echo "[SKIP] tiling_candidates.py not delivered yet (ships with the operator-family PR); smoke 9 skipped -- this section activates once it lands"
 else
 TILING_TMP="$SMOKE_TMP/tiling"; mkdir -p "$TILING_TMP"
 if python3 "$REPO_ROOT/ops-family/scripts/tiling_candidates.py" \
@@ -299,15 +299,15 @@ r = json.load(open('$TILING_TMP/red.json'))
 assert r['pruned'] and r['pruned'][0]['variant'] == 'full-load', r  # 整行驻留不可行被剪枝
 assert r['candidates'][0]['block_dim'] == 28, r
 " 2>/dev/null; then
-  pass "tiling_candidates（elementwise 满核对齐 + reduction full-load 剪枝记录）"
+  pass "tiling_candidates (elementwise full-core alignment + reduction full-load pruning recorded)"
 else
-  fail "tiling_candidates 四族干跑"
+  fail "tiling_candidates four-family dry run"
 fi
 
 fi
 
 
-echo "=== smoke 10: collect_cases → batch 直连端到端（A1 铁律一条命令）==="
+echo "=== smoke 10: collect_cases -> batch direct end-to-end (A1 rule in one command) ==="
 P1_TMP="$SMOKE_TMP/p1"; mkdir -p "$P1_TMP/bin"
 cat > "$P1_TMP/cases.csv" <<'CASES'
 case_id,shape,dtype,ref_impl
@@ -355,12 +355,12 @@ assert '0.793x' in md or 'REVERT' in md           # vs 标杆读数成立（100.
 s = json.load(open('$P1_TMP/collect_out/collect_summary.json'))
 assert s['ok'] == 3 and s['failed_or_partial'] == [], s
 " 2>/dev/null; then
-  pass "collect_cases → batch --from-collect（cases.csv 到对比矩阵零手工中间产物）"
+  pass "collect_cases -> batch --from-collect (cases.csv to comparison matrix with no manual intermediates)"
 else
-  fail "P0-1 直连端到端"
+  fail "P0-1 direct end-to-end"
 fi
 
-echo "=== smoke 11: csv_to_db + facts_bridge DB 通道端到端（Roadmap #4）==="
+echo "=== smoke 11: csv_to_db + facts_bridge DB channel end-to-end (Roadmap #4) ==="
 DB_TMP="$SMOKE_TMP/db_channel"; mkdir -p "$DB_TMP/fixtures"
 # fixture：npu-compute 解包形态（Section CSV 顶层平铺 + summary.jsonl）
 printf 'block_id,sub_block_id,aic_time(us),aiv_time(us),aiv_vec_ratio,aiv_mte2_active_bw(GB/s)\n0,vector0,NA,100.5,0.32,1200.0\n1,vector0,NA,99.8,0.31,1240.0\n' > "$DB_TMP/fixtures/PipeUtilization.csv"
@@ -409,9 +409,9 @@ assert common == set(d_db['scalars']) - {'top_stall_pct'}, (d_csv['scalars'], d_
 for k in common:
     assert abs(d_csv['scalars'][k] - d_db['scalars'][k]) < 0.02, (k, d_csv['scalars'][k], d_db['scalars'][k])
 " 2>/dev/null; then
-  pass "csv_to_db 转换（覆盖保护：二次转换拒覆盖）+ facts_bridge DB 通道（top_stall/OpInfoSummary/双通道等价）"
+  pass "csv_to_db conversion (overwrite guard: second conversion refused) + facts_bridge DB channel (top_stall/OpInfoSummary/dual-channel equivalence)"
 else
-  fail "facts_bridge DB 通道端到端"
+  fail "facts_bridge DB channel end-to-end"
 fi
 
 # Failure atomicity is part of the same real CSV/SQLite channel contract.
@@ -491,7 +491,7 @@ try:
     finally:
         os.close(writer)
     _, stderr = process.communicate(timeout=10)
-    ok = process.returncode == 1 and "拒覆盖" in stderr and output.read_bytes() == before and not list(case.glob(".summary.db.*"))
+    ok = process.returncode == 1 and "refuses to overwrite" in stderr and output.read_bytes() == before and not list(case.glob(".summary.db.*"))
     results.append({"case":"concurrent-default-output","pass":ok,"exit":process.returncode,
                     "real_FIFO_and_second_SQLite_writer":True,"no_concurrent_output_clobber":output.read_bytes() == before})
 finally:
@@ -575,12 +575,12 @@ print(json.dumps(report, ensure_ascii=False))
 sys.exit(0 if report["failed"] == 0 else 1)
 ATOMIC_DB_PY
 then
-  pass "csv_to_db 失败原子性（新输出不留半成品，覆盖失败保留原库）"
+  pass "csv_to_db failure atomicity (no half-written output; failed overwrite keeps the original DB)"
 else
-  fail "csv_to_db 失败原子性"
+  fail "csv_to_db failure atomicity"
 fi
 
-echo "=== smoke 12: db_bench 等价性门禁（W1-W3 双通道数值一致）==="
+echo "=== smoke 12: db_bench equivalence gate (W1-W3 dual-channel values agree) ==="
 if python3 "$REPO_ROOT/ops-collect/scripts/db_bench.py" \
     --dir "$DB_TMP/fixtures" --repeat 3 \
     -o "$DB_TMP/db_bench_report.json" >/dev/null 2>&1 \
@@ -595,12 +595,12 @@ for w in ('W1-facts-scalar-extract', 'W2-verdict-full-load', 'W3-analytical-batc
 # 不断言具体倍数（机器相关）；W4 PcSampling 独有断言：
 assert r['workloads']['W4-pcsampling-dist']['db_value'] is not None
 " 2>/dev/null; then
-  pass "db_bench 等价性门禁（提速比如实呈现不作门禁）"
+  pass "db_bench equivalence gate (speedup reported faithfully, not gated)"
 else
-  fail "db_bench 等价性"
+  fail "db_bench equivalence"
 fi
 
-echo "=== smoke 13: collect_board --mode npu-compute shim 干跑（DB 格式采集编排）==="
+echo "=== smoke 13: collect_board --mode npu-compute shim dry run (DB-format collection orchestration) ==="
 NPC_TMP="$SMOKE_TMP/npc"; mkdir -p "$NPC_TMP/bin" "$NPC_TMP/fixtures/unpacked"
 # fixture：解包形态目录（采集 shim 的 --import 复制源）
 printf 'block_id,sub_block_id,aic_time(us),aiv_time(us),aiv_vec_ratio\n0,vector0,NA,100.5,0.32\n' > "$NPC_TMP/fixtures/unpacked/PipeUtilization.csv"
@@ -644,18 +644,17 @@ b = m['blocks'][0]
 assert b['name'] == 'npu-compute' and b['status'] == 'ok', m
 assert 'unpacked=' in b['note'], b
 # 产物断言（伪 Green 防护路径）：解包目录主输入在位
-# （note 含中文括号注记——用 (\S+) 在 ASCII 路径后截断）
+# （note 形如 unpacked=<path> (db note)——路径后以空格截断）
 import pathlib, re
 unpacked = re.search(r'unpacked=(\S+)', b['note']).group(1)
-unpacked = unpacked.rstrip('（无含')
 assert (pathlib.Path(unpacked) / 'PipeUtilization.csv').exists(), unpacked
 " 2>/dev/null; then
-  pass "collect_board --mode npu-compute（探测门禁 + manifest + 解包产物断言）"
+  pass "collect_board --mode npu-compute (probe gate + manifest + unpacked-artifact assertion)"
 else
-  fail "npu-compute 采集模式干跑"
+  fail "npu-compute collection mode dry run"
 fi
 
-echo "=== smoke 14: trace_bubble 合成 trace 干跑（检视 C-5：唯一无回归覆盖脚本）==="
+echo "=== smoke 14: trace_bubble synthetic trace dry run (review C-5: the only script without regression coverage) ==="
 # 合成 Chrome Trace（手算期望，内联生成）：VECTOR [0,40) / MTE2 [20,80)，
 # span=80 → bubble=50%；overlap=20/union=80 → 25%；尾 gap (40,80) MTE2 全覆 → DATA 100%。
 # 错误形态：坏 JSON → per-core error 留痕不崩、scalar 为空。
@@ -682,24 +681,24 @@ assert d['per_core']['trace_core_smoke.json']['main_pipe'] == 'VECTOR'
 assert d['per_core']['trace_core_smoke.json']['top_stall_category'] == 'DATA'
 assert 'verdict.py' in d['next']
 " 2>/dev/null; then
-  pass "trace_bubble 合成 trace（overlap/bubble/top_stall 手算值断言）"
+  pass "trace_bubble synthetic trace (hand-computed overlap/bubble/top_stall asserted)"
 else
-  fail "trace_bubble 合成 trace 断言"
+  fail "trace_bubble synthetic trace assertion"
 fi
 if python3 "$REPO_ROOT/ops-verdict/scripts/trace_bubble.py" \
     --trace-dir "$TB_TMP/bad" >/dev/null 2>&1 \
     && ! python3 "$REPO_ROOT/ops-verdict/scripts/trace_bubble.py" \
     --trace-dir "$TB_TMP/bad" 2>/dev/null | grep -q "scalar: overlap"; then
-  pass "trace_bubble 坏 JSON 降级（error 留痕不崩，scalar 为空）"
+  pass "trace_bubble bad-JSON degradation (error recorded, no crash, scalars empty)"
 else
-  fail "trace_bubble 坏 JSON 降级"
+  fail "trace_bubble bad-JSON degradation"
 fi
 
 echo ""
 if [[ $FAILURES -eq 0 ]]; then
-  echo "smoke: 全部通过"
+  echo "smoke: all passed"
   exit 0
 else
-  echo "smoke: $FAILURES 项失败 —— 运行时 bug 防线失效，禁止合入"
+  echo "smoke: $FAILURES failure(s) -- the runtime-bug defense is broken; merge blocked"
   exit 1
 fi

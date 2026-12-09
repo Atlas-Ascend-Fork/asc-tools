@@ -17,7 +17,7 @@ set -euo pipefail
 # hooks 写到不存在的 skills/tool-ops-tune/.git/hooks/，set -e 下安装直接失败）
 SUITE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 REPO_ROOT="$(git -C "$SUITE_ROOT" rev-parse --show-toplevel)" || {
-  echo "ERROR: 不在 git 仓库内（$SUITE_ROOT）——pre-push 门禁需要 git hooks 目录" >&2
+  echo "ERROR: not inside a git repository ($SUITE_ROOT) -- the pre-push gate needs a git hooks directory" >&2
   exit 1
 }
 GIT_DIR="$(git -C "$SUITE_ROOT" rev-parse --absolute-git-dir)"
@@ -39,27 +39,27 @@ EVALS_PY="\$SUITE/ops-verdict/evals/run_evals.py"
 SMOKE_SH="\$SUITE/ops-verdict/evals/smoke/run_smoke.sh"
 for f in "\$EVALS_PY" "\$SMOKE_SH"; do
   if [ ! -f "\$f" ]; then
-    echo "[pre-push] ERROR: 门禁脚本缺失: \$f（套件未完整检出？）" >&2
+    echo "[pre-push] ERROR: gate script missing: \$f (incomplete checkout of the suite?)" >&2
     exit 1
   fi
 done
 
-echo "[pre-push] evals（判定回归 38 用例）…"
+echo "[pre-push] evals (38 verdict regression cases)..."
 python3 "\$EVALS_PY" >/dev/null || {
-  echo "[pre-push] FAIL: evals 未全绿 —— 规则/阈值变更未过回归，禁止推送" >&2
+  echo "[pre-push] FAIL: evals not all green -- rule/threshold changes failed regression; push blocked" >&2
   FAIL=1
 }
 
-echo "[pre-push] smoke（离线干跑冒烟）…"
+echo "[pre-push] smoke (offline dry-run smoke)..."
 bash "\$SMOKE_SH" >/dev/null || {
-  echo "[pre-push] FAIL: smoke 冒烟未通过 —— 禁止推送" >&2
+  echo "[pre-push] FAIL: smoke did not pass -- push blocked" >&2
   FAIL=1
 }
 
 if [[ \$FAIL -ne 0 ]]; then
   exit 1
 fi
-echo "[pre-push] 门禁全绿，放行"
+echo "[pre-push] gates all green, push allowed"
 HOOKEOF
 chmod +x "$HOOK"
-echo "installed: $HOOK（pre-push 时自动跑 evals + smoke；跳过用 git push --no-verify）"
+echo "installed: $HOOK (runs evals + smoke on pre-push; skip with git push --no-verify)"

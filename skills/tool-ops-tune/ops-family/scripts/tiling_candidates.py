@@ -81,7 +81,7 @@ def soc_caps(soc_spec: dict, soc: str) -> dict:
     block = soc_spec.get("socs", {}).get(soc)
     if not block:
         raise SystemExit(
-            f"ERROR: soc-spec 无 {soc} 条目（支持：{list(soc_spec.get('socs', {}))}）"
+            f"ERROR: soc-spec has no entry for {soc} (supported: {list(soc_spec.get('socs', {}))})"
         )
     ref = block.get("reference", {})
     buf = block.get("buffer", {})
@@ -140,7 +140,7 @@ def candidates_elementwise(
             pruned.append(
                 {
                     "variant": variant,
-                    "reason": f"UB 预算超限（{cap_kb}KB > {caps['ub_kb']}KB）",
+                    "reason": f"UB budget exceeded ({cap_kb}KB > {caps['ub_kb']}KB)",
                 }
             )
             continue
@@ -154,7 +154,7 @@ def candidates_elementwise(
                 "ub_former": ub_former,
                 "ub_loop_former": (block_former + ub_former - 1) // ub_former,
                 "capacity_kb": cap_kb,
-                "capacity_note": f"UB {cap_kb}KB / {caps['ub_kb']}KB（双缓冲 × {max(input_count, 1)} 输入）",
+                "capacity_note": f"UB {cap_kb}KB / {caps['ub_kb']}KB (double buffering x {max(input_count, 1)} input(s))",
                 "derived": {
                     "dim0": dim0,
                     "cores": cores,
@@ -196,7 +196,7 @@ def candidates_reduction(
             pruned.append(
                 {
                     "variant": variant,
-                    "reason": f"outer({outer}) > rows_per_ub({rows_per_ub})，整行驻留不可行",
+                    "reason": f"outer({outer}) > rows_per_ub({rows_per_ub}); full-row residency is not feasible",
                 }
             )
             continue
@@ -208,7 +208,7 @@ def candidates_reduction(
             pruned.append(
                 {
                     "variant": variant,
-                    "reason": f"UB 预算超限（{cap_kb}KB > {caps['ub_kb']}KB）",
+                    "reason": f"UB budget exceeded ({cap_kb}KB > {caps['ub_kb']}KB)",
                 }
             )
             continue
@@ -221,7 +221,7 @@ def candidates_reduction(
                 "r_chunk": r,
                 "is_full_load": variant == "full-load",
                 "capacity_kb": cap_kb,
-                "capacity_note": f"UB {cap_kb}KB / {caps['ub_kb']}KB（行块 × 双缓冲）",
+                "capacity_note": f"UB {cap_kb}KB / {caps['ub_kb']}KB (row block x double buffering)",
                 "derived": {
                     "outer": outer,
                     "reduce_dim": r,
@@ -267,7 +267,7 @@ def candidates_broadcast(
             pruned.append(
                 {
                     "variant": variant,
-                    "reason": f"UB 预算超限（{cap_kb}KB > {caps['ub_kb']}KB）",
+                    "reason": f"UB budget exceeded ({cap_kb}KB > {caps['ub_kb']}KB)",
                 }
             )
             continue
@@ -280,7 +280,7 @@ def candidates_broadcast(
                 "ub_outer": ub_outer,
                 "block_former": block_former,
                 "capacity_kb": cap_kb,
-                "capacity_note": f"UB {cap_kb}KB / {caps['ub_kb']}KB（tile × 双缓冲 × {max(input_count, 1)} 输入）",
+                "capacity_note": f"UB {cap_kb}KB / {caps['ub_kb']}KB (tile x double buffering x {max(input_count, 1)} input(s))",
                 "derived": {
                     "total_tiles": total_tiles,
                     "ub_former": f"ub_size/（buffer×inputs×dtype）对齐 {ALIGN_256B}B",
@@ -316,7 +316,7 @@ def candidates_conversion(
         per_core = max(tiles // cores, 1)
         cap_kb = round(tile * elem_bytes * BUFFER_NUM_DEFAULT * 2 / 1024, 1)
         if cap_kb > caps["ub_kb"]:
-            pruned.append({"variant": variant, "reason": "UB 预算超限"})
+            pruned.append({"variant": variant, "reason": "UB budget exceeded"})
             continue
         out.append(
             {
@@ -326,7 +326,7 @@ def candidates_conversion(
                 "channel": channel,
                 "tiles_per_core": per_core,
                 "capacity_kb": cap_kb,
-                "capacity_note": f"UB {cap_kb}KB / {caps['ub_kb']}KB（in+out 双缓冲）",
+                "capacity_note": f"UB {cap_kb}KB / {caps['ub_kb']}KB (in+out double buffering)",
                 "derived": {
                     "tiles": tiles,
                     "tile": f"ub_size/(buffer×2×dtype) 对齐 {ALIGN_256B}B",
@@ -404,14 +404,16 @@ def main() -> int:
         out.write_text(
             json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-        print(f"→ {out}")
-    print(f"{args.family} × {args.soc}：{len(cands)} 候选 / {len(pruned)} 剪枝")
+        print(f"-> {out}")
+    print(
+        f"{args.family} x {args.soc}: {len(cands)} candidate(s) / {len(pruned)} pruned"
+    )
     for c in cands:
         print(
             f"  [{c['variant']}] block_dim={c['block_dim']}  {c['capacity_note']}  aligned={c['aligned']}"
         )
     for p in pruned:
-        print(f"  ✂ pruned [{p['variant']}]: {p['reason']}")
+        print(f"  pruned [{p['variant']}]: {p['reason']}")
     return 0
 
 

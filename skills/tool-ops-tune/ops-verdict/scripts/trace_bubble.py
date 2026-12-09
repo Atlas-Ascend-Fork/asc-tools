@@ -157,7 +157,9 @@ def analyze_core(events: list[Event]) -> dict:
     pipes = {ev.pipe for ev in events}
     main_pipe = next((p for p in COMPUTE_PIPES if p in pipes), None)
     if main_pipe is None:
-        return {"error": "无 VECTOR/CUBE 计算事件（trace 只含其它 pipe？）"}
+        return {
+            "error": "no VECTOR/CUBE compute events (trace contains only other pipes?)"
+        }
 
     main_ivs = busy_intervals(events, main_pipe)
     span = (events[-1].end - events[0].ts) if events else 0.0
@@ -292,7 +294,7 @@ def main() -> int:
         traces = sorted(Path(args.trace_dir).glob("trace_core*.json"))
     if not traces:
         print(
-            "ERROR: 需要 --trace 或 --trace-dir（未发现 trace_core*.json）",
+            "ERROR: --trace or --trace-dir is required (no trace_core*.json found)",
             file=sys.stderr,
         )
         return 1
@@ -303,7 +305,7 @@ def main() -> int:
             events, _ = load_events(t)
             core_results[t.name] = analyze_core(events)
         except (json.JSONDecodeError, OSError) as e:
-            core_results[t.name] = {"error": f"读取/解析失败：{e}"}
+            core_results[t.name] = {"error": f"read/parse failed: {e}"}
 
     scalars = verdict_scalar(core_results)
     result = {
@@ -337,13 +339,13 @@ def main() -> int:
         out.write_text(
             json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-        print(f"→ {out}")
+        print(f"-> {out}")
     print(
-        f"trace_bubble: {len(traces)} 核 → scalar: {result['scalar_str'] or '(无——检查 trace pipe 映射)'}"
+        f"trace_bubble: {len(traces)} core(s) -> scalar: {result['scalar_str'] or '(none -- check the trace pipe mapping)'}"
     )
     for name, r in core_results.items():
         if "error" in r:
-            print(f"  ⚠ {name}: {r['error']}", file=sys.stderr)
+            print(f"  WARNING {name}: {r['error']}", file=sys.stderr)
         else:
             print(
                 f"  {name}: main={r['main_pipe']} busy={r['main_busy_pct']}% "

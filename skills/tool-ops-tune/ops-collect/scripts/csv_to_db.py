@@ -102,14 +102,16 @@ def parse_column(field: str) -> tuple[str, str | None]:
     if "(" in body and body.endswith(")"):
         start = body.find("(")
         if body.find("(", start + 1) != -1 or not body[start + 1 : -1].strip():
-            raise ValueError(f"表头单位后缀非法（须单一括号后缀）: {field!r}")
+            raise ValueError(
+                f"invalid header unit suffix (expected a single parenthesized suffix): {field!r}"
+            )
         unit = body[start + 1 : -1].strip()
         body = body[:start]
     name = column_words(body)
     if not name:
-        raise ValueError(f"表头规范化后为空: {field!r}")
+        raise ValueError(f"header is empty after normalization: {field!r}")
     if name[0].isdigit() or name.lower().startswith("sqlite_"):
-        raise ValueError(f"表头规范化后为保留名: {field!r} → {name!r}")
+        raise ValueError(f"header normalizes to a reserved name: {field!r} -> {name!r}")
     return name, unit
 
 
@@ -167,7 +169,7 @@ def read_csv_rows(path: Path) -> tuple[list[str], list[list[str]]]:
         try:
             header = next(reader)
         except StopIteration:
-            raise ValueError(f"CSV 无表头行: {path}")
+            raise ValueError(f"CSV has no header row: {path}")
         if header and header[-1].strip() == "":
             header = header[:-1]  # 行尾拖尾逗号产物（真实 .npu-rep 实测形态）
         names, units = [], []
@@ -183,7 +185,7 @@ def read_csv_rows(path: Path) -> tuple[list[str], list[list[str]]]:
                 r = r[:-1]  # 数据行同款拖尾逗号
             if len(r) > len(names):
                 raise ValueError(
-                    f"{path.name} 数据行字段数 {len(r)} > 表头 {len(names)}（非拖尾形态）"
+                    f"{path.name} data row has {len(r)} fields > header {len(names)} (not a trailing-comma form)"
                 )
             r += [""] * (len(names) - len(r))  # 短行右补空 → NULL
             rows.append(r)
@@ -192,9 +194,9 @@ def read_csv_rows(path: Path) -> tuple[list[str], list[list[str]]]:
 
 def _output_exists_error(db_path: Path) -> ValueError:
     return ValueError(
-        f"输出 DB 已存在: {db_path}（拒覆盖——若为 npu-compute 原生"
-        " summary.db，其 PcSampling 表不可从 CSV 重建；确认覆盖请加"
-        " --drop-existing，或另指定 --db 输出路径）"
+        f"output DB already exists: {db_path} (refuses to overwrite -- if this is a native npu-compute"
+        " summary.db, its PcSampling table cannot be rebuilt from CSV; to overwrite pass"
+        " --drop-existing, or point --db at another output path)"
     )
 
 
@@ -251,7 +253,7 @@ def convert(
         wanted = {t.strip().lower() for t in tables if t.strip()}
         csv_files = [p for p in csv_files if p.stem.lower() in wanted]
     if not csv_files:
-        raise ValueError(f"目录无匹配 CSV: {csv_dir}（过滤 {tables}）")
+        raise ValueError(f"no matching CSV in directory: {csv_dir} (filter {tables})")
 
     if db_path.exists() and not drop_existing:
         raise _output_exists_error(db_path)
@@ -270,7 +272,9 @@ def convert(
         for csvf in csv_files:
             table = csvf.stem
             if table.lower() in RESERVED_TABLES:
-                raise ValueError(f"表名 {table} 为 npu-compute 保留名，拒建防冲突")
+                raise ValueError(
+                    f"table name {table} is an npu-compute reserved name; refusing to create it"
+                )
             names, units, rows = read_csv_rows(csvf)
             for name, unit in zip(names, units):
                 db.execute(
@@ -300,7 +304,7 @@ def convert(
             n = db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
             if n != s["rows"]:
                 raise ValueError(
-                    f"表 {table} 回读行数 {n} ≠ 写入 {s['rows']}（转换错位）"
+                    f"table {table} read-back row count {n} != written {s['rows']} (conversion misaligned)"
                 )
         n_units = db.execute(f"SELECT COUNT(*) FROM {UNIT_TABLE}").fetchone()[0]
         if n_units < len({u for s in stats.values() for u in [s["columns"]]}):
@@ -345,7 +349,7 @@ def main() -> int:
 
     csv_dir = Path(args.csv_dir)
     if not csv_dir.is_dir():
-        print(f"ERROR: --csv-dir 不是目录: {csv_dir}", file=sys.stderr)
+        print(f"ERROR: --csv-dir is not a directory: {csv_dir}", file=sys.stderr)
         return 1
     try:
         stats = convert(
@@ -355,14 +359,14 @@ def main() -> int:
             drop_existing=args.drop_existing,
         )
     except (ValueError, sqlite3.Error, OSError) as e:
-        print(f"ERROR: 转换失败: {e}", file=sys.stderr)
+        print(f"ERROR: conversion failed: {e}", file=sys.stderr)
         return 1
 
     if not args.quiet:
-        print(f"[csv-to-db] {len(stats)} 表 ← {csv_dir}")
+        print(f"[csv-to-db] {len(stats)} table(s) <- {csv_dir}")
         for table, s in stats.items():
-            print(f"  {table}: {s['rows']} 行 × {s['columns']} 列")
-        print(f"  {UNIT_TABLE}: 单位映射已写入")
+            print(f"  {table}: {s['rows']} rows x {s['columns']} columns")
+        print(f"  {UNIT_TABLE}: unit map written")
         print(f"[done] {args.db}")
     return 0
 
