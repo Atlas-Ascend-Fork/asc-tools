@@ -55,8 +55,7 @@ constexpr const char* CLI_PID_ENV = "NPU_CHECK_CLI_PID";
 constexpr const char* HANDSHAKE_TIMEOUT_ENV = "NPU_CHECK_HANDSHAKE_TIMEOUT_MS";
 constexpr int MIN_HANDSHAKE_TIMEOUT_MS = 100;
 constexpr int MAX_HANDSHAKE_TIMEOUT_MS = 120000;
-// 工作目录：probe 缓存落在这里。改用注册表编码之后，
-// Configure 只承载工具与子选项，不再承载路径，因此这类字段改由环境变量传递。
+// probe 缓存目录由环境变量传递。
 constexpr const char* WORK_DIR_ENV = "NPU_CHECK_WORK_DIR";
 constexpr const char* SAVE_TEMPS_DIR_ENV = "NPU_CHECK_SAVE_TEMPS_DIR";
 
@@ -117,7 +116,7 @@ struct HelloPayload {
 // 不得依赖它的内容做任何分支判断 —— 否则文案一改，判定逻辑就跟着坏。
 enum class ErrorDomain : uint16_t {
     INJECTION = 1,     // 注入 / 初始化：环境变量、bind/listen、日志打开
-    CONFIGURATION = 2, // 配置：Configure 解码、注册表校验、checker 构造
+    CONFIGURATION = 2, // 配置：Configure 解码、checker 构造
     PROTOCOL = 3,      // 协议：会话号、序号、长度交叉校验、消息顺序
     INTERNAL = 4,      // 库内部：报告不可用、回调框架异常
 };
@@ -147,13 +146,6 @@ struct ErrorPayload {
     std::string message; // UTF-8，不以 NUL 结尾；超长时由编码器截断
 };
 
-// ---------------------------------------------------------------------------
-// 共享协议定义与选项注册表
-//
-// 本节是 ToolId / OptionId / OptionValue / ToolRequest 的唯一定义处。CLI 与注入库
-// 链接同一 common 目标，两端禁止各自复制一份 ID 或编码表。
-// ---------------------------------------------------------------------------
-
 enum class ToolId : uint16_t {
     MEMCHECK = 1,  // 内存访问与生命周期检查
     SYNCCHECK = 2, // 同步原语及 barrier 使用检查
@@ -161,71 +153,25 @@ enum class ToolId : uint16_t {
     RACECHECK = 4, // 无同步顺序保证的冲突内存访问检查
 };
 
-// Configure 中工具子选项的稳定线路标识，由共享注册表映射到名称和值编码。
-enum class OptionId : uint16_t {
-    MEMCHECK_CHECK_CACHE_CONTROL = 0x0101,
-    SYNCCHECK_MISSING_BARRIER_INIT_IS_FATAL = 0x0201,
-};
-
-// 以下为内存逻辑模型，与线路布局无关：字段顺序、对齐、padding 都可能与线上不同，
-// 编码器必须逐字段读写，不得把结构体整体 memcpy 到帧里。
-struct OptionValue {
-    OptionId optionId = OptionId::MEMCHECK_CHECK_CACHE_CONTROL; // 唯一确定所属工具和值规则
-    std::vector<uint8_t> value;                                 // 注册表编码器生成的规范字节
-};
-
-struct ToolRequest {
-    ToolId toolId = ToolId::MEMCHECK;
-    std::vector<OptionValue> options; // 按 optionId 升序，不重复
-};
-
-// Configure 的完整请求。规范化编码唯一：tools 按 toolId 升序不重复，每个工具内 options
-// 按 optionId 升序不重复。接收端必须拒绝未排序或重复的编码 —— 只有这样，"子选项换个
-// 位置写、编码结果不变"才是可断言的性质。
 struct ConfigureRequest {
-    uint16_t globalFlags = 0; // V1 必须为 0
-    std::vector<ToolRequest> tools;
+    uint16_t globalFlags = 0;  // 保留字段，必须为 0
+    std::vector<ToolId> tools; // 工具 ID 必须严格递增
     // 算子执行超时，单位为秒；未设置表示沿用 Runtime 默认策略。
     std::optional<uint32_t> opExecuteTimeoutSec;
-};
-
-// 工具子选项的注册项。名称在 CLI 中全局唯一，因此子选项可以出现在所属 --tool 之前或
-// 之后，解析器不依赖"当前工具"状态，也不通过参数相邻关系推断归属。
-struct OptionRegistryEntry {
-    const char* name;         // 命令行名称，不含前导 "--"
-    OptionId optionId;        // 唯一确定所属工具、值编码与校验规则
-    ToolId toolId;            // 所属工具
-    uint16_t introducedMinor; // 引入该选项的协议 minor
-    uint16_t valueSize;       // V1 均为 1
-    uint8_t presentValue;     // "出现即为真"的开关值，V1 均为 0x01
 };
 
 // 工具名与 ToolId 的双向查找。未知工具名必须被拒绝，不能静默忽略。
 const char* ToolName(ToolId id);
 bool LookupTool(const std::string& name, ToolId& id);
 
-// 按命令行名称（不含 "--"）查注册项；未注册时返回 nullptr。
-const OptionRegistryEntry* LookupOption(const std::string& name);
-
-// 按 optionId 查注册项，供 Server 解码 Configure 时校验归属、值宽度与值域。
-const OptionRegistryEntry* LookupOptionById(OptionId optionId);
-
 // toolId 是否为本实现认识的工具。未知工具必须被拒绝，不能静默忽略。
 bool IsKnownTool(uint16_t toolId);
-
-// 全量注册表，供帮助文本和测试遍历。
-const std::vector<OptionRegistryEntry>& OptionRegistry();
 
 std::vector<uint8_t> EncodeFrame(const Frame& frame);
 bool DecodeFrame(const uint8_t* data, size_t size, Frame& frame, std::string& error);
 
 std::vector<uint8_t> EncodeHello(const HelloPayload& hello);
 bool DecodeHello(const std::vector<uint8_t>& payload, HelloPayload& hello, std::string& error);
-
-// 校验请求里的每个选项都落在 negotiatedMinor 的覆盖范围内。
-// 两端都要查，因为任何一端都可能是较旧的实现：CLI 在**发送 Configure 之前**查，
-// 避免把对端无法理解的选项送上线路；Server 解码后再查一遍，因为它不能假设对端守规矩。
-bool ValidateConfigureMinor(const ConfigureRequest& request, uint16_t negotiatedMinor, std::string& error);
 
 std::vector<uint8_t> EncodeConfigure(const ConfigureRequest& request);
 bool DecodeConfigure(const std::vector<uint8_t>& payload, ConfigureRequest& request, std::string& error);

@@ -75,11 +75,8 @@ int ToolManager::Initialize()
         "UDS handshake completed session=%llu negotiated_minor=%u",
         static_cast<unsigned long long>(server_.SessionId()), static_cast<unsigned>(server_.NegotiatedMinor()));
     std::ostringstream configMessage;
-    for (const auto& tool : configure_.tools) {
-        configMessage << " tool=" << npucheck::ipc::ToolName(tool.toolId) << " option_count=" << tool.options.size();
-        for (const auto& option : tool.options) {
-            configMessage << " option_id=0x" << std::hex << static_cast<unsigned>(option.optionId) << std::dec;
-        }
+    for (const auto toolId : configure_.tools) {
+        configMessage << " tool=" << npucheck::ipc::ToolName(toolId);
     }
     ASCTOOL_INFO(
         "tool configuration work_dir=%s tool_count=%zu%s", workDir_.c_str(), configure_.tools.size(),
@@ -128,14 +125,14 @@ bool ToolManager::ConfigureSanitizer(std::string& error)
     simdVfMemEvents_ = 0;
     simdVfSyncEvents_ = 0;
     simtVfMemEvents_ = 0;
-    const bool checkHostAccesses = std::any_of(configure_.tools.begin(), configure_.tools.end(), [](const auto& tool) {
-        return tool.toolId == npucheck::ipc::ToolId::MEMCHECK;
-    });
+    const bool checkHostAccesses =
+        std::find(configure_.tools.begin(), configure_.tools.end(), npucheck::ipc::ToolId::MEMCHECK) !=
+        configure_.tools.end();
     memoryAnalysis_ = std::make_shared<MemoryAnalysis>(true, race::Limits{}, checkHostAccesses);
-    for (const auto& tool : configure_.tools) {
-        auto checker = CreateChecker(tool.toolId, memoryAnalysis_);
+    for (const auto toolId : configure_.tools) {
+        auto checker = CreateChecker(toolId, memoryAnalysis_);
         if (!checker) {
-            error = std::string("unsupported tool '") + npucheck::ipc::ToolName(tool.toolId) + "'";
+            error = std::string("unsupported tool '") + npucheck::ipc::ToolName(toolId) + "'";
             return false;
         }
         checkers_.push_back(std::move(checker));
@@ -233,11 +230,11 @@ bool ToolManager::RenderSessionReport(std::string& analysisNotice, bool& hasDiag
     }
     std::string renderedReport;
     npucheck::ReportTemplateOverrides templates;
-    for (const auto& tool : configure_.tools) {
-        if (tool.toolId != npucheck::ipc::ToolId::INITCHECK && tool.toolId != npucheck::ipc::ToolId::RACECHECK) {
+    for (const auto toolId : configure_.tools) {
+        if (toolId != npucheck::ipc::ToolId::INITCHECK && toolId != npucheck::ipc::ToolId::RACECHECK) {
             continue;
         }
-        const bool init = tool.toolId == npucheck::ipc::ToolId::INITCHECK;
+        const bool init = toolId == npucheck::ipc::ToolId::INITCHECK;
         const npucheck::ReportTemplateKey key{
             init ? npucheck::ReportTool::INITCHECK : npucheck::ReportTool::RACECHECK, "ambiguous_cross_core_pairing"};
         templates[key].text = "========= {{Severity}}:[{{checker}}] Cross-core SET/WAIT pairing is ambiguous for flag "
@@ -712,7 +709,7 @@ std::string ToolManager::BuildToolNames() const
 {
     std::ostringstream output;
     for (size_t index = 0; index < configure_.tools.size(); ++index) {
-        output << (index == 0 ? "" : ",") << npucheck::ipc::ToolName(configure_.tools[index].toolId);
+        output << (index == 0 ? "" : ",") << npucheck::ipc::ToolName(configure_.tools[index]);
     }
     return output.str();
 }

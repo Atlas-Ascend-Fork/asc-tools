@@ -807,7 +807,7 @@ int FinishApplication(
     summary.truncated = received.resultTruncated.load();
     summary.instrumentationFailed = received.instrumentationFailed.load();
     if (options.tools.size() == 1) {
-        summary.singleTool = options.tools.front().toolId;
+        summary.singleTool = options.tools.front();
     }
     summary.childExit = childStatusAvailable ? FormatChildExit(childStatus) : "unknown";
     int exitCode = 0;
@@ -868,9 +868,9 @@ int RunApplication(const Options& options, const std::string& libraryPath)
 
     const auto configure = BuildConfigureRequest(options);
     std::string toolNames;
-    for (const auto& tool : options.tools) {
+    for (const auto toolId : options.tools) {
         toolNames += (toolNames.empty() ? "" : ",");
-        toolNames += npucheck::ipc::ToolName(tool.toolId);
+        toolNames += npucheck::ipc::ToolName(toolId);
     }
     ASCTOOL_DEBUG("[INJECTION] library=%s result=resolved", libraryPath.c_str());
 

@@ -17,21 +17,10 @@
 namespace npucheck::ipc {
 namespace {
 
-// 构造一个三工具请求；已有工具各带一个子选项，initcheck 不带专属选项。
 ConfigureRequest SampleConfigure()
 {
     ConfigureRequest request;
-    ToolRequest memcheck;
-    memcheck.toolId = ToolId::MEMCHECK;
-    memcheck.options.push_back({OptionId::MEMCHECK_CHECK_CACHE_CONTROL, {0x01}});
-    ToolRequest synccheck;
-    synccheck.toolId = ToolId::SYNCCHECK;
-    synccheck.options.push_back({OptionId::SYNCCHECK_MISSING_BARRIER_INIT_IS_FATAL, {0x01}});
-    ToolRequest initcheck;
-    initcheck.toolId = ToolId::INITCHECK;
-    request.tools.push_back(std::move(memcheck));
-    request.tools.push_back(std::move(synccheck));
-    request.tools.push_back(std::move(initcheck));
+    request.tools = {ToolId::MEMCHECK, ToolId::SYNCCHECK, ToolId::INITCHECK};
     return request;
 }
 
@@ -55,22 +44,14 @@ TEST(WireProtocolTest, RoundTripsHelloAndToolConfiguration)
     EXPECT_FALSE(DecodeHello(trailing, ignored, error));
 
     const ConfigureRequest request = SampleConfigure();
-    ConfigureRequest decoded{};
-    ASSERT_TRUE(DecodeConfigure(EncodeConfigure(request), decoded, error)) << error;
-    ASSERT_EQ(decoded.tools.size(), 3U);
-    EXPECT_EQ(decoded.globalFlags, 0U);
-    EXPECT_EQ(decoded.tools[0].toolId, ToolId::MEMCHECK);
-    EXPECT_EQ(decoded.tools[1].toolId, ToolId::SYNCCHECK);
-    EXPECT_EQ(decoded.tools[2].toolId, ToolId::INITCHECK);
-    ASSERT_EQ(decoded.tools[0].options.size(), 1U);
-    EXPECT_EQ(decoded.tools[0].options[0].optionId, OptionId::MEMCHECK_CHECK_CACHE_CONTROL);
-    EXPECT_EQ(decoded.tools[0].options[0].value, std::vector<uint8_t>{0x01});
-    ASSERT_EQ(decoded.tools[1].options.size(), 1U);
-    EXPECT_EQ(decoded.tools[1].options[0].optionId, OptionId::SYNCCHECK_MISSING_BARRIER_INIT_IS_FATAL);
-    EXPECT_TRUE(decoded.tools[2].options.empty());
+    const std::vector<uint8_t> expected{0x00, 0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03};
+    EXPECT_EQ(EncodeConfigure(request), expected);
 
-    // 线路上不出现任何原始命令行字符串：布局是 4 字节头 + 每工具 4 字节 + 每选项 5 字节。
-    EXPECT_EQ(EncodeConfigure(request).size(), 4U + 3U * 4U + 2U * 5U);
+    ConfigureRequest decoded{};
+    ASSERT_TRUE(DecodeConfigure(expected, decoded, error)) << error;
+    EXPECT_EQ(decoded.tools, request.tools);
+    EXPECT_EQ(decoded.globalFlags, 0U);
+    EXPECT_FALSE(decoded.opExecuteTimeoutSec.has_value());
 }
 
 TEST(WireProtocolTest, RoundTripsOperatorExecutionTimeoutInSeconds)
@@ -80,6 +61,7 @@ TEST(WireProtocolTest, RoundTripsOperatorExecutionTimeoutInSeconds)
     ConfigureRequest decoded{};
     std::string error;
     ASSERT_TRUE(DecodeConfigure(EncodeConfigure(request), decoded, error)) << error;
+    EXPECT_EQ(decoded.tools, request.tools);
     ASSERT_TRUE(decoded.opExecuteTimeoutSec.has_value());
     EXPECT_EQ(*decoded.opExecuteTimeoutSec, 5U);
 }
@@ -119,75 +101,28 @@ TEST(WireProtocolTest, ResolvesOnlyRacecheckWithStableId)
 
 TEST(WireProtocolTest, RoundTripsRacecheckAloneAndWithExistingTools)
 {
-    const ToolRequest racecheck{ToolId::RACECHECK, {}};
     ConfigureRequest request;
-    request.tools.push_back(racecheck);
+    request.tools = {ToolId::RACECHECK};
     ConfigureRequest decoded;
     std::string error;
     ASSERT_TRUE(DecodeConfigure(EncodeConfigure(request), decoded, error)) << error;
-    ASSERT_EQ(decoded.tools.size(), 1U);
-    EXPECT_EQ(decoded.tools[0].toolId, racecheck.toolId);
-    EXPECT_TRUE(decoded.tools[0].options.empty());
+    EXPECT_EQ(decoded.tools, request.tools);
 
     request = SampleConfigure();
-    request.tools.push_back(racecheck);
+    request.tools.push_back(ToolId::RACECHECK);
     ASSERT_TRUE(DecodeConfigure(EncodeConfigure(request), decoded, error)) << error;
-    ASSERT_EQ(decoded.tools.size(), 4U);
-    EXPECT_EQ(decoded.tools.back().toolId, racecheck.toolId);
-    EXPECT_TRUE(ValidateConfigureMinor(decoded, 0, error)) << error;
-    EXPECT_EQ(EncodeConfigure(request).size(), 4U + 4U * 4U + 2U * 5U);
+    EXPECT_EQ(decoded.tools, request.tools);
 }
 
-TEST(WireProtocolTest, RejectsDuplicateUnsortedAndForeignOptionsForRacecheck)
+TEST(WireProtocolTest, RejectsUnsortedOrDuplicateTools)
 {
-    const ToolRequest racecheck{ToolId::RACECHECK, {}};
     ConfigureRequest request;
     ConfigureRequest decoded;
     std::string error;
-    request.tools = {racecheck, racecheck};
+    request.tools = {ToolId::RACECHECK, ToolId::MEMCHECK};
     EXPECT_FALSE(DecodeConfigure(EncodeConfigure(request), decoded, error));
-    request.tools = {racecheck, {ToolId::MEMCHECK, {}}};
+    request.tools = {ToolId::RACECHECK, ToolId::RACECHECK};
     EXPECT_FALSE(DecodeConfigure(EncodeConfigure(request), decoded, error));
-    for (const auto& entry : OptionRegistry()) {
-        request.tools = {racecheck};
-        request.tools[0].options.push_back({entry.optionId, {entry.presentValue}});
-        EXPECT_FALSE(DecodeConfigure(EncodeConfigure(request), decoded, error));
-        EXPECT_EQ(error, "option does not belong to the enclosing tool");
-    }
-}
-
-// 规范化编码唯一：未排序或重复的 tool_id / option_id 必须被拒绝。接受了非规范编码，
-// "子选项换个位置写、编码结果不变"这条性质就无法断言。
-TEST(WireProtocolTest, RejectsNonCanonicalConfigure)
-{
-    ConfigureRequest decoded{};
-    std::string error;
-
-    ConfigureRequest unsorted;
-    ToolRequest synccheck;
-    synccheck.toolId = ToolId::SYNCCHECK;
-    ToolRequest memcheck;
-    memcheck.toolId = ToolId::MEMCHECK;
-    unsorted.tools.push_back(std::move(synccheck));
-    unsorted.tools.push_back(std::move(memcheck));
-    EXPECT_FALSE(DecodeConfigure(EncodeConfigure(unsorted), decoded, error));
-
-    ConfigureRequest duplicated;
-    ToolRequest first;
-    first.toolId = ToolId::MEMCHECK;
-    ToolRequest second;
-    second.toolId = ToolId::MEMCHECK;
-    duplicated.tools.push_back(std::move(first));
-    duplicated.tools.push_back(std::move(second));
-    EXPECT_FALSE(DecodeConfigure(EncodeConfigure(duplicated), decoded, error));
-
-    ConfigureRequest duplicatedOption;
-    ToolRequest tool;
-    tool.toolId = ToolId::MEMCHECK;
-    tool.options.push_back({OptionId::MEMCHECK_CHECK_CACHE_CONTROL, {0x01}});
-    tool.options.push_back({OptionId::MEMCHECK_CHECK_CACHE_CONTROL, {0x01}});
-    duplicatedOption.tools.push_back(std::move(tool));
-    EXPECT_FALSE(DecodeConfigure(EncodeConfigure(duplicatedOption), decoded, error));
 }
 
 TEST(WireProtocolTest, RejectsInvalidConfigureContent)
@@ -202,54 +137,13 @@ TEST(WireProtocolTest, RejectsInvalidConfigureContent)
 
     // 未知 tool_id。
     ConfigureRequest unknownTool;
-    ToolRequest tool;
-    tool.toolId = static_cast<ToolId>(0x0fff);
-    unknownTool.tools.push_back(std::move(tool));
+    unknownTool.tools = {static_cast<ToolId>(0x0fff)};
     EXPECT_FALSE(DecodeConfigure(EncodeConfigure(unknownTool), decoded, error));
-
-    // 选项归属与所在工具不符：option_id 已唯一确定所属工具，静默接受会让选项
-    // 作用到错误的 checker 上。
-    ConfigureRequest wrongOwner;
-    ToolRequest owner;
-    owner.toolId = ToolId::MEMCHECK;
-    owner.options.push_back({OptionId::SYNCCHECK_MISSING_BARRIER_INIT_IS_FATAL, {0x01}});
-    wrongOwner.tools.push_back(std::move(owner));
-    EXPECT_FALSE(DecodeConfigure(EncodeConfigure(wrongOwner), decoded, error));
-
-    // 值域越界：V1 全部是"出现即为真"的开关。
-    ConfigureRequest badValue;
-    ToolRequest valued;
-    valued.toolId = ToolId::MEMCHECK;
-    valued.options.push_back({OptionId::MEMCHECK_CHECK_CACHE_CONTROL, {0x07}});
-    badValue.tools.push_back(std::move(valued));
-    EXPECT_FALSE(DecodeConfigure(EncodeConfigure(badValue), decoded, error));
 
     // 尾随字节。
     auto trailing = EncodeConfigure(SampleConfigure());
     trailing.push_back(0);
     EXPECT_FALSE(DecodeConfigure(trailing, decoded, error));
-}
-
-// introducedMinor 门禁：注册表里记录的引入版本高于协商版本时，该选项不得被接受。
-// 两端都要查 —— 任何一端都可能是较旧的实现。
-TEST(WireProtocolTest, RejectsOptionsAboveNegotiatedMinor)
-{
-    const ConfigureRequest request = SampleConfigure();
-    std::string error;
-
-    // V1 的两个选项 introducedMinor 均为 0，协商到 0 时全部可用。
-    EXPECT_TRUE(ValidateConfigureMinor(request, 0, error)) << error;
-
-    // 注册表里没有 introducedMinor > 0 的选项，因此这里用未知 optionId 覆盖另一条拒绝路径。
-    ConfigureRequest unknown;
-    ToolRequest tool;
-    tool.toolId = ToolId::MEMCHECK;
-    tool.options.push_back({static_cast<OptionId>(0x0999), {0x01}});
-    unknown.tools.push_back(std::move(tool));
-    EXPECT_FALSE(ValidateConfigureMinor(unknown, 0, error));
-
-    // 空请求恒通过。
-    EXPECT_TRUE(ValidateConfigureMinor(ConfigureRequest{}, 0, error)) << error;
 }
 
 TEST(WireProtocolTest, PreservesBigEndianWireRepresentation)

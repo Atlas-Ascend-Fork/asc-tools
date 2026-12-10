@@ -172,7 +172,7 @@ Session RunSession(
             memory.header.pipeline = ACLSAN_DEVICE_PIPE_MTE2;
             memory.accessMode = ACLSAN_DEVICE_MEMORY_ACCESS_WRITE;
         }
-        if (!race && options.tools.size() == 1 && options.tools.front().toolId == npucheck::ipc::ToolId::RACECHECK)
+        if (!race && options.tools.size() == 1 && options.tools.front() == npucheck::ipc::ToolId::RACECHECK)
             memory.header.size = sizeof(AclsanDeviceEventHeader);
         Emit(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_MEMORY_ACCESS, &memory);
         if (race) {

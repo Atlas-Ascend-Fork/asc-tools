@@ -228,9 +228,7 @@ void RunClient(const std::string& udsName, uint64_t sessionId, ClientResult& res
     }
 
     ConfigureRequest configure;
-    ToolRequest tool;
-    tool.toolId = ToolId::MEMCHECK;
-    configure.tools.push_back(std::move(tool));
+    configure.tools = {ToolId::MEMCHECK};
     if (!SendClientFrame(fd, MessageType::CONFIGURE, sessionId, sequence++, EncodeConfigure(configure), result.error) ||
         ReceiveFrame(fd, result.ready, deadline, result.error) != IoStatus::OK ||
         ReceiveFrame(fd, result.flowError, deadline, result.error) != IoStatus::OK) {
@@ -274,9 +272,7 @@ void RunResultClient(const std::string& udsName, uint64_t sessionId, ResultClien
     hello.uid = static_cast<uint32_t>(getuid());
     Frame serverHello{};
     ConfigureRequest configure;
-    ToolRequest tool;
-    tool.toolId = ToolId::MEMCHECK;
-    configure.tools.push_back(std::move(tool));
+    configure.tools = {ToolId::MEMCHECK};
     Frame ready{};
     if (!SendClientFrame(fd, MessageType::CLIENT_HELLO, sessionId, sequence++, EncodeHello(hello), result.error) ||
         ReceiveFrame(fd, serverHello, deadline, result.error) != IoStatus::OK ||
@@ -417,7 +413,7 @@ TEST(UdsServerTest, SendsFlowErrorSynchronouslyAfterReady)
     ASSERT_TRUE(readySucceeded) << serverError;
     ASSERT_TRUE(clientResult.error.empty()) << clientResult.error;
     ASSERT_EQ(config.tools.size(), 1U);
-    EXPECT_EQ(config.tools[0].toolId, ToolId::MEMCHECK);
+    EXPECT_EQ(config.tools[0], ToolId::MEMCHECK);
     EXPECT_EQ(clientResult.ready.type, MessageType::READY);
     EXPECT_EQ(clientResult.ready.sequence, 2U);
     EXPECT_EQ(clientResult.flowError.type, MessageType::ERROR);
@@ -465,7 +461,7 @@ TEST(UdsServerTest, SkipsMustIgnoreFramesWithoutBreakingSequence)
     ASSERT_TRUE(readySucceeded) << serverError;
     ASSERT_TRUE(clientResult.error.empty()) << clientResult.error;
     ASSERT_EQ(config.tools.size(), 1U);
-    EXPECT_EQ(config.tools[0].toolId, ToolId::MEMCHECK);
+    EXPECT_EQ(config.tools[0], ToolId::MEMCHECK);
     EXPECT_EQ(clientResult.ready.type, MessageType::READY);
 }
 

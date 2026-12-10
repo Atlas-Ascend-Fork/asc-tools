@@ -18,7 +18,6 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-#include <utility>
 #include <vector>
 
 namespace npucheck {
@@ -174,27 +173,7 @@ TEST(OptionsTest, HelpCoexistsWithApplication)
     EXPECT_EQ(result.options.application, (std::vector<std::string>{kSampleApp}));
 }
 
-// 把 Options::tools 压成 (toolId, [optionId...]) 便于断言顺序与去重。
-std::vector<std::pair<uint16_t, std::vector<uint16_t>>> ToolShape(const Options& options)
-{
-    std::vector<std::pair<uint16_t, std::vector<uint16_t>>> shape;
-    for (const auto& tool : options.tools) {
-        std::vector<uint16_t> optionIds;
-        for (const auto& option : tool.options) {
-            optionIds.push_back(static_cast<uint16_t>(option.optionId));
-        }
-        shape.emplace_back(static_cast<uint16_t>(tool.toolId), std::move(optionIds));
-    }
-    return shape;
-}
-
-constexpr uint16_t kMemcheck = static_cast<uint16_t>(npucheck::ipc::ToolId::MEMCHECK);
-constexpr uint16_t kSynccheck = static_cast<uint16_t>(npucheck::ipc::ToolId::SYNCCHECK);
-constexpr uint16_t kInitcheck = static_cast<uint16_t>(npucheck::ipc::ToolId::INITCHECK);
-constexpr uint16_t kRacecheck = static_cast<uint16_t>(npucheck::ipc::ToolId::RACECHECK);
-constexpr uint16_t kCheckCacheControl = static_cast<uint16_t>(npucheck::ipc::OptionId::MEMCHECK_CHECK_CACHE_CONTROL);
-constexpr uint16_t kMissingBarrierInitIsFatal =
-    static_cast<uint16_t>(npucheck::ipc::OptionId::SYNCCHECK_MISSING_BARRIER_INIT_IS_FATAL);
+using ipc::ToolId;
 
 // 完全没有 --tool 时工具集合取默认值 {memcheck}。
 TEST(OptionsTest, DefaultsToMemcheckWhenNoToolGiven)
@@ -202,7 +181,7 @@ TEST(OptionsTest, DefaultsToMemcheckWhenNoToolGiven)
     const auto result = Parse({"npu_check", kSampleApp});
 
     ASSERT_TRUE(result.ok) << result.error;
-    EXPECT_EQ(ToolShape(result.options), (decltype(ToolShape(result.options)){{kMemcheck, {}}}));
+    EXPECT_EQ(result.options.tools, std::vector<ToolId>{ToolId::MEMCHECK});
     EXPECT_EQ(result.options.application, (std::vector<std::string>{kSampleApp}));
 }
 
@@ -215,7 +194,7 @@ TEST(OptionsTest, SeparatorIsOptional)
     ASSERT_TRUE(withSeparator.ok) << withSeparator.error;
     ASSERT_TRUE(withoutSeparator.ok) << withoutSeparator.error;
     EXPECT_EQ(withSeparator.options.application, withoutSeparator.options.application);
-    EXPECT_EQ(ToolShape(withSeparator.options), ToolShape(withoutSeparator.options));
+    EXPECT_EQ(withSeparator.options.tools, withoutSeparator.options.tools);
     // app_name 之后的参数不再由 CLI 解析。
     EXPECT_EQ(withoutSeparator.options.application, (std::vector<std::string>{kSampleApp, "--size", "64"}));
 }
@@ -226,21 +205,19 @@ TEST(OptionsTest, ExplicitToolSuppressesDefault)
     const auto result = Parse({"npu_check", "--tool", "synccheck", kSampleApp});
 
     ASSERT_TRUE(result.ok) << result.error;
-    EXPECT_EQ(ToolShape(result.options), (decltype(ToolShape(result.options)){{kSynccheck, {}}}));
+    EXPECT_EQ(result.options.tools, std::vector<ToolId>{ToolId::SYNCCHECK});
 }
 
 TEST(OptionsTest, AcceptsInitcheckAndThreeToolComposition)
 {
     const auto initcheck = Parse({"npu_check", "--tool", "initcheck", kSampleApp});
     ASSERT_TRUE(initcheck.ok) << initcheck.error;
-    EXPECT_EQ(ToolShape(initcheck.options), (decltype(ToolShape(initcheck.options)){{kInitcheck, {}}}));
+    EXPECT_EQ(initcheck.options.tools, std::vector<ToolId>{ToolId::INITCHECK});
 
     const auto all =
         Parse({"npu_check", "--tool", "initcheck", "--tool", "synccheck", "--tool", "memcheck", kSampleApp});
     ASSERT_TRUE(all.ok) << all.error;
-    EXPECT_EQ(
-        ToolShape(all.options),
-        (decltype(ToolShape(all.options)){{kMemcheck, {}}, {kSynccheck, {}}, {kInitcheck, {}}}));
+    EXPECT_EQ(all.options.tools, (std::vector<ToolId>{ToolId::MEMCHECK, ToolId::SYNCCHECK, ToolId::INITCHECK}));
 }
 
 TEST(OptionsTest, RepeatedToolIsIdempotent)
@@ -248,14 +225,14 @@ TEST(OptionsTest, RepeatedToolIsIdempotent)
     const auto result = Parse({"npu_check", "--tool", "memcheck", "--tool", "memcheck", kSampleApp});
 
     ASSERT_TRUE(result.ok) << result.error;
-    EXPECT_EQ(ToolShape(result.options), (decltype(ToolShape(result.options)){{kMemcheck, {}}}));
+    EXPECT_EQ(result.options.tools, std::vector<ToolId>{ToolId::MEMCHECK});
 }
 
 TEST(OptionsTest, AcceptsOnlyRacecheckWithoutEnablingDefaultTool)
 {
     const auto result = Parse({"npu-check", "--tool", "racecheck", kSampleApp});
     ASSERT_TRUE(result.ok) << result.error;
-    EXPECT_EQ(ToolShape(result.options), (decltype(ToolShape(result.options)){{kRacecheck, {}}}));
+    EXPECT_EQ(result.options.tools, std::vector<ToolId>{ToolId::RACECHECK});
     const auto rejected = Parse({"npu-check", "--tool", "race-check", kSampleApp});
     EXPECT_FALSE(rejected.ok);
     EXPECT_EQ(
@@ -268,33 +245,14 @@ TEST(OptionsTest, RepeatedRacecheckDeduplicatesAndSortsWithExistingTools)
         {"npu-check", "--tool", "racecheck", "--tool", "initcheck", "--tool", "racecheck", "--tool", "synccheck",
          "--tool", "memcheck", kSampleApp});
     ASSERT_TRUE(result.ok) << result.error;
-    EXPECT_EQ(
-        ToolShape(result.options),
-        (decltype(ToolShape(result.options)){{kMemcheck, {}}, {kSynccheck, {}}, {kInitcheck, {}}, {kRacecheck, {}}}));
+    const std::vector<ToolId> expected{ToolId::MEMCHECK, ToolId::SYNCCHECK, ToolId::INITCHECK, ToolId::RACECHECK};
+    EXPECT_EQ(result.options.tools, expected);
     npucheck::ipc::ConfigureRequest request;
     request.tools = result.options.tools;
     npucheck::ipc::ConfigureRequest decoded;
     std::string error;
     ASSERT_TRUE(npucheck::ipc::DecodeConfigure(npucheck::ipc::EncodeConfigure(request), decoded, error)) << error;
-    ASSERT_EQ(decoded.tools.size(), 4U);
-    EXPECT_EQ(static_cast<uint16_t>(decoded.tools.back().toolId), kRacecheck);
-}
-
-TEST(OptionsTest, RacecheckRejectsOtherToolsOptionsUnlessTheirOwnerIsEnabled)
-{
-    for (const auto& entry : npucheck::ipc::OptionRegistry()) {
-        const auto result = Parse({"npu-check", "--tool", "racecheck", std::string("--") + entry.name, kSampleApp});
-        EXPECT_FALSE(result.ok);
-        EXPECT_EQ(
-            result.error, std::string("--") + entry.name + " belongs to tool '" +
-                              npucheck::ipc::ToolName(entry.toolId) + "', which is not enabled");
-    }
-    const auto combined =
-        Parse({"npu-check", "--tool", "racecheck", "--tool", "memcheck", "--check-cache-control", kSampleApp});
-    ASSERT_TRUE(combined.ok) << combined.error;
-    EXPECT_EQ(
-        ToolShape(combined.options),
-        (decltype(ToolShape(combined.options)){{kMemcheck, {kCheckCacheControl}}, {kRacecheck, {}}}));
+    EXPECT_EQ(decoded.tools, expected);
 }
 
 // 规范化编码唯一：tools 按 toolId 升序，与命令行出现顺序无关。
@@ -305,63 +263,17 @@ TEST(OptionsTest, ToolsAreSortedByToolId)
 
     ASSERT_TRUE(reversed.ok) << reversed.error;
     ASSERT_TRUE(ordered.ok) << ordered.error;
-    EXPECT_EQ(ToolShape(reversed.options), (decltype(ToolShape(reversed.options)){{kMemcheck, {}}, {kSynccheck, {}}}));
-    EXPECT_EQ(ToolShape(reversed.options), ToolShape(ordered.options));
+    EXPECT_EQ(reversed.options.tools, (std::vector<ToolId>{ToolId::MEMCHECK, ToolId::SYNCCHECK}));
+    EXPECT_EQ(reversed.options.tools, ordered.options.tools);
 }
 
-// 子选项归属由注册表决定，可出现在所属 --tool 之前或之后。
-TEST(OptionsTest, SuboptionOwnershipIsIndependentOfPosition)
+TEST(OptionsTest, RejectsRemovedToolSuboptions)
 {
-    const auto before = Parse({"npu_check", "--check-cache-control", "--tool", "memcheck", kSampleApp});
-    const auto after = Parse({"npu_check", "--tool", "memcheck", "--check-cache-control", kSampleApp});
-
-    ASSERT_TRUE(before.ok) << before.error;
-    ASSERT_TRUE(after.ok) << after.error;
-    EXPECT_EQ(ToolShape(before.options), (decltype(ToolShape(before.options)){{kMemcheck, {kCheckCacheControl}}}));
-    EXPECT_EQ(ToolShape(before.options), ToolShape(after.options));
-    ASSERT_EQ(before.options.tools.size(), 1U);
-    ASSERT_EQ(before.options.tools.front().options.size(), 1U);
-    // 布尔类子选项"出现即为真"，value_size=1 且只取 0x01。
-    EXPECT_EQ(before.options.tools.front().options.front().value, (std::vector<uint8_t>{0x01}));
-
-    // 光比对解析结果不够：规范化只做了一半时，解析结果可能相同而编码不同。
-    // 编码字节逐一相等才是"位置无关"的真正断言。
-    npucheck::ipc::ConfigureRequest beforeRequest;
-    beforeRequest.tools = before.options.tools;
-    npucheck::ipc::ConfigureRequest afterRequest;
-    afterRequest.tools = after.options.tools;
-    EXPECT_EQ(npucheck::ipc::EncodeConfigure(beforeRequest), npucheck::ipc::EncodeConfigure(afterRequest));
-}
-
-// 依赖校验在默认值生效之后进行：默认集合含 memcheck，故该子选项合法。
-TEST(OptionsTest, SuboptionOfDefaultToolIsAccepted)
-{
-    const auto result = Parse({"npu_check", "--check-cache-control", kSampleApp});
-
-    ASSERT_TRUE(result.ok) << result.error;
-    EXPECT_EQ(ToolShape(result.options), (decltype(ToolShape(result.options)){{kMemcheck, {kCheckCacheControl}}}));
-}
-
-TEST(OptionsTest, RejectsSuboptionWhoseToolIsNotEnabled)
-{
-    // 默认集合不含 synccheck。
-    const auto defaultSet = Parse({"npu_check", "--missing-barrier-init-is-fatal", kSampleApp});
-    EXPECT_FALSE(defaultSet.ok);
-    EXPECT_EQ(defaultSet.error, "--missing-barrier-init-is-fatal belongs to tool 'synccheck', which is not enabled");
-
-    // 显式指定 synccheck 后默认值不生效，memcheck 未启用。
-    const auto explicitSet = Parse({"npu_check", "--tool", "synccheck", "--check-cache-control", kSampleApp});
-    EXPECT_FALSE(explicitSet.ok);
-    EXPECT_EQ(explicitSet.error, "--check-cache-control belongs to tool 'memcheck', which is not enabled");
-
-    // 同时启用两个工具时两个子选项都合法，且各自归属正确。
-    const auto both = Parse(
-        {"npu_check", "--tool", "memcheck", "--tool", "synccheck", "--check-cache-control",
-         "--missing-barrier-init-is-fatal", kSampleApp});
-    ASSERT_TRUE(both.ok) << both.error;
-    EXPECT_EQ(
-        ToolShape(both.options), (decltype(ToolShape(both.options)){
-                                     {kMemcheck, {kCheckCacheControl}}, {kSynccheck, {kMissingBarrierInitIsFatal}}}));
+    for (const char* option : {"--check-cache-control", "--missing-barrier-init-is-fatal"}) {
+        const auto result = Parse({"npu-check", "--tool", "memcheck", "--tool", "synccheck", option, kSampleApp});
+        EXPECT_FALSE(result.ok) << option;
+        EXPECT_EQ(result.error, std::string("unknown option: ") + option);
+    }
 }
 
 TEST(OptionsTest, RejectsInvalidInvocation)
@@ -607,7 +519,6 @@ TEST(OptionsTest, UsageListsOnlyPublicOptions)
     EXPECT_EQ(usage.find("--work-dir"), std::string::npos);
     EXPECT_EQ(usage.find("--handshake-timeout-ms"), std::string::npos);
     EXPECT_EQ(usage.find("--error-exitcode"), std::string::npos);
-    // 工具子选项尚未对外支持，同样不出现在帮助里。
     EXPECT_EQ(usage.find("--check-cache-control"), std::string::npos);
     EXPECT_EQ(usage.find("--missing-barrier-init-is-fatal"), std::string::npos);
 }

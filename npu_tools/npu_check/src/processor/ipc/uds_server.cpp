@@ -243,12 +243,7 @@ bool UdsServer::ExchangeHandshake(npucheck::ipc::ConfigureRequest& configure, st
     if (!ReceiveChecked(configFrame, npucheck::ipc::MessageType::CONFIGURE, handshakeDeadline_, error)) {
         return false;
     }
-    if (!npucheck::ipc::DecodeConfigure(configFrame.payload, configure, error)) {
-        return false;
-    }
-    // 解码只保证结构合法；能不能理解这些选项还取决于协商出的 minor。不能假设对端
-    // 守规矩地只发它该发的东西。
-    return npucheck::ipc::ValidateConfigureMinor(configure, negotiatedMinor_, error);
+    return npucheck::ipc::DecodeConfigure(configFrame.payload, configure, error);
 }
 
 bool UdsServer::StartAndHandshake(npucheck::ipc::ConfigureRequest& configure, std::string& error)

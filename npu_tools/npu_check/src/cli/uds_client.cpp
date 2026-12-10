@@ -186,24 +186,14 @@ bool UdsClient::ConnectAndConfigure(
         "[UDS] phase=handshake peer_pid=%u peer_uid=%u cred_match=1 negotiated_minor=%u result=ok",
         static_cast<unsigned>(childPid), static_cast<unsigned>(getuid()), static_cast<unsigned>(negotiatedMinor_));
 
-    // 在发送之前查：用户请求了当前协商版本不支持的选项时，直接报"版本不支持"，
-    // 而不是把对端无法理解的配置送上线路再等它回 Error。
-    if (!npucheck::ipc::ValidateConfigureMinor(configure, negotiatedMinor_, error)) {
-        return false;
-    }
     const auto encodedConfig = npucheck::ipc::EncodeConfigure(configure);
-    // 空编码只可能来自超限；Configure 本身允许为空工具集合以外的任何合法组合。
-    if (encodedConfig.empty() && !configure.tools.empty()) {
+    if (encodedConfig.empty()) {
         error = "cannot encode tool configuration";
         return false;
     }
-    size_t optionCount = 0;
-    for (const auto& tool : configure.tools) {
-        optionCount += tool.options.size();
-    }
     ASCTOOL_DEBUG(
-        "[UDS] phase=configure tool_count=%zu option_count=%zu length=%zu payload_size=%zu", configure.tools.size(),
-        optionCount, npucheck::ipc::WIRE_HEADER_SIZE + encodedConfig.size(), encodedConfig.size());
+        "[UDS] phase=configure tool_count=%zu length=%zu payload_size=%zu", configure.tools.size(),
+        npucheck::ipc::WIRE_HEADER_SIZE + encodedConfig.size(), encodedConfig.size());
     if (!Send(npucheck::ipc::MessageType::CONFIGURE, encodedConfig, deadline, error)) {
         return false;
     }
