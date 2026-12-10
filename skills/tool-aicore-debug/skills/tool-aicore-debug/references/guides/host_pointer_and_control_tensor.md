@@ -8,13 +8,19 @@
 
 ## 二、必查参数与公式清单
 
-1. **先区分主控报错拦截与核内钳制**：从源码已有校验契约、头文件常数及失败输入语义判断：分组长度含负值、前缀和非单调、总和超输入行数 `M`、非法模式属性、以及明确违反前置条件的状态页表，统一在 `op_api` 第一阶段返回 `ACLNN_ERR_PARAM_INVALID`（`161002`）。若属分页注意力或词嵌入梯度在合法调用下需正常过滤越界项，转查 `references/guides/mem_window_overflow_and_index_clamp.md`。
+1. **严分“主控报错型控制张量”与“核内掩码型分页页表”**：
+   - **主控报错拦截（返回 `161002`）**：分组矩阵乘 `group_list`（含负值、前缀和非单调、累加或末项超总行数 `M`），以及直接按块号写状态池的压缩算子 `Compressor`（`aclnnCompressor`）的 `state_block_table`（块号 `< 0` 或 `>= state_cache.dim0`，以及非法 `cmpRatio`/`coff`/`cacheMode` 属性），统一在主控第一阶段返回 `ACLNN_ERR_PARAM_INVALID`（`161002`）；
+   - **严禁在 `op_api` 报错的分页注意力页表**：凡属分页注意力/闪电索引器（`QuantLightningIndexer`、`QuantLightningIndexerV2`、`MlaProlog*`、`*PagedAttention*`）的 `block_table` 与 `seqused_k`，合法用例常在 `block_table` 未使用的尾部列填入 `-1` 占位或传入超容量 `seqused_k`，**绝不能在 `op_api` 校验整张 `block_table` 返回 `161002`**（必误杀合法对照组）！必须立刻转查 `references/guides/mem_window_overflow_and_index_clamp.md`，在 `op_host` 下发物理块数并在核函数内跳过越界块号、钳制 `seqused_k`。
 2. **双重判定真实内存位置**：调用方未显式调用 `aclSetTensorPlaceMent` 时，`tensor->GetPlacement()` 可能保持默认值 `0`，不能单独作为主机/设备指针依据，必须同时调用 `aclrtPointerGetAttributes` 核对 `attr.location.type == ACL_MEM_LOCATION_TYPE_DEVICE`。
 3. **控制张量元素值域完整约束**：
    - 计数模式（每组行数）：每个元素 `v_i >= 0`，且累加和 `sum(v_i) <= totalRows`（用 `int64_t` 累加防溢出）；
    - 前缀和模式（累积结束行）：`v_0 >= 0`、`v_i >= v_{i-1}`（单调不减），且末项 `v_{G-1} <= totalRows`；
-   - 状态块表（主控拦截型）：每个元素 `0 <= id < totalBlocks`，配套压缩比/偏移/缓存模式枚举在文档合法集合内。
-4. **主机侧输入张量的设备搬运**：若接口契约允许 `groupList` 等小控制张量位于主机内存，内核启动前必须经框架 `ConvertToTensor` 或第二阶段设备缓冲 `aclrtMemcpy(..., ACL_MEMCPY_HOST_TO_DEVICE)` 下发设备地址，严禁把主机虚拟地址直接写入核函数参数。
+   - `Compressor` 状态块表与属性（主控拦截型）：每个元素 `0 <= id < stateCache.dim0`，同时同步核对 `op_host` 既有属性范围（如 `cmpRatio`、`coff`、`cacheMode` 枚举合法性）在第一阶段一并校验返回 `161002`。
+4. **主机侧输入张量的设备搬运（两阶段安全写法）**：若接口契约允许 `groupList` 等小控制张量位于主机内存（用 `tensor->GetPlacement() != 0 || !isDevice` 双重识别），在 `op_api` 第一阶段只做同步读取校验（切忌调 `AllocTensor`）；当主机侧控制张量需要传给设备核函数时，若框架 `ConvertToTensor` 未自动生成 H2D 拷贝，最简可靠做法是在 `op_host` Tiling 将该小数组（通常几十个元素）直接拷贝进 `TilingData` 定长数组字段传给核函数，或在第二阶段 `aclnn*` 执行入口分配临时设备缓冲 `aclrtMemcpyAsync(..., ACL_MEMCPY_HOST_TO_DEVICE, stream)`（同步在流结束后释放），严禁把主机虚拟地址直接传给核函数。
+5. **自动生成 `op_api` 入口包装的符号可见性与头文件顺序铁律（防 `passed=0` 全败）**：
+   - 工程默认带 `-fvisibility=hidden` 编译 `libcust_opapi.so`！若新建 `aclnn_*_wrap.cpp` 通过 `#define aclnnXxx XxxAutogen` + `#include "aclnn_xxx.cpp"` 包装生成文件，**必须严格遵守两条铁律**：
+     ① **先 `#include "aclnn_xxx.h"`，再写 `#define` 宏重命名与 `#include "aclnn_xxx.cpp"`**（若先 `#define` 再包含头文件，头文件上的默认可见性声明会被转移给内部符号，导致真实外部入口变成隐藏局部符号，`ctypes`/`dlopen` 找不到符号或全挂！）；
+     ② **外层包装函数定义必须显式写 `extern "C" __attribute__((visibility("default"))) aclnnStatus aclnnXxxGetWorkspaceSize(...)` 与 `aclnnXxx(...)`**；修改 `op_api/CMakeLists.txt` 从 `api_src` 移除原生成 `.cpp`、加入包装 `.cpp` 并加上 `target_include_directories(cust_opapi PRIVATE ${ASCEND_AUTOGEN_PATH})`，构建后用 `nm -D` 确认两个 `aclnn*` 符号均为 `T`（全局导出）！
 
 ## 三、常见误区（避坑）
 
@@ -77,5 +83,22 @@ static aclnnStatus ValidateGroupList(const aclTensor* groupList, int64_t groupCn
         }
     }
     return ACLNN_SUCCESS;
+}
+
+// 模板 2：包装 autogen/aclnn_xxx.cpp 时的正确头文件顺序与默认符号导出（防 -fvisibility=hidden 隐藏入口）
+#include "aclnn_xxx.h" // 必须放在 #define 之前！
+#define aclnnXxxGetWorkspaceSize XxxAutogenGetWorkspaceSize
+#define aclnnXxx XxxAutogenRun
+#include "aclnn_xxx.cpp"
+#undef aclnnXxx
+#undef aclnnXxxGetWorkspaceSize
+
+extern "C" __attribute__((visibility("default")))
+aclnnStatus aclnnXxxGetWorkspaceSize(/* 同原签名 */) {
+    // 先做参数/块表值域校验，违约返回 161002，通过则转发 XxxAutogenGetWorkspaceSize(...)
+}
+extern "C" __attribute__((visibility("default")))
+aclnnStatus aclnnXxx(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor, aclrtStream stream) {
+    return XxxAutogenRun(workspace, workspaceSize, executor, stream);
 }
 ```

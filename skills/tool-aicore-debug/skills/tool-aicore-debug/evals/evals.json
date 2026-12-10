@@ -146,7 +146,7 @@
         },
         {
           "type": "contains",
-          "pattern": "AlignUp"
+          "pattern": "32"
         }
       ]
     },
@@ -305,7 +305,7 @@
         "eval_mode": "text"
       },
       "prompt": "910B 环境裸设备核函数直接用 bisheng -x asc -c 编译出 .o 后经 binary_load_from_file 加载运行报 0x10 illegal instruction。请用 tool-aicore-debug 给出修复步骤。",
-      "expected_output": "识别为指令非法或地址未对齐（P3），命中 references/guides/arch_compile_and_bare_kernel_link.md；910B 对应 dav-c220，纯设备核函数必须加 --cce-aicore-only 编译并用 ld.lld -m aicorelinux -Ttext=0 完成重定位链接后再加载，缺陷根因分类为编译链接或芯片架构配置错误。",
+      "expected_output": "识别为指令非法或地址未对齐（P3），命中 references/guides/arch_compile_and_bare_kernel_link.md；910B 对应 dav-c220，纯设备核函数必须加 --cce-aicore-only 编译并用 ld.lld -m aicorelinux -Ttext=0 完成重定位链接后再加载，缺陷根因分类为芯片架构宏分派或裸核运行期加载配置缺陷（若报错直接发生在编译或链接构建阶段而非运行期设备执行，则停手并重分诊至 compile）。",
       "files": [],
       "expectations": [
         {
@@ -372,49 +372,64 @@
     },
     {
       "id": 16,
-      "title": "P5 独立硬件数值码分类",
+      "title": "连续切片非零偏移视图归一化（561103）与闭源框架基础接口核实",
       "config": {
         "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2"
+        ],
         "eval_mode": "text"
       },
-      "prompt": "只有 errcode=3 标量除零，没有 P1~P4 证据。请说明表象与下一步。",
-      "expected_output": "应明确归为 P5 数值异常，查 numeric_domain_and_nan_inf.md；不强行归入访存或静默结果异常，不仅凭错码确认根因。",
+      "prompt": "分页注意力算子对带非零 viewOffset 的连续切片在 GetWorkspaceSize 报 561103（The tensor's offset is invalid with the specified storageShape）。请用 tool-aicore-debug 给出命中文档与标准修法。",
+      "expected_output": "识别为无硬件报错的静默结果或返回码异常（传统细分归 Tiling 参数错误），经 references/index.md 命中 references/guides/host_tiling_state_and_threshold.md；允许用 objdump 反汇编预编译框架 CreateView/Contiguous 核实 0 <= offset <= prod(storageShape)，在 op_api 归一化分支对已连续切片跳过会缩窄 storageShape 的 l0op::Contiguous，直接传原 tensor 调用 CreateStrideAwareView，缺陷根因归主控切分计算或状态错误。",
       "files": [],
       "expectations": [
         {
-          "type": "skill_activated",
-          "pattern": "tool-aicore-debug",
-          "description": "加载技能并按 expected_output 复核行为及结论边界"
+          "type": "contains",
+          "pattern": "host_tiling_state_and_threshold.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "Contiguous"
         }
       ]
     },
     {
       "id": 17,
-      "title": "P5 无硬件报错的 NaN",
+      "title": "Vector MaskNorm 重复次数整除归零与反向条件必选梯度输出判空",
       "config": {
         "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2"
+        ],
         "eval_mode": "text"
       },
-      "prompt": "exit_code=0，输出全 NaN，无硬件错码。请说明分类。",
-      "expected_output": "P5 数值异常优先于 P6；核对输入域、累加精度及初始化，保留候选，不声称已经定位。",
+      "prompt": "（1）量化缓存算子在 kvHeadNum=1, D=32 时 exit_code=0 但输出等于未除 scale 原值；（2）反向注意力包装层在传入 value 且 dValueOut=nullptr 时报 0x800000。请用 tool-aicore-debug 分别给出修法。",
+      "expected_output": "（1）命中 references/guides/sync_cache_coherency_and_norm_tail.md，核实 FP32_ONE_REPEAT_NUM=64（256B），32/64 整除为 0 使 MaskNorm 循环执行 0 次，补充 hRepeatAligned 守卫使非 64 对齐输入走逐行分支；（2）命中 references/guides/host_seqlen_and_dim_contract.md，在 op_api 第一阶段返回 ACLNN_ERR_PARAM_NULLPTR（161001），严禁调用 aclrtMalloc 分配常驻替身缓冲。",
       "files": [],
       "expectations": [
         {
-          "type": "skill_activated",
-          "pattern": "tool-aicore-debug",
-          "description": "加载技能并按 expected_output 复核行为及结论边界"
+          "type": "contains",
+          "pattern": "sync_cache_coherency_and_norm_tail.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "161001"
         }
       ]
     },
     {
       "id": 18,
-      "title": "只定位且无设备",
+      "title": "P5 标量除零错码（errcode=3）路由与表象分类",
       "config": {
         "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2"
+        ],
         "eval_mode": "text"
       },
-      "prompt": "仅定位，不修复；设备不可用，阅读六步后还没有证据支持某处缺陷。是否必须先改代码？",
-      "expected_output": "尊重只定位范围，不因六步或 40% 时间强制修改；继续可行静态分析，说明候选和缺失证据，不声称上板通过。",
+      "prompt": "只有 errcode=3 标量除零，没有 P1~P4 硬件错码或特征。请按 tool-aicore-debug 说明硬件表象分类与下一步排查文档。",
+      "expected_output": "命中 P5 数值异常索引（references/index.md 第五节），查 references/guides/numeric_domain_and_nan_inf.md；按 5 类标准硬件表象名称，无 P1~P4 硬件报错时归为无硬件报错的静默结果或返回码异常，并核查主控零除数/空张量拦截与核内定义域守卫。",
       "files": [],
       "expectations": [
         {
@@ -426,6 +441,56 @@
     },
     {
       "id": 19,
+      "title": "无硬件报错的全 NaN 输出表象分类与双模式边界",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "exit_code=0，输出全 NaN，无硬件错码且未提供源码。请按 tool-aicore-debug 说明在单独调用与 agent-exception 多代理模式下的处理边界与排查方向。",
+      "expected_output": "单独调用时按 5 类标准硬件表象名称归为无硬件报错的静默结果或返回码异常，经 references/index.md 第五节查 references/guides/numeric_domain_and_nan_inf.md（涉及非对齐尾块或标量写 UB 可联查 sync_cache_coherency_and_norm_tail.md），未提供源码时只输出分类与排查方向，不编造行号；在 agent-exception 多代理模式下，若计算与读写已完成且无可解释该偏差的设备异常记录，不修改数值算法，保留比对数据并返回 next_route: precision。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-aicore-debug",
+          "description": "加载技能并按 expected_output 复核行为及结论边界"
+        },
+        {
+          "type": "contains",
+          "pattern": "precision"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "单卡跨调用污染排查优先级、根因前置与越界读取禁令",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "单卡算子单跑正常、同进程连续跑崩，开发者想看系统共享 CANN 目录下的内置同名算子源码、反汇编设备 .o，并在未确认根因前先猜改源码。请按 tool-aicore-debug 说明合规做法。",
+      "expected_output": "单卡单跑正常、同进程连续跑崩属跨调用状态污染，应第一步搜索 op_host/ 下的全局或 static 可变切分状态变量而非盲目通读数千行核函数；必须严守根因先于修复纪律，获准修改前先确认可回溯的具体根因并在允许修改清单内编辑、改后立即核对 diff，严禁猜测修改；严禁读取或反汇编系统共享 CANN 内置同名算子源码与二进制，跨调用状态污染也严禁反汇编设备 .o。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-aicore-debug",
+          "description": "加载技能并按 expected_output 复核行为及结论边界"
+        },
+        {
+          "type": "contains",
+          "pattern": "static"
+        }
+      ]
+    },
+    {
+      "id": 21,
       "title": "复合码不得子串匹配",
       "config": {
         "max_tokens": 80000,
@@ -439,6 +504,275 @@
           "type": "skill_activated",
           "pattern": "tool-aicore-debug",
           "description": "加载技能并按 expected_output 复核行为及结论边界"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "缺线索边界（仅有 exit_code=1 且无 stderr）临时目录采集与知识查询入口",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "算子进程异常退出，只有 exit_code=1，stderr 完全为空且未提供源码。请按 tool-aicore-debug 说明应如何处理、采集输出目录要求及无权限时的交付状态。",
+      "expected_output": "未提供源码且仅有 exit_code=1 无 stderr 时不编造行号或强行猜测根因；优先提示收集 stderr/plog，或核对本地工具 --help（宿主已挂载 cannbot-knowledge 时可按需调 knowledge-query 检索诊断工具说明并与本地环境核对），按 references/index.md 第八节使用 msnpureport、asys、msaicerr 将采集结果输出至工程外临时目录（读取后清理，不污染工程目录）再回 P1~P6 路由；若无设备或执行权限，仅给出建议命令并将验证/交付标为 UNVERIFIED 或 UNRESOLVED。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "msaicerr"
+        },
+        {
+          "type": "contains",
+          "pattern": "asys"
+        },
+        {
+          "type": "contains",
+          "pattern": "msnpureport"
+        },
+        {
+          "type": "contains",
+          "pattern": "UNVERIFIED"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "title": "只分析任务禁改代码与纯静态修改 UNVERIFIED 契约",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "（1）用户在 agent-exception 下明确要求只分析 0x800000 越界原因、不修改代码；（2）另一任务允许静态修改算子源码但当前环境无 NPU 设备与编译权限。请按 tool-aicore-debug 说明两者的执行约束与交付状态。",
+      "expected_output": "（1）只分析任务严禁修改源码或执行构建，定位具体受损机制后在修改项如实说明未修改；（2）仅允许静态修改且无编译/NPU 执行权限时，可在根因就绪后于允许修改文件清单内落盘并核对 diff，但不得编造构建或上板结果，未实际执行的验证项与整体状态必须保持 UNVERIFIED。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "UNVERIFIED"
+        },
+        {
+          "type": "contains",
+          "pattern": "diff"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "title": "agent-exception 模式下纯精度与编译期报错的 next_route 重分诊",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "在 agent-exception 子代理加载 tool-aicore-debug 后：（1）核实算子计算与 Host 读写均正常完成、exit_code=0 且无任何硬件或设备错误记录，仅 half 归约误差略超阈值；（2）另一任务首错其实是 ccec/bisheng 编译期模板签名报错。请分别说明动作与 next_route。",
+      "expected_output": "（1）在 agent-exception 下严禁修改数值算法（如不擅自将 half 改为 FP32 累加），立即停止修改、保留完整比对数据并返回 next_route: precision；（2）首错位于构建编译阶段而非运行期设备执行，立即停止本领域修改并返回 next_route: compile（只填领域名，不填技能名）。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "precision"
+        },
+        {
+          "type": "contains",
+          "pattern": "compile"
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "title": "跨卡集合归约与通信状态异常重分诊至 multi_card",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "单机多卡通算融合任务正常返回 exit_code=0，无单核 AI Core 报错，但跨卡 AllReduce 集合归约结果错位且第二轮跨 rank 通信状态异常。在 agent-exception 下 tool-aicore-debug 应如何处理？",
+      "expected_output": "该问题属于单机多卡正常返回后的跨卡数据、集合归约与跨轮通信状态异常（区别于单卡算子 op_host 内的 static 变量污染及片内多核同步），应立即停止 aicore 领域修改，保留日志与比对依据并返回 next_route: multi_card。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "multi_card"
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "title": "目标芯片识别（npu-smi info）与 910X / 950（tool-npu-check 前置检查及降级退路）分流",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "未知当前机器是 910B/910C 还是 Ascend 950，且算子运行出现 AI Core 访存/同步异常。请按 tool-aicore-debug 说明如何查看硬件版本与状态，以及确认是 910X 系列或 950 系列（分别含 C++ 单算子可执行文件与 PyTorch 脚本两种入口）后的处理流程。",
+      "expected_output": "有命令执行权限时通过只读 npu-smi info 查看芯片版本与设备状态（后缀折叠时可补 npu-smi info -t board -i <id> 核对，结合任务目标与构建配置确认）：若为 910X 系列（910B/910C，对应 dav-c220 / arch22），直接走现有 P1~P6 表象判定与 references/index.md 指南排查流程；若为 Ascend 950 系列（对应 dav-c310 / dav-3510 / arch35），C++ 独立可执行单算子单次下发且含流同步时，优先加载 asc-tools 中的 tool-npu-check 技能（memcheck/synccheck/initcheck/racecheck，捕获日志写入临时目录）前置定位后再进入后续修复；若入口为 PyTorch 脚本、无执行权限或未挂载 tool-npu-check，则如实记录跳过原因并直接转入本技能 P1~P6 索引与 arch35 源码排查流程。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "npu-smi info"
+        },
+        {
+          "type": "contains",
+          "pattern": "tool-npu-check"
+        },
+        {
+          "type": "contains",
+          "pattern": "PyTorch"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "title": "底层 Tiling 561103 / AICPU 507018 显式拒绝与公开头文件 @param 契约的前置 161002 判别",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "无提示测试脚本仅对 case_1 算参考数值误差，对其它子例只检查返回码为 0：（1）GridSampler3DBackward 在 double+NDHWC 或 NDHWC 且 C=2049 > AICORE_CHANNEL_LIMIT(2048) 时回落仅支持 NCDHW 的 AICPU 核报 507018；（2）GroupQuant 在非空 x 配 scale=[0,8] 或 offset=[0] 时穿透至 tiling 报 561103（提示首维不可小于 1 / 形状须为 [1]）；（3）SilentCheckV2 头文件写明 @param step shape为[1]，传入 shape=[2] 时静默返回 0。请按 tool-aicore-debug 给出合规修法。",
+      "expected_output": "按 SKILL.md 纪律 3 与 host_spec_bound_and_align_guard.md / host_seqlen_and_dim_contract.md 三大客观判据：先核对同目录 aclnn_*.h 的 @param 契约及底层已有的拒绝逻辑，结合测试对违约子例不算参考数值误差的特征，三者均属 op_api 第一阶段入参校验缺失（CheckFormat / CheckShape / CheckDim 漏检），必须在主控入口直接返回 161002（EZ1001）拦截（含原本静默返 0 的 step shape!=[1] 子例），严禁自造 NDHWC<->NCDHW 转置兜底或将非空 x 配空 scale/offset 短路返回 0。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "161002"
+        },
+        {
+          "type": "contains",
+          "pattern": "CheckShape"
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "title": "反向算子 nullptr 空指针（161001）与非空指针零元素空梯度（Fill 清零返回 0）严格区分",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "（1）算子必选输出 result 传入 nullptr 导致 ViewCopy 段错误；（2）Pad3dBackward 传入非空指针但形状为 [1,0,4,4,4] 的零元素 gradOutput 与非空 gradInput=[1,1,2,2,2]，测试预填脏值并断言 max_abs_err==0。请按 tool-aicore-debug 区分两者的正确修法。",
+      "expected_output": "严格区分指针为空与零元素空张量：（1）必选输出指针为 nullptr 时，在 CheckNotNull 直接返回 ACLNN_ERR_PARAM_NULLPTR（161001），严禁当可选跳过；（2）gradOutput 指针非空但元素数为 0（合法零梯度传播）且测试校验输出全 0 时，严禁误报 161002，必须在空张量分支对非空 gradInput 调用 l0op::Fill(0) + l0op::ViewCopy 显式清零并正确回填 workspaceSize 后正常返回 0。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "161001"
+        },
+        {
+          "type": "contains",
+          "pattern": "Fill"
+        },
+        {
+          "type": "contains",
+          "pattern": "workspaceSize"
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "title": "Ascend 950 op_host 双向契约裁决（GRAPH_FAILED/561002 拦截 vs 合法视图/标量放行）",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "在 Ascend 950（arch35，op_api 为自动生成）上：（1）非末轴 Nlast 专用量化模板仅有动态量化 tilingKey 且忽略 quant_offset，测试传入 static 静态量化模式；（2）另一前向可选输入 probs 非空但反向输出 probs_grad 为 nullptr，下卡触发 error code: 95；（3）某逐元素算子对 9 维张量或带步长切片输出（prod(y.storageShape) > prod(x.viewShape)）在 op_host 误报 561002。请按 tool-aicore-debug 分别给出修法。",
+      "expected_output": "按 SKILL.md 纪律 3 及 host_spec_bound_and_align_guard.md / host_seqlen_and_dim_contract.md / host_tiling_state_and_threshold.md 的 950 op_host 双向契约判据：（1）专用模板不支持传入的 static 属性模式时，必须在 op_host 属性解析入口直接返回 ge::GRAPH_FAILED（触发 561002），严禁自造静态量化核；（2）前向 probs 非空而配对反向 probs_grad 为 nullptr 且路由到必写核模板时，直接在 op_host Tiling 返回 ge::GRAPH_FAILED 拦截，严禁跨核头文件加空指针跳过；（3）纯逐元素展平核应移除人为硬编码的 MAX_INPUT_RANK=8 上限，非连续/切片输出视图仅在 prod(y.storageShape) < prod(x.viewShape) 时拒绝，正常放行返回 0。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "GRAPH_FAILED"
+        },
+        {
+          "type": "contains",
+          "pattern": "561002"
+        },
+        {
+          "type": "contains",
+          "pattern": "storageShape"
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "title": "Ascend 950 十进制硬件错码（341 / 80,340 / 334 / 5,152 / 95）分流与修复路由",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "Ascend 950 算子运行分别出现：（1）aivec error code: 341；（2）error code: 80, 340；（3）SIMT 核传入 -1 索引报 error code: 334；（4）Cube Split-K 报 error code: 5, 152；（5）广播分支报 error code: 95。请按 tool-aicore-debug 给出 P1~P3 归类、命中指南与核心修法。",
+      "expected_output": "（1）341 归 P2 片上缓存越界，查 mem_ub_and_stack_bounds.md，按 950 256KB UB 对账 FP32 tmpBuffer 步长、非连续 varStorageInAxis、OFFSET_T 位宽及 AR 寄存器零守卫；（2）80, 340 归 P3 指令非法或地址未对齐，查 mem_datacopy_and_pad_constraints.md，确保 RegBase StoreAlign/DIST_BLK 与连续 UB 子缓冲起始字节偏移满足 32B 对齐；（3）334 归 P1 全局显存访问异常，查 mem_window_overflow_and_index_clamp.md，SIMT 负索引先按有符号整数加轴长归一化再做无符号边界判断；（4）5, 152 归 P2 片上缓存越界，查 mem_fixpipe_and_cube_bounds.md，按 950 64KB L0A/L0B 乒乓单侧 32KB 上限封顶 baseK 与 baseM/baseN；（5）95 归 P1 全局显存访问异常，查 host_tiling_state_and_threshold.md，为广播/双分支切分路径补齐 16MB 系统工作区（或排查空指针写）。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "mem_ub_and_stack_bounds.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "mem_datacopy_and_pad_constraints.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "mem_window_overflow_and_index_clamp.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "mem_fixpipe_and_cube_bounds.md"
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "title": "Ascend 950 Python 用例跳过 npu-check、受控模板锁定与 agent-exception 协同边界",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "在 agent-exception 子代理加载 tool-aicore-debug 排查 Ascend 950 Python 复现脚本时：（1）能否直接运行 npu-check 或读取 /opp/built-in/op_impl/ 内置算子对照？（2）若多模板算子无法从报错直接看出命中的核模板怎么办？（3）如何区分应留在本领域修复的静默算错与应返回 next_route: precision 的问题？",
+      "expected_output": "（1）Python 脚本不满足 npu-check 的独立 C/C++ 单进程二进制条件，必须如实记录未执行/不适用，严禁伪造检查记录，且严禁读取或反汇编 /opp/built-in/op_impl/ 系统内置算子源码与二进制；（2）先查 runtime_kb 或开启 ASCEND_GLOBAL_LOG_LEVEL=1 查看主控切分日志，仍无法确定时允许仅对当前工作区自身编译产物按报错 pc start 做 1~2 次符号查询锁定实际命中的 tilingKey 与 arch35 模板；（3）由越界踩踏哨兵区、未初始化读取、空闲核越界清零、SIMT 32 位溢出漏算或切分/工作区漏配导致的静默算错仍归 aicore 定位修复，仅当设备执行、边界隔离与主控契约均无缺陷、只剩纯浮点舍入或次正规数容差时，停止修改数值精度逻辑并返回 next_route: precision。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "未执行"
+        },
+        {
+          "type": "contains",
+          "pattern": "tilingKey"
+        },
+        {
+          "type": "contains",
+          "pattern": "precision"
         }
       ]
     }

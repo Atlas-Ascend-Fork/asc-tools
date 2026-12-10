@@ -2,7 +2,7 @@
 
 ## 一、触发指纹与子例对比
 
-- **典型报错**：`errcode=141`（`fixp_err_out_write_overflow`）、`0x1000000000000` / `0x1000000008000` / `0x4000000000` / `errcode=103`（L0A/L0B/L0C/L1/FBUF 越界）、`fixp_error0=0x9e` / `0xa0` / `errcode ∈ {101, 126}`（`Mmad` 或 `Fixpipe` 指令参数配置非法）。
+- **典型报错**：`910X` 报 `errcode=141`（`fixp_err_out_write_overflow`）、`0x1000000000000` / `0x1000000008000` / `0x4000000000` / `errcode=103`（L0A/L0B/L0C/L1/FBUF 越界）、`fixp_error0=0x9e` / `0xa0` / `errcode ∈ {101, 126}`；**`950` 报 `error code: 5, 152` 或 `5, 131`（Cube 64KB L0A/L0B 开启乒乓双缓冲后突破单侧 32KB 上限回绕）**。
 - **过/崩子例对比**：单分块小矩阵乘通过；多 `ndNum` 批次累加偏移、非对齐 L0C 起始偏移、非 `NZ2ND` 模式漏填 `dstStride`、或 `Fixpipe` 写回跨出输出 GM 张量末址时报错。
 - **30 秒源码搜索词**：搜 `Mmad`、`Fixpipe`、`FixpipeParamsV220`、`SetAtomicAdd`、`SetAtomicNone`、`dstStride`、`srcStride`、`ndNum`。
 
@@ -17,9 +17,10 @@
    - 非 `NZ2ND` 模式下当 `nSize > 16` 时 `dstStride` 严禁为 `0`；
    - `unitFlag` 只能取 `{0, 1, 2, 3}`；`isChannelSplit = true` 仅对 `float`（F32）输出合法；
    - 源端 L0C（容量 128KB）与量化/偏置 FBUF（容量 7KB）、L1（容量 512KB）按源分形布局独立核算 `(ndNum - 1) * srcNdStride + ...` 不越界。
-4. **`Mmad` 参数与 L0A / L0B / L0C 边界（防 `errcode=126` 与回绕）**：
+4. **`Mmad` 参数与 L0A / L0B / L0C 边界及 `950` 乒乓半区（32KB）分块封顶（防 `errcode=126` 与 `950 error code: 5, 152` 回绕）**：
    - `Mmad` 要求 `m > 0 && k > 0 && n > 0`；
-   - L0A 与 L0B 容量各 64KB，L0C 容量 128KB，循环累加时 `cL0c` 偏移须满足 16 元素（64B）对齐且 `offsetElems + mAligned * nAligned <= L0C_MAX_ELEMS`。
+   - L0A 与 L0B 容量各 64KB，L0C 容量 128KB，循环累加时 `cL0c` 偏移须满足 16 元素（64B）对齐且 `offsetElems + mAligned * nAligned <= L0C_MAX_ELEMS`；
+   - **`950 (arch35)` L0A/L0B 乒乓双缓冲单侧 32KB 硬上限**：开启乒乓双缓冲时，单侧 L0A/L0B 最大仅容 **`32KB`**（按元素类型字节数 `sizeof(T)` 折算：FP32 为 `8192` 元素，FP16/BF16 为 `16384` 元素，INT8 为 `32768` 元素）。主控在 `Split-K` 增大 `baseK`（如 `AdjustBaseKForSplitK`）时，必须先受 `maxBaseK = FloorAlign(32768 / (max(baseM, baseN) * sizeof(T)), alignK)` 封顶；在 `Pertile` 调整 `baseM`/`baseN`（如 `AdjustBaseBlockPertile`）时，同样须按实际字节数限制 `baseM <= FloorAlign(32768 / (baseK * sizeof(T)), alignM)` 且 `baseN <= FloorAlign(32768 / (baseK * sizeof(T)), alignN)`（如 `baseK=64` 时，FP16/BF16 上限为 `256`、FP32 上限为 `128`，严禁按固定 2 字节折算致 FP32 超 32KB 或 INT8 过度收敛），防止触发 L0A/L0B 回绕报错 `5, 152`。
 
 ## 三、常见误区（避坑）
 
