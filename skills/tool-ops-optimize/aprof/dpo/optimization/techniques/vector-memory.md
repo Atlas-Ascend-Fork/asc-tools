@@ -1,3 +1,15 @@
+---
+type: "Optimization"
+title: "DMA 几何、队列事件与归约边界"
+description: "DataCopyPad 的搬运几何与对齐、队列与事件的复用合法性、广播与索引的物化消除、归约的组织与数值边界，以及完整调用成本的分摊。"
+tags: [task.optimization, topic.data_movement.data_copy, topic.implementation.synchronization, topic.memory]
+status: "draft"
+sources: []
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # O-VECTOR-MEMORY：dav-2201 实现规则
 
 适用 CANN 9.0.0。来源身份与材料冲突见 [K-VECTOR-RESOURCES](../../../mental-model/knowledge/vector-resources.md) 及其来源表。这里的伪代码只说明对象关系；当前 SDK 编译、全量正确性和能力观察仍是必要检查。

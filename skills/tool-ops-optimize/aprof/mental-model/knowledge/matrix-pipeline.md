@@ -1,3 +1,39 @@
+---
+type: "Concept"
+title: "层级复用、发射顺序和完整结果"
+description: "矩阵路径的 L1/L0 容量与复用范围、预取发射顺序、波次与 Split-K 归并共同决定完整调用成本，比较时须按两侧实际有效几何而不是请求参数。"
+tags: [task.optimization, topic.programming_model.execution_unit.cube, topic.memory, topic.tiling]
+status: "stable"
+sources:
+  - resource: https://gitcode.com/cann/catlass/blob/6c0a3242b2effd861ac91aab1999f2226b643614/examples/03_matmul_add/matmul_add.cpp
+    role: primary
+  - resource: https://gitcode.com/cann/catlass/blob/6c0a3242b2effd861ac91aab1999f2226b643614/include/catlass/gemm/kernel/matmul_epilogue.hpp
+    role: primary
+  - resource: https://gitcode.com/cann/catlass/blob/6c0a3242b2effd861ac91aab1999f2226b643614/include/catlass/gemv/tile/tile_vmad.hpp
+    role: primary
+  - resource: https://gitcode.com/cann/catlass/blob/6c0a3242b2effd861ac91aab1999f2226b643614/include/catlass/gemm/block/block_mmad_pingpong.hpp
+    role: primary
+  - resource: https://gitcode.com/cann/catlass/blob/6c0a3242b2effd861ac91aab1999f2226b643614/docs/zh/3_API/include/catlass/gemm/block/block_mmad_pingpong.md
+    role: primary
+  - resource: https://gitcode.com/cann/catlass/blob/6c0a3242b2effd861ac91aab1999f2226b643614/include/catlass/gemm/kernel/splitk_matmul.hpp
+    role: primary
+  - resource: https://gitcode.com/cann/catlass/blob/6c0a3242b2effd861ac91aab1999f2226b643614/docs/zh/1_Practice/11_matmul_optimization.md
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-performance-best-practices/reference/matmul/fullload_design.md
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-tiling-design/references/matmul/patterns.md
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-tiling-design/references/matmul/ascendc-api-matmul-tiling.md
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-performance-best-practices/reference/matmul/mte2_preload_design.md
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-performance-best-practices/reference/matmul/streamk_design.md
+    role: primary
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # K-MATRIX-PIPELINE：层级复用、发射顺序和完整结果
 
 用参数变化解释收益时先应用 [两侧有效几何](evidence-boundaries.md#两侧有效几何先于差值预测)：原实现和候选都以绑定身份的实际值为依据，保留未知，逐项判断机制差值。

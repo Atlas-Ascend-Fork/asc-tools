@@ -1,3 +1,23 @@
+---
+type: "Concept"
+title: "跨阶段状态与不等长任务"
+description: "在线 softmax 的归一化因子与加权输出是同一个状态，全遮罩行、跨阶段槽位复用与按长度数组划分的分段任务需按实际消费边界设计驻留和推进条件。"
+tags: [task.optimization, topic.attention, topic.kv_cache]
+status: "stable"
+sources:
+  - resource: https://gitcode.com/cann/catlass/blob/6c0a3242b2effd861ac91aab1999f2226b643614/examples/23_flash_attention_infer/fai_tiling.cpp
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-tiling-design/references/flashattention/design.md
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-tiling-design/references/flashattention/overview.md
+    role: primary
+  - resource: https://gitcode.com/cann/ops-transformer/blob/afe72144f9f2ac8441929035795db88a111b30c5/gmm/grouped_matmul/docs/GroupedMatmul算子设计介绍.md
+    role: primary
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # K-ATTENTION-RAGGED：跨阶段状态与不等长任务
 
 本文为带条件的源码事实和静态推导；3.3.0 的真实学习状态由独立验收决定。

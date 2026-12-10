@@ -1,3 +1,15 @@
+---
+type: "Optimization"
+title: "从逐元素操作到合法批量实现"
+description: "批量 stride 计算、Brcb 八行广播、Compare/Select 尾域与临时 UB、无直接 API 时的 int64 精确比较组合路径以及 Cast 舍入控制。"
+tags: [task.optimization, topic.implementation.api_layer.basic_api, topic.compute.elementwise.comparison_logic]
+status: "draft"
+sources: []
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # O-VECTOR-API：从逐元素操作到合法批量实现
 
 用于向量化、广播、比较/选择和转换 Action，也供 P 预先核验实现成本。默认边界为 A2/A3 的 dav-2201、CANN 9.0.0；950 的支持表不能移植。来源和核验范围见 [3.7 来源与迁移账本](../../../references/implementation-audit.md)。[可复用 header](../../../examples/implementation-checks/vector_primitives.h) 提供独立浮点选择和八行广播微块，不固定任务 tile 或调度。

@@ -1,3 +1,25 @@
+---
+type: "Concept"
+title: "统计状态、驻留及可观察输出"
+description: "行归一化、Softmax 与 RMSNorm 梯度中的统计状态、在线更新顺序、融合输出和共享梯度的存活边界决定可行组织，数值顺序与中间转换点受输出契约约束。"
+tags: [task.optimization, topic.compute.normalization, topic.compute.reduction]
+status: "stable"
+sources:
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-tiling-design/references/reduction/multi-output-buffer.md
+    role: primary
+  - resource: https://gitcode.com/cann/ops-nn/blob/0413e303e6cd1986b592c3e039f2579ac0f10b62/norm/rms_norm_grad/README.md
+    role: primary
+  - resource: https://gitcode.com/cann/ops-nn/blob/0413e303e6cd1986b592c3e039f2579ac0f10b62/norm/rms_norm_grad/op_host/rms_norm_grad_tiling.cpp
+    role: primary
+  - resource: https://gitcode.com/cann/ops-nn/blob/0413e303e6cd1986b592c3e039f2579ac0f10b62/norm/rms_norm_grad/tests/st/aclnnRmsNormGrad/executor_aclnnRmsNormGrad.py
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-tiling-design/references/reduction/alg-welford.md
+    role: primary
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # K-STATISTICS-FUSION：统计状态、驻留及可观察输出
 
 适用：CANN 9.0.0、2201 的行归一化、Softmax、残差融合和 RMSNorm 梯度；公式按任务的归约轴、dtype、epsilon 和输出契约实例化。材料事实和下述条件推导已经写入，当前版本的实战能力仍待独立验收。

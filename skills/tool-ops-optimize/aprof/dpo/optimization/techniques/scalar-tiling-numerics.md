@@ -1,3 +1,15 @@
+---
+type: "Optimization"
+title: "地址外提、tiling 特化与数值边界"
+description: "地址与控制侧简化、tiling 字段的有限特化、有效长度与尾部分派、数值转换边界的实现方法与需要保留的合法分派。"
+tags: [task.optimization, topic.tiling, topic.precision]
+status: "draft"
+sources: []
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # O-SCALAR-TILING-NUMERICS
 
 来源和旧能力对应见 [核验账本](../../../references/implementation-audit.md)。用于地址与控制简化、合法分派和数值边界 Action。不要因这些改动容易实现，就跳过对仍占主要工作量的向量化/驻留/布局方案比较。

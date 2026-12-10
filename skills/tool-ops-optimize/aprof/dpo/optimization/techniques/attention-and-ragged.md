@@ -1,3 +1,21 @@
+---
+type: "Optimization"
+title: "在线状态更新、mask 与不等长分组实现"
+description: "在线 softmax 状态更新、mask 与尾块处理、split-KV 归并、paged-KV 地址映射和组间库状态复用的实现路线及其事件与资源条件。"
+tags: [task.optimization, topic.attention, topic.kv_cache, topic.implementation.masking]
+status: "stable"
+sources:
+  - resource: https://gitcode.com/cann/catlass/blob/6c0a3242b2effd861ac91aab1999f2226b643614/examples/23_flash_attention_infer/fai_tiling.cpp
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-tiling-design/references/flashattention/overview.md
+    role: primary
+  - resource: https://gitcode.com/cann/ops-transformer/blob/afe72144f9f2ac8441929035795db88a111b30c5/gmm/grouped_matmul/op_kernel/grouped_matmul.h
+    role: primary
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # O-ATTENTION-RAGGED
 
 CATLASS 读取的是 Atlas A2 示例；不把 arch35/950 的寄存器 API 或跨核 mode 带到 2201。用于落实 [A-ATTENTION-RAGGED](../../parallel-planning/actions/attention-and-ragged.md)。

@@ -1,3 +1,15 @@
+---
+type: "Optimization"
+title: "矩阵布局、分层事件与预取驻留"
+description: "矩阵路径的布局与分形、L1/L0 分层事件、预取与驻留组织、分 K workspace 和 epilogue 数值顺序的落地方法。"
+tags: [task.optimization, topic.programming_model.execution_unit.cube, topic.memory]
+status: "draft"
+sources: []
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # O-MATRIX
 
 实现 [A-MATRIX](../../parallel-planning/actions/matrix.md)，来源与限制见 [K-MATRIX-PIPELINE](../../../mental-model/knowledge/matrix-pipeline.md)。针对当前已有 kernel API/布局做最小改动，不为一个 tile 引入另一架构的模板栈。

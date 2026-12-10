@@ -1,3 +1,15 @@
+---
+type: "Concept"
+title: "证据边界与两侧有效几何"
+description: "请求的 tiling 值不等于返回的有效值，比较候选与原实现前须分别绑定两侧源码、编译对象与运行取值；逻辑 payload、物理分配预留与实际地址跨度是不同量，不能互相替代。"
+tags: [task.optimization, topic.performance.analysis, topic.memory]
+status: "draft"
+sources: []
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # K-EVIDENCE-BOUNDARIES
 
 本条保留继承知识中的条件判断规则。历史实验身份与结果关联由控制侧保管；下述规则不证明当前候选已通过，必须绑定当前源码、编译对象与实际观测。

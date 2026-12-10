@@ -1,3 +1,15 @@
+---
+type: "Concept"
+title: "让关键条件成为可核验的执行变化"
+description: "把方案的关键前提转写成可核验的执行义务：当前前提与证据、作用范围、改变的活动与依赖、新增代价、可推翻的观测，未知前提只能作为待检验假设进入实现。"
+tags: [task.optimization, topic.performance.analysis, topic.tiling]
+status: "draft"
+sources: []
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # K-EXECUTION-OBLIGATIONS：让关键条件成为可核验的执行变化
 
 适用：多个局部合理优化之间的条件、资源与整体代价判断。按当前任务的执行条件和实测证据选择参数。

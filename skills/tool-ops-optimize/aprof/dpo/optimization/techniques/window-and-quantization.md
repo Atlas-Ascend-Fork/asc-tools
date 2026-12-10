@@ -1,3 +1,15 @@
+---
+type: "Optimization"
+title: "窗口裁剪、参数驻留与精确转换"
+description: "池化窗口裁剪与边界分母、量化参数在相同消费集合内的队列驻留，以及 round/clip/cast 精确转换边界的实现约束。"
+tags: [task.optimization, topic.compute.quantization, topic.data_movement]
+status: "draft"
+sources: []
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # O-WINDOW-QUANT
 
 实现 [A-WINDOW-QUANT](../../parallel-planning/actions/window-and-quantization.md)，公式/来源见 [K-WINDOW-QUANT](../../../mental-model/knowledge/window-and-quantization.md)。

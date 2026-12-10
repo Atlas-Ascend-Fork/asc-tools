@@ -1,3 +1,17 @@
+---
+type: "Optimization"
+title: "统计 scratch、在线更新与梯度归并"
+description: "统计 scratch 与归约尾部的组织、在线 softmax 的更新顺序、融合转换的位置以及 RMSNorm 梯度的完整归并实现。"
+tags: [task.optimization, topic.compute.normalization, topic.compute.reduction, topic.precision]
+status: "stable"
+sources:
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-tiling-design/references/reduction/alg-welford.md
+    role: primary
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # O-STATISTICS-FUSION
 
 ## O-RMS-GRAD-COMPLETE

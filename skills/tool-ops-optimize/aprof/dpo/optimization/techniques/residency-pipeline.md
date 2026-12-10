@@ -1,3 +1,15 @@
+---
+type: "Optimization"
+title: "驻留、缓存与真实槽位"
+description: "原值 tile 驻留、SetL2CacheHint 选择、L2 访问顺序、真实 UB 账本与 bank/槽位生命周期的实现方法，以及哪些情况不构成有效流水。"
+tags: [task.optimization, topic.memory, topic.implementation.pipeline]
+status: "draft"
+sources: []
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # O-RESIDENCY-PIPELINE：驻留、缓存与真实槽位
 
 落实复用、融合、流水和批量搬运 Action；基础 DMA 单位与队列语义见 [vector-memory](vector-memory.md)，来源见 [核验账本](../../../references/implementation-audit.md)。P 可以用此条核算条件；“有 double buffer”本身不是 overlap 证据。

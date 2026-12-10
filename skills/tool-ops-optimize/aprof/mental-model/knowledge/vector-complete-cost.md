@@ -1,3 +1,19 @@
+---
+type: "Concept"
+title: "有效搬运粒度、初始化和一次性准备"
+description: "owner 数、事务粒度、初始化读集与每核准备共同构成完整调用成本，更多核或更少逻辑字节都不是独立收益保证，须按逐 owner 账本判断。"
+tags: [task.optimization, topic.data_movement, topic.alignment, topic.tiling]
+status: "stable"
+sources:
+  - resource: https://github.com/Ascend/msprof/blob/master/docs/en/user_guide/profile_data_file_references.md
+    role: primary
+  - resource: https://github.com/Ascend/msopprof/blob/master/docs/en/user_guide/msopprof_user_guide.md
+    role: primary
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # K-VECTOR-COMPLETE-COST：有效搬运粒度、初始化和一次性准备
 
 适用 CANN 9.0.0、dav-2201 的布局搬运与向量归约。该条补充 K-VECTOR-RESOURCES、P-VECTOR-MOVEMENT 和 A-BULK-MOVE；已观察事实、条件推导与待验证性能严格分开；正文不包含某题最优 tile、参考源码或 case 分派。

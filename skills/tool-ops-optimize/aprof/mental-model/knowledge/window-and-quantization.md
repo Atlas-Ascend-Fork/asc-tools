@@ -1,3 +1,25 @@
+---
+type: "Concept"
+title: "窗口覆盖与参数复用"
+description: "池化窗口重叠与边界分母规则、静态与动态量化的参数轴、转换顺序和饱和范围须按任务定义确定，量化参数在相同消费集合内可复用驻留。"
+tags: [task.optimization, topic.compute.quantization]
+status: "stable"
+sources:
+  - resource: https://gitcode.com/cann/ops-nn/blob/0413e303e6cd1986b592c3e039f2579ac0f10b62/pooling/avg_pool3_d/docs/aclnnAvgPool2d.md
+    role: primary
+  - resource: https://gitcode.com/cann/ops-nn/blob/0413e303e6cd1986b592c3e039f2579ac0f10b62/pooling/avg_pool3_d/op_api/aclnn_avgpool2d.cpp
+    role: primary
+  - resource: https://gitcode.com/cann/ops-nn/blob/0413e303e6cd1986b592c3e039f2579ac0f10b62/pooling/avg_pool3_d/op_kernel/avg_pool3d_normal.h
+    role: primary
+  - resource: https://gitcode.com/cann/ops-nn/blob/0413e303e6cd1986b592c3e039f2579ac0f10b62/pooling/avg_pool3_d/op_kernel/avg_pool3d_common.h
+    role: primary
+  - resource: https://gitcode.com/cann/ops-nn/blob/0413e303e6cd1986b592c3e039f2579ac0f10b62/quant/ascend_quant_v2/tests/st/aclnnAscendQuantV3/executor_aclnnAscendQuantV3.py
+    role: primary
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # K-WINDOW-QUANT：窗口覆盖与参数复用
 
 适用：有限 FP32 NCHW AvgPool2d、ND 静态 INT8 量化以及动态量化的条件推导；CANN 9.0.0/2201。实际任务语义优先，材料未证明当前候选性能。

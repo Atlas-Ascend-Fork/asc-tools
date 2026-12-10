@@ -1,3 +1,15 @@
+---
+type: "Optimization"
+title: "scan、gather/scatter 与排序压缩实现"
+description: "CumSum 与手写树扫描、Gather/Scatter 的索引与原子路径、Sort/MrgSort/TopK 的 proposal 布局、Histogram 计数与 GatherMask 压缩的实现约束。"
+tags: [task.optimization, topic.compute.ordering, topic.compute.indexing, topic.implementation.api_layer.basic_api]
+status: "draft"
+sources: []
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # O-ORDERED-INDEXED
 
 语义公式见 [K](../../../mental-model/knowledge/ordered-and-indexed.md)。落实 [A-ORDERED-INDEXED](../../parallel-planning/actions/ordered-and-indexed.md)；保留已正确的当前源码/封装，只改 Action 所需关系。

@@ -1,3 +1,15 @@
+---
+type: "Optimization"
+title: "Matmul 配置、累加与输出闭合"
+description: "MatmulType 与 tiling 配置、Mmad 累加初始化、Fixpipe 输出跨度与对齐、split-K/stream-K 的 workspace 和最终归并的实现约束。"
+tags: [task.optimization, topic.implementation.api_layer.high_level_api, topic.programming_model.execution_unit.cube, topic.tiling]
+status: "draft"
+sources: []
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # O-MATRIX-API：配置、累加与输出闭合
 
 涉及配置差值的计划先检查 [两侧有效几何](../../../mental-model/knowledge/evidence-boundaries.md#两侧有效几何先于差值预测)。O 的候选合法性校验与父实现比较是两项证据义务；发现有效差值不存在时明确报告，不把成功 GetTiling 当作计划收益已实现。

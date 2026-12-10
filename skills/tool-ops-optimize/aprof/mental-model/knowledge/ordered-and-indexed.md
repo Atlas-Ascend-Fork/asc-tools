@@ -1,3 +1,29 @@
+---
+type: "Concept"
+title: "分层 scan、索引所有权与稳定压缩"
+description: "scan carry、gather/scatter 的索引所有权、排序与 Top-K 的选择归并、局部计数与稳定压缩各自有不同的全局依赖和确认边界，须分开建模。"
+tags: [task.optimization, topic.compute.indexing, topic.compute.ordering]
+status: "stable"
+sources:
+  - resource: https://gitcode.com/cann/ops-math/blob/ce515930d875e6fb0187195e0b328ab2def4bea5/conversion/masked_select_v3/op_kernel/masked_select_v3.h
+    role: primary
+  - resource: https://gitcode.com/cann/ops-nn/blob/0413e303e6cd1986b592c3e039f2579ac0f10b62/index/gather_v2/docs/aclnnGatherV2.md
+    role: primary
+  - resource: https://gitcode.com/cann/ops-math/blob/ce515930d875e6fb0187195e0b328ab2def4bea5/math/histogram_v2/op_kernel/histogram_v2_scalar.h
+    role: primary
+  - resource: https://gitcode.com/cann/ops-math/blob/ce515930d875e6fb0187195e0b328ab2def4bea5/math/cumsum/README.md
+    role: primary
+  - resource: https://gitcode.com/cann/ops-nn/blob/0413e303e6cd1986b592c3e039f2579ac0f10b62/index/scatter_add/op_kernel/arch35/scatter_add_deterministic.h
+    role: primary
+  - resource: https://gitcode.com/cann/ops-nn/blob/0413e303e6cd1986b592c3e039f2579ac0f10b62/index/scatter_add/docs/aclnnScatterAdd.md
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-tiling-design/references/sort/patterns.md
+    role: primary
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # K-ORDERED-INDEXED
 
 源码观察、以下数学推导与待测性能分开；已安装 CANN 9 的 dav-2201 API 可用性不由 arch35 源码保证。

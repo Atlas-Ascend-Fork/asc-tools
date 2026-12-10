@@ -1,3 +1,23 @@
+---
+type: "Concept"
+title: "分片、实际存储与推进条件"
+description: "UB 容量须按真实物理分配（每份向上取整到 32 字节）核算，逻辑活跃峰值只有实际共用物理区域时才降低预留；复用合法性要求旧值最后消费者已完成。"
+tags: [task.optimization, topic.memory, topic.data_movement]
+status: "stable"
+sources:
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-api-best-practices/references/api-buffer.md
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-tiling-design/references/elewise/tiling.md
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-performance-best-practices/reference/common/ub_resident_design.md
+    role: primary
+  - resource: https://gitcode.com/cann/cannbot-skills/blob/c60a48af8f0ff2374e1491a313d9f26b02620d1e/ops/ascendc-performance-best-practices/reference/scalar/guide.md
+    role: primary
+created_at: "2026-12-04T03:23:22Z"
+updated_at: "2026-12-04T03:23:22Z"
+platforms: [a2, a3]
+---
+
 # K-VECTOR-RESOURCES：分片、实际存储与推进条件
 
 适用：CANN 9.0.0、dav-2201 的逐元素、广播、布局转换和归约。以下是源码事实和带前提的推导，尚无本版本独立 benchmark 学习通过记录。
