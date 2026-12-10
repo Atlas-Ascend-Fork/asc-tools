@@ -31,10 +31,6 @@ using AcltoolInitializeFn = int (*)();
 
 std::size_t CountConfiguredPmus(const MsprofConfig& config)
 {
-    if (config.configInfo.attrs == nullptr) {
-        return 0;
-    }
-
     const MsprofConfigAttr* metrics = nullptr;
     for (std::size_t i = 0; i < config.configInfo.numAttrs; ++i) {
         if (config.configInfo.attrs[i].id == PROF_CONFIG_ATTR_AICORE_METRICS) {
@@ -57,9 +53,6 @@ std::size_t CountConfiguredPmus(const MsprofConfig& config)
 
 RawDataType ResolveRawDataType(const MsprofConfig& config)
 {
-    if (config.configInfo.attrs == nullptr) {
-        return PMU_DATA_TYPE;
-    }
     for (std::size_t i = 0; i < config.configInfo.numAttrs; ++i) {
         const MsprofConfigAttr& attr = config.configInfo.attrs[i];
         if (attr.id != PROF_CONFIG_ATTR_INSTR) {
@@ -158,11 +151,17 @@ extern "C" ACL_TOOL_INJECTION_EXPORT std::int32_t MsprofStart(uint32_t dataType,
     }
 
     const auto* config = static_cast<const MsprofConfig*>(data);
+    const auto& configInfo = config->configInfo;
+    if (configInfo.numAttrs > MSPROF_CONFIG_ATTR_MAX_NUM || (configInfo.numAttrs != 0 && configInfo.attrs == nullptr)) {
+        ASCTOOL_DEBUG("[prof_api_stub] MsprofStart rejected attribute array with numAttrs=%zu", configInfo.numAttrs);
+        return -1;
+    }
+
     const std::size_t pmuCount = CountConfiguredPmus(*config);
     g_activeRawDataType = ResolveRawDataType(*config);
     g_collectBlock = false;
-    for (std::size_t i = 0; config->configInfo.attrs != nullptr && i < config->configInfo.numAttrs; ++i) {
-        if (config->configInfo.attrs[i].id == PROF_CONFIG_ATTR_TASK_BLOCK) {
+    for (std::size_t i = 0; i < configInfo.numAttrs; ++i) {
+        if (configInfo.attrs[i].id == PROF_CONFIG_ATTR_TASK_BLOCK) {
             g_collectBlock = true;
         }
     }

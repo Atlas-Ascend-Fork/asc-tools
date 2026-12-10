@@ -203,22 +203,22 @@ TEST(SummaryMetrics, MixUsesEveryLogicalObjectAndTaskDuration)
     Row(result, 0, 0, ACLPTI_CORE_TYPE_AIV, 6000);
     Row(result, 0, 1, ACLPTI_CORE_TYPE_AIV, 4000);
     const auto info = Render(result, Metadata(KernelKind::Mix, 1, 2)).records.back();
-    Near(info, "aicore_parallel_utilization", 60);
-    Near(info, "aicore_parallel_balance", 75);
+    Near(info, "aicore_parallel_utilization", 0.6);
+    Near(info, "aicore_parallel_balance", 0.75);
 }
-TEST(SummaryMetrics, VectorBalanceAndUtilizationArePercentages)
+TEST(SummaryMetrics, VectorBalanceAndUtilizationAreRatios)
 {
     aclptiProfilingDataResult result;
     Duration(result);
     Row(result, 0, 0, ACLPTI_CORE_TYPE_AIV, 2000);
     Row(result, 1, 0, ACLPTI_CORE_TYPE_AIV, 4000);
     const auto info = Render(result, Metadata(KernelKind::Vector, 2)).records.back();
-    Near(info, "aicore_parallel_utilization", 30);
-    Near(info, "aicore_parallel_balance", 75);
+    Near(info, "aicore_parallel_utilization", 0.3);
+    Near(info, "aicore_parallel_balance", 0.75);
     result.taskLogs.clear();
     const auto noDuration = Render(result, Metadata(KernelKind::Vector, 2)).records.back();
     Na(noDuration, "aicore_parallel_utilization");
-    Near(noDuration, "aicore_parallel_balance", 75);
+    Near(noDuration, "aicore_parallel_balance", 0.75);
 }
 TEST(SummaryMetrics, MixedFourObjectBalanceUsesMeanOverMaximum)
 {
@@ -228,7 +228,7 @@ TEST(SummaryMetrics, MixedFourObjectBalanceUsesMeanOverMaximum)
     Row(result, 1, 0, ACLPTI_CORE_TYPE_AIC, 4000);
     Row(result, 0, 0, ACLPTI_CORE_TYPE_AIV, 6000);
     Row(result, 1, 0, ACLPTI_CORE_TYPE_AIV, 2000);
-    Near(Render(result, Metadata(KernelKind::Mix, 2, 2)).records.back(), "aicore_parallel_balance", 62.5);
+    Near(Render(result, Metadata(KernelKind::Mix, 2, 2)).records.back(), "aicore_parallel_balance", 0.625);
 }
 TEST(SummaryMetrics, CompletenessCannotComeFromObservedOrHardwareCounts)
 {
@@ -275,7 +275,7 @@ TEST(SummaryMetrics, PhysicalReplaysDoNotAddObjectsAndConflictsInvalidate)
     Row(result, 0, 0, ACLPTI_CORE_TYPE_AIV, 2000, 7);
     Row(result, 1, 0, ACLPTI_CORE_TYPE_AIV, 4000);
     auto metadata = Metadata(KernelKind::Vector, 2);
-    Near(Render(result, metadata).records.back(), "aicore_parallel_utilization", 30);
+    Near(Render(result, metadata).records.back(), "aicore_parallel_utilization", 0.3);
     result.pmuLogs.at({0, 0, ACLPTI_CORE_TYPE_AIV, 7}).totalCycles = 3000;
     Na(Render(result, metadata).records.back(), "aicore_parallel_balance");
 }
@@ -297,11 +297,11 @@ TEST(SummaryMetrics, LegacyFrequencyRequiresExplicitSideOrRatedMetadata)
     config.aicFrequencyMhz = 1000;
     const auto explicitSide = Render(result, metadata, {}, config).records.back();
     Near(explicitSide, "Current Freq", 1000);
-    Near(explicitSide, "aicore_parallel_utilization", 80);
+    Near(explicitSide, "aicore_parallel_utilization", 0.8);
     metadata.ratedAicFrequencyMhz = 2000;
     const auto rated = Render(result, metadata).records.back();
     Near(rated, "Current Freq", 2000);
-    Near(rated, "aicore_parallel_utilization", 40);
+    Near(rated, "aicore_parallel_utilization", 0.4);
 }
 TEST(SummaryMetrics, ZeroAndInvalidFrequenciesKeepAvailabilityDistinct)
 {
@@ -495,7 +495,7 @@ TEST(SummaryMetrics, SupportsActual950ProductNames)
     for (const auto* product : {"Ascend950PR_9599", "Ascend950DT_9599"}) {
         metadata.hardware.socName = product;
         auto info = Render(result, metadata).records.back();
-        Near(info, "aicore_parallel_utilization", 80);
+        Near(info, "aicore_parallel_utilization", 0.8);
         Near(info, "aic_flops_theoretical", 196.61);
     }
     metadata.hardware.socName = "Ascend910B1";
@@ -509,7 +509,7 @@ TEST(SummaryMetrics, FixedMetricsAreIndependentOfSelectedSections)
     auto metadata = Metadata(KernelKind::Cube, 1);
     const auto noSections = Render(result, metadata).records.back();
     const auto selected = Render(result, metadata, {"Memory"}).records.back();
-    Near(noSections, "aicore_parallel_utilization", 80);
+    Near(noSections, "aicore_parallel_utilization", 0.8);
     EXPECT_EQ(noSections.at("aicore_parallel_utilization"), selected.at("aicore_parallel_utilization"));
     EXPECT_EQ(noSections.at("aic_flops_theoretical"), selected.at("aic_flops_theoretical"));
 }
@@ -544,8 +544,8 @@ TEST(SummaryMetrics, UsesSideFrequenciesAndRejectsInvalidBlockTimesOrIdentities)
     auto metadata = Metadata(KernelKind::Mix, 1, 1);
     metadata.hardware.currentAicFrequencyMhz = 2000;
     auto info = Render(result, metadata).records.back();
-    Near(info, "aicore_parallel_utilization", 40);
-    Near(info, "aicore_parallel_balance", 100);
+    Near(info, "aicore_parallel_utilization", 0.4);
+    Near(info, "aicore_parallel_balance", 1);
     Na(info, "Current Freq");
     for (double invalid : {-1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
         result.pmuLogs.at({0, 0, ACLPTI_CORE_TYPE_AIV, 0}).totalCycles = invalid;

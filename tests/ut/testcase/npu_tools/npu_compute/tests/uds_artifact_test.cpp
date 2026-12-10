@@ -650,7 +650,10 @@ void CheckRemoteFailure(bool afterReady)
                     bootstrap.handshakeDeadline);
             }
             channel.Send(
-                Type::Error, EncodeError({507035, "literal 100% SO failure", "runtime", "launch"}),
+                Type::Error,
+                EncodeError(
+                    {507035, "literal 100% SO failure", afterReady ? "runtime" : "INJECTION",
+                     afterReady ? "launch" : "initialize"}),
                 bootstrap.handshakeDeadline);
             (void)channel.Receive(bootstrap.handshakeDeadline);
             _exit(0);
@@ -677,7 +680,12 @@ void CheckRemoteFailure(bool afterReady)
         },
         &plog, DLOG_ERROR);
     const auto terminal = testing::internal::GetCapturedStderr();
-    EXPECT_EQ(notice, "tool execution failed; check the plog for details");
+    const std::string expected =
+        afterReady ?
+            "tool execution failed; check the plog for details" :
+            "tool execution failed; check the plog for details. Check that you are using the latest CANN package "
+            "and have sourced its set_env.sh in the current shell.";
+    EXPECT_EQ(notice, expected);
     EXPECT_EQ(terminal.find("literal 100% SO failure"), std::string::npos);
     EXPECT_EQ(terminal.find("507035"), std::string::npos);
     EXPECT_TRUE(plog.empty()) << "CLI must not write PLOG";

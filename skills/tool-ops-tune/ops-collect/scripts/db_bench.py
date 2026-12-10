@@ -68,7 +68,7 @@ W1_COLUMNS = {
     ),
     "L2Cache": (
         ["aiv_read_hit_rate", "aic_read_hit_rate"],
-        ["aiv_read_hit_rate(%)", "aic_read_hit_rate(%)"],
+        ["aiv_read_hit_rate", "aic_read_hit_rate"],
     ),
 }
 # W3 查询批（全部落 PipeUtilization + L2Cache，与报告/复盘消费一致）。

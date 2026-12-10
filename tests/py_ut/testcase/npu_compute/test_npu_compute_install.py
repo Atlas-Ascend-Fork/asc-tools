@@ -29,7 +29,7 @@ BIN_DIR = Path(
         str(BUILD_DIR / "bin"),
     )
 )
-INSTALL_ARCH = os.environ.get("NPU_COMPUTE_TEST_ARCH", platform.machine())
+INSTALL_ARCH = platform.machine()
 
 
 @pytest.fixture(scope="module")
@@ -149,7 +149,7 @@ def test_installed_layout_runs_the_minimal_stub_chain(install_root, tmp_path):
     # runs the installed CLI with the same backends as the other stub tests.
     stub_install_root = tmp_path / "stub-install"
     shutil.copytree(install_root, stub_install_root, symlinks=True)
-    architecture_root = stub_install_root / f"{platform.machine()}-linux"
+    architecture_root = stub_install_root / f"{INSTALL_ARCH}-linux"
     private_library_root = stub_install_root / "tools/npu_tools/lib64"
     library = private_library_root / "libnpu_compute_processor.so"
     library.unlink()

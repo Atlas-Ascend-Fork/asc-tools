@@ -189,7 +189,11 @@ class CatalogContractTest(unittest.TestCase):
                         "analysis_notes",
                     },
                 )
-                self.assertTrue(all(field.values()), field["name"])
+                self.assertTrue(
+                    all(value for key, value in field.items() if key != "unit"),
+                    field["name"],
+                )
+                self.assertIsInstance(field["unit"], str)
 
             field_names = [field["name"] for field in fields]
             self.assertEqual(len(field_names), len(set(field_names)), section_name)
@@ -224,7 +228,10 @@ class CatalogContractTest(unittest.TestCase):
                 if "allow_empty" in field:
                     self.assertIs(type(field["allow_empty"]), bool)
                     self.assertEqual(field["json_type"], "string")
-                self.assertTrue(all(value != "" for value in field.values()))
+                self.assertTrue(
+                    all(value != "" for key, value in field.items() if key != "unit")
+                )
+            self.assertIsInstance(field["unit"], str)
             field_names = [field["name"] for field in fields]
             self.assertEqual(len(field_names), len(set(field_names)), category["name"])
 
@@ -419,7 +426,7 @@ class CatalogContractTest(unittest.TestCase):
             "aicore_gm_bw_theoretical(GB/s)",
             "aicore_gm_read_bw(GB/s)",
             "aicore_gm_write_bw(GB/s)",
-            "aicore_gm_bw_usage_rate(%)",
+            "aicore_gm_bw_usage_rate",
         ]
         self.assertEqual([field["name"] for field in op_info["fields"]], expected_names)
         required_metadata = {
@@ -432,7 +439,10 @@ class CatalogContractTest(unittest.TestCase):
         }
         for field in op_info["fields"]:
             self.assertEqual(set(field), required_metadata)
-            self.assertTrue(all(value != "" for value in field.values()))
+            self.assertTrue(
+                all(value != "" for key, value in field.items() if key != "unit")
+            )
+            self.assertIsInstance(field["unit"], str)
 
     def test_pipe_trace_catalog_declares_sampling_boundaries(self):
         catalog = load_json(PIPE_TRACE_CATALOG_PATH)

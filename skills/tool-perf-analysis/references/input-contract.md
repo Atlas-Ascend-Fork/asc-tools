@@ -50,7 +50,7 @@ L1/L2 规则按绑定契约 SKIPPED，判定由 L0（PcSampling）+ summary 标�
 - `NA` = 不适用/未采集，剔除不按 0 统计；`aic_*` 整列 NA → 未使用 Cube 核；
 - ratio 类 0~1 / 0~100 双口径归一（verdict.py 同款边界 ≤1.5）；
 - 活跃带宽（active_bw）是**搬运活跃期间**带宽，全程平均 ≈ active_bw × ratio；
-  GM 带宽利用率优先用 OpInfoSummary `aicore_gm_bw_usage_rate(%)`（Σ块口径）；
+  GM 带宽利用率优先用 OpInfoSummary `aicore_gm_bw_usage_rate`（Σ块口径）；
 - 单次采集（single-shot）：结论标注非稳态，稳态须 warmup≥10 / repeat≥5 / median；
 - 降频（Current < Rated × 0.9）标注「降频失真」；
 - 多 kernel（Op Name 多值）必须 --kernel-name 过滤，否则不产出跨 kernel 平均。

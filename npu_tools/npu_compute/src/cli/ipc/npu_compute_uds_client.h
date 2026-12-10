@@ -12,6 +12,10 @@
 #include "ipc/ipc.h"
 #include <atomic>
 namespace npucompute::cli {
+inline constexpr char kCollectorNotConnected[] = "UDS: target command exited before a collection process connected";
+inline constexpr char kCannEnvironmentHint[] =
+    "Check that you are using the latest CANN package and have sourced its set_env.sh in the current shell.";
+
 class UdsClient {
 public:
     void Run(

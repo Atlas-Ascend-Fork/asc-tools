@@ -304,7 +304,9 @@ def render_md(b: dict) -> str:
             peak = scal.get("mte2_active_bw_pct_of_peak")
             gm = scal.get("gm_bw_usage_rate")
             note = f"，占峰值 {fmt(peak)}%" if peak is not None else ""
-            note += f"（GM 读写总利用率 {fmt(gm)}%，Σ块口径）" if gm is not None else ""
+            note += (
+                f"（GM 读写总利用率 {fmt(gm, 6)}，Σ块口径）" if gm is not None else ""
+            )
             L.append(
                 f"- MTE2 活跃带宽均值：**{bw['mean']} GB/s**{note} — 活跃期口径，全程平均 ≈ active_bw × ratio"
             )
@@ -342,10 +344,10 @@ def render_md(b: dict) -> str:
         ("Task Duration", scal.get("task_duration_us"), "µs"),
         ("Block Dim", scal.get("block_dim"), ""),
         ("物理核数（soc-spec）", scal.get("physical_cores"), ""),
-        ("ICache 缺失率", scal.get("icache_miss_rate"), "%"),
-        ("L2 命中率", scal.get("l2_hit_rate"), "%"),
+        ("ICache 缺失率", scal.get("icache_miss_rate"), ""),
+        ("L2 命中率", scal.get("l2_hit_rate"), ""),
         ("MTE2 活跃带宽占峰值", scal.get("mte2_active_bw_pct_of_peak"), "%"),
-        ("GM 带宽利用率", scal.get("gm_bw_usage_rate"), "%"),
+        ("GM 带宽利用率", scal.get("gm_bw_usage_rate"), ""),
         ("top stall 占比", scal.get("top_stall_pct"), "%"),
     ]
     have = [r for r in scalar_rows if r[1] is not None]
@@ -355,7 +357,10 @@ def render_md(b: dict) -> str:
         L.append("| 标量 | 值 |")
         L.append("|---|---|")
         for name, v, unit in have:
-            L.append(f"| {name} | **{fmt(v)}{unit}** |")
+            precision = (
+                6 if name in {"ICache 缺失率", "L2 命中率", "GM 带宽利用率"} else 2
+            )
+            L.append(f"| {name} | **{fmt(v, precision)}{unit}** |")
         L.append("")
 
     # ---- ④ 优化候选方案 ----
@@ -618,7 +623,7 @@ def render_html(b: dict) -> str:
         H.append(kpi("主导流水", f"{mpv}", "%", PIPE_ZH.get(mp, mp)))
     if scal.get("gm_bw_usage_rate") is not None:
         H.append(
-            kpi("GM 带宽利用率", fmt(scal.get("gm_bw_usage_rate")), "%", "Σ块口径")
+            kpi("GM 带宽利用率", fmt(scal.get("gm_bw_usage_rate"), 6), "", "Σ块口径")
         )
     if facts.get("pcsampling"):
         pcs = facts["pcsampling"]
@@ -790,15 +795,15 @@ def render_html(b: dict) -> str:
         ),
         ("Block Dim", scal.get("block_dim"), "", "OpInfoSummary/OpBasicInfo"),
         ("物理核数", scal.get("physical_cores"), "", "soc-spec reference"),
-        ("ICache 缺失率", scal.get("icache_miss_rate"), "%", "PipeUtilization"),
-        ("L2 命中率", scal.get("l2_hit_rate"), "%", "L2Cache"),
+        ("ICache 缺失率", scal.get("icache_miss_rate"), "", "PipeUtilization"),
+        ("L2 命中率", scal.get("l2_hit_rate"), "", "L2Cache"),
         (
             "MTE2 活跃带宽占峰值",
             scal.get("mte2_active_bw_pct_of_peak"),
             "%",
             "PipeUtilization × soc-spec",
         ),
-        ("GM 带宽利用率", scal.get("gm_bw_usage_rate"), "%", "OpInfoSummary（Σ块）"),
+        ("GM 带宽利用率", scal.get("gm_bw_usage_rate"), "", "OpInfoSummary（Σ块）"),
         ("top stall 占比", scal.get("top_stall_pct"), "%", "summary.db PcSampling"),
     ]
     have = [r for r in scalar_rows if r[1] is not None]
@@ -808,8 +813,11 @@ def render_html(b: dict) -> str:
             "<tr><th>标量</th><th class='num'>值</th><th>来源</th></tr>"
         )
         for name, v, unit, src in have:
+            precision = (
+                6 if name in {"ICache 缺失率", "L2 命中率", "GM 带宽利用率"} else 2
+            )
             H.append(
-                f"<tr><td>{esc(name)}</td><td class='num'><b>{fmt(v)}{unit}</b></td>"
+                f"<tr><td>{esc(name)}</td><td class='num'><b>{fmt(v, precision)}{unit}</b></td>"
                 f"<td class='muted'>{esc(src)}</td></tr>"
             )
         H.append("</table></div>")

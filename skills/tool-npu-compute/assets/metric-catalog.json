@@ -56,7 +56,7 @@
           "name": "aic_cube_ratio",
           "meaning": "AIC Cube 活跃周期占 AIC 总周期的比值",
           "core_types": ["AIC"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["Cube 活跃周期、AIC `C`"],
           "formula": "`Cube 活跃周期 / C`",
           "na_conditions": ["非 AIC 行、Cube 活跃周期缺失或 `C` 为零"],
@@ -66,7 +66,7 @@
           "name": "aic_cube_fp_ratio",
           "meaning": "AIC Cube 浮点指令活跃周期占 AIC 总周期的比值",
           "core_types": ["AIC"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["Cube 浮点指令活跃周期、AIC `C`"],
           "formula": "`Cube 浮点指令活跃周期 / C`",
           "na_conditions": ["非 AIC 行、浮点指令活跃周期缺失或 `C` 为零"],
@@ -76,7 +76,7 @@
           "name": "aic_cube_int_ratio",
           "meaning": "AIC Cube 整数指令活跃周期占 AIC 总周期的比值",
           "core_types": ["AIC"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["Cube 整数指令活跃周期、AIC `C`"],
           "formula": "`Cube 整数指令活跃周期 / C`",
           "na_conditions": ["非 AIC 行、整数指令活跃周期缺失或 `C` 为零"],
@@ -136,7 +136,7 @@
           "name": "aiv_vec_ratio",
           "meaning": "AIV Vector 活跃周期占 AIV 总周期的比值",
           "core_types": ["AIV"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["Vector 活跃周期、AIV `C`"],
           "formula": "`Vector 活跃周期 / C`",
           "na_conditions": ["非 AIV 行、Vector 活跃周期缺失或 `C` 为零"],
@@ -146,7 +146,7 @@
           "name": "aiv_simd_vf_ratio",
           "meaning": "AIV SIMD VF 指令发射周期占 AIV 总周期的比值",
           "core_types": ["AIV"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["AIV SIMD VF 指令发射周期、AIV `C`"],
           "formula": "`SIMD VF 指令发射周期 / C`",
           "na_conditions": ["非 AIV 行、SIMD VF 指令发射周期缺失、`C` 为零或结果非有限"],
@@ -156,7 +156,7 @@
           "name": "aiv_vec_sfu_ratio",
           "meaning": "AIV Vector SFU 指令活跃周期占 AIV 总周期的比值",
           "core_types": ["AIV"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["AIV SFU 指令活跃周期、AIV `C`"],
           "formula": "`AIV SFU 指令活跃周期 / C`",
           "na_conditions": ["非 AIV 行、SFU 指令活跃周期缺失或 `C` 为零"],
@@ -166,7 +166,7 @@
           "name": "aiv_simt_vf_ratio",
           "meaning": "AIV SIMT VF 指令发射周期占 AIV 总周期的比值",
           "core_types": ["AIV"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["AIV SIMT VF 指令发射周期、AIV `C`"],
           "formula": "`SIMT VF 指令发射周期 / C`",
           "na_conditions": ["非 AIV 行、SIMT VF 指令发射周期缺失、`C` 为零或结果非有限"],
@@ -303,7 +303,7 @@
           "core_types": [
             "AIC"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "Cube 活跃周期、AIC `C`"
           ],
@@ -335,7 +335,7 @@
           "core_types": [
             "AIC"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "Scalar 活跃周期、AIC `C`"
           ],
@@ -367,7 +367,7 @@
           "core_types": [
             "AIC"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "MTE1 活跃周期、AIC `C`"
           ],
@@ -415,7 +415,7 @@
           "core_types": [
             "AIC"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "MTE2 活跃周期、AIC `C`"
           ],
@@ -463,7 +463,7 @@
           "core_types": [
             "AIC"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "MTE3 活跃周期、AIC `C`"
           ],
@@ -511,7 +511,7 @@
           "core_types": [
             "AIC"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "Fixpipe 活跃周期、AIC `C`"
           ],
@@ -543,7 +543,7 @@
           "core_types": [
             "AIC"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "ICache 未命中次数、ICache 访问次数"
           ],
@@ -551,7 +551,7 @@
           "na_conditions": [
             "非 AIC 行、任一计算所需计数缺失或 ICache 访问次数为零"
           ],
-          "analysis_notes": "原始比值，不乘以 100"
+          "analysis_notes": "按原始比值输出"
         },
         {
           "name": "aiv_time(us)",
@@ -607,7 +607,7 @@
           "core_types": [
             "AIV"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "Vector 活跃周期、AIV `C`"
           ],
@@ -639,7 +639,7 @@
           "core_types": [
             "AIV"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "Scalar 活跃周期、AIV `C`"
           ],
@@ -671,7 +671,7 @@
           "core_types": [
             "AIV"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "MTE2 活跃周期、AIV `C`"
           ],
@@ -719,7 +719,7 @@
           "core_types": [
             "AIV"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "MTE3 活跃周期、AIV `C`"
           ],
@@ -751,7 +751,7 @@
           "core_types": [
             "AIV"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "ICache 未命中次数、ICache 访问次数"
           ],
@@ -759,7 +759,7 @@
           "na_conditions": [
             "非 AIV 行、任一计算所需计数缺失或 ICache 访问次数为零"
           ],
-          "analysis_notes": "原始比值，不乘以 100"
+          "analysis_notes": "按原始比值输出"
         }
       ]
     },
@@ -810,7 +810,7 @@
           "name": "aic_cube_wait_ratio",
           "meaning": "AIC Cube 等待周期占 AIC 总周期的比值",
           "core_types": ["AIC"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["Cube 等待周期、AIC `C`"],
           "formula": "`Cube 等待周期 / C`",
           "na_conditions": ["非 AIC 行、Cube 等待周期缺失或 `C` 为零"],
@@ -820,7 +820,7 @@
           "name": "aic_mte1_wait_ratio",
           "meaning": "AIC MTE1 等待周期占 AIC 总周期的比值",
           "core_types": ["AIC"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["MTE1 等待周期、AIC `C`"],
           "formula": "`MTE1 等待周期 / C`",
           "na_conditions": ["非 AIC 行、MTE1 等待周期缺失或 `C` 为零"],
@@ -830,7 +830,7 @@
           "name": "aic_mte2_wait_ratio",
           "meaning": "AIC MTE2 等待周期占 AIC 总周期的比值",
           "core_types": ["AIC"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["MTE2 等待周期、AIC `C`"],
           "formula": "`MTE2 等待周期 / C`",
           "na_conditions": ["非 AIC 行、MTE2 等待周期缺失或 `C` 为零"],
@@ -840,7 +840,7 @@
           "name": "aic_mte3_wait_ratio",
           "meaning": "AIC MTE3 等待周期占 AIC 总周期的比值",
           "core_types": ["AIC"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["MTE3 等待周期、AIC `C`"],
           "formula": "`MTE3 等待周期 / C`",
           "na_conditions": ["非 AIC 行、MTE3 等待周期缺失或 `C` 为零"],
@@ -870,7 +870,7 @@
           "name": "aiv_vec_stu_cflt_ratio",
           "meaning": "AIV Vector STU 冲突周期占 AIV 总周期的比值",
           "core_types": ["AIV"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["Vector STU 冲突周期、AIV `C`"],
           "formula": "`Vector STU 冲突周期 / C`",
           "na_conditions": ["非 AIV 行、STU 冲突周期缺失或 `C` 为零"],
@@ -880,7 +880,7 @@
           "name": "aiv_vec_ldu_cflt_ratio",
           "meaning": "AIV Vector LDU 冲突周期占 AIV 总周期的比值",
           "core_types": ["AIV"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["Vector LDU 冲突周期、AIV `C`"],
           "formula": "`Vector LDU 冲突周期 / C`",
           "na_conditions": ["非 AIV 行、LDU 冲突周期缺失或 `C` 为零"],
@@ -890,7 +890,7 @@
           "name": "aiv_vec_sfu_cflt_ratio",
           "meaning": "AIV Vector SFU 冲突周期占 AIV 总周期的比值",
           "core_types": ["AIV"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["四类 AIV Vector SFU 冲突周期、AIV `C`"],
           "formula": "`四类 AIV Vector SFU 冲突周期之和 / C`",
           "na_conditions": ["非 AIV 行、任一 SFU 冲突周期缺失或 `C` 为零"],
@@ -900,7 +900,7 @@
           "name": "aiv_vec_wait_ratio",
           "meaning": "AIV Vector 等待周期占 AIV 总周期的比值",
           "core_types": ["AIV"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["Vector 等待周期、AIV `C`"],
           "formula": "`Vector 等待周期 / C`",
           "na_conditions": ["非 AIV 行、Vector 等待周期缺失或 `C` 为零"],
@@ -910,7 +910,7 @@
           "name": "aiv_mte2_wait_ratio",
           "meaning": "AIV MTE2 等待周期占 AIV 总周期的比值",
           "core_types": ["AIV"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["MTE2 等待周期、AIV `C`"],
           "formula": "`MTE2 等待周期 / C`",
           "na_conditions": ["非 AIV 行、MTE2 等待周期缺失或 `C` 为零"],
@@ -920,7 +920,7 @@
           "name": "aiv_mte3_wait_ratio",
           "meaning": "AIV MTE3 等待周期占 AIV 总周期的比值",
           "core_types": ["AIV"],
-          "unit": "比值",
+          "unit": "",
           "dependencies": ["MTE3 等待周期、AIV `C`"],
           "formula": "`MTE3 等待周期 / C`",
           "na_conditions": ["非 AIV 行、MTE3 等待周期缺失或 `C` 为零"],
@@ -1081,7 +1081,7 @@
           "core_types": [
             "AIC"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "AIC MTE1 活跃周期、AIC `C`"
           ],
@@ -1113,7 +1113,7 @@
           "core_types": [
             "AIC"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "AIC MTE2 活跃周期、AIC `C`"
           ],
@@ -1145,7 +1145,7 @@
           "core_types": [
             "AIC"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "AIC MTE3 活跃周期、AIC `C`"
           ],
@@ -1273,7 +1273,7 @@
           "core_types": [
             "AIV"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "AIV MTE2 活跃周期、AIV `C`"
           ],
@@ -1305,7 +1305,7 @@
           "core_types": [
             "AIV"
           ],
-          "unit": "比值",
+          "unit": "",
           "dependencies": [
             "AIV MTE3 活跃周期、AIV `C`"
           ],
@@ -1366,12 +1366,12 @@
           "analysis_notes": "当前代码复用 AIC 主存读取次数计算该字段"
         },
         {
-          "name": "GM_to_L1_bw_usage_rate(%)",
+          "name": "GM_to_L1_bw_usage_rate",
           "meaning": "GM 到 L1 平均带宽占配置最大带宽的比例",
           "core_types": [
             "AIC"
           ],
-          "unit": "%",
+          "unit": "",
           "dependencies": [
             "AIC 主存读取次数、AIC `D`、GM 到 L1 最大带宽"
           ],
@@ -1379,7 +1379,7 @@
           "na_conditions": [
             "非 AIC 行、主存读取次数缺失、`D` 无效或最大带宽无效"
           ],
-          "analysis_notes": "结果上限为 100%"
+          "analysis_notes": "结果上限为 1"
         },
         {
           "name": "L0C_to_L1_datas(KB)",
@@ -1398,12 +1398,12 @@
           "analysis_notes": "计数按每次 128 字节换算"
         },
         {
-          "name": "L0C_to_L1_bw_usage_rate(%)",
+          "name": "L0C_to_L1_bw_usage_rate",
           "meaning": "L0C 到 L1 平均带宽占配置最大带宽的比例",
           "core_types": [
             "AIC"
           ],
-          "unit": "%",
+          "unit": "",
           "dependencies": [
             "AIC L0C 到 L1 传输次数、AIC `D`、L0C 到 L1 最大带宽"
           ],
@@ -1411,7 +1411,7 @@
           "na_conditions": [
             "非 AIC 行、L0C 到 L1 传输次数缺失、`D` 无效或最大带宽无效"
           ],
-          "analysis_notes": "结果上限为 100%"
+          "analysis_notes": "结果上限为 1"
         },
         {
           "name": "L0C_to_GM_datas(KB)",
@@ -1430,12 +1430,12 @@
           "analysis_notes": "当前代码复用 AIC 主存写入次数计算该字段"
         },
         {
-          "name": "L0C_to_GM_bw_usage_rate(%)",
+          "name": "L0C_to_GM_bw_usage_rate",
           "meaning": "L0C 到 GM 平均带宽占配置最大带宽的比例",
           "core_types": [
             "AIC"
           ],
-          "unit": "%",
+          "unit": "",
           "dependencies": [
             "AIC 主存写入次数、AIC `D`、L0C 到 GM 最大带宽"
           ],
@@ -1443,7 +1443,7 @@
           "na_conditions": [
             "非 AIC 行、主存写入次数缺失、`D` 无效或最大带宽无效"
           ],
-          "analysis_notes": "结果上限为 100%"
+          "analysis_notes": "结果上限为 1"
         },
         {
           "name": "GM_to_UB_datas(KB)",
@@ -1462,12 +1462,12 @@
           "analysis_notes": "修正后的计数小于零时按零计算"
         },
         {
-          "name": "GM_to_UB_bw_usage_rate(%)",
+          "name": "GM_to_UB_bw_usage_rate",
           "meaning": "GM 到 UB 相关平均带宽占配置最大带宽的比例",
           "core_types": [
             "AIV"
           ],
-          "unit": "%",
+          "unit": "",
           "dependencies": [
             "GM 到 UB 相关计数、AIV `D`、GM 到 UB 最大带宽"
           ],
@@ -1475,7 +1475,7 @@
           "na_conditions": [
             "非 AIV 行、任一计算所需计数缺失、`D` 无效或最大带宽无效"
           ],
-          "analysis_notes": "结果上限为 100%"
+          "analysis_notes": "结果上限为 1"
         },
         {
           "name": "UB_to_GM_datas(KB)",
@@ -1494,12 +1494,12 @@
           "analysis_notes": "不能据此判断 UB 到 GM 的实际数据量"
         },
         {
-          "name": "UB_to_GM_bw_usage_rate(%)",
+          "name": "UB_to_GM_bw_usage_rate",
           "meaning": "AIV UB 到 GM 方向的预留带宽利用率字段",
           "core_types": [
             "AIV"
           ],
-          "unit": "%",
+          "unit": "",
           "dependencies": [
             "当前实现未提供所需 DBI 数据"
           ],
@@ -2037,16 +2037,16 @@
           "analysis_notes": "计入读请求总数，不计入命中数"
         },
         {
-          "name": "aic_read_hit_rate(%)",
+          "name": "aic_read_hit_rate",
           "meaning": "AIC L2 读命中率",
           "core_types": [
             "AIC"
           ],
-          "unit": "%",
+          "unit": "",
           "dependencies": [
             "AIC 近端和远端的读命中、未命中及 Victim 次数"
           ],
-          "formula": "`100 * (近端读命中次数 + 远端读命中次数) / 六类读计数总和`",
+          "formula": "`(近端读命中次数 + 远端读命中次数) / 六类读计数总和`",
           "na_conditions": [
             "非 AIC 行或任一计算所需计数缺失"
           ],
@@ -2149,16 +2149,16 @@
           "analysis_notes": "计入写请求总数，不计入命中数"
         },
         {
-          "name": "aic_write_hit_rate(%)",
+          "name": "aic_write_hit_rate",
           "meaning": "AIC L2 写命中率",
           "core_types": [
             "AIC"
           ],
-          "unit": "%",
+          "unit": "",
           "dependencies": [
             "AIC 近端和远端的写命中、未命中及 Victim 次数"
           ],
-          "formula": "`100 * (近端写命中次数 + 远端写命中次数) / 六类写计数总和`",
+          "formula": "`(近端写命中次数 + 远端写命中次数) / 六类写计数总和`",
           "na_conditions": [
             "非 AIC 行或任一计算所需计数缺失"
           ],
@@ -2293,16 +2293,16 @@
           "analysis_notes": "计入读请求总数，不计入命中数"
         },
         {
-          "name": "aiv_read_hit_rate(%)",
+          "name": "aiv_read_hit_rate",
           "meaning": "AIV L2 读命中率",
           "core_types": [
             "AIV"
           ],
-          "unit": "%",
+          "unit": "",
           "dependencies": [
             "AIV 近端和远端的读命中、未命中及 Victim 次数"
           ],
-          "formula": "`100 * (近端读命中次数 + 远端读命中次数) / 六类读计数总和`",
+          "formula": "`(近端读命中次数 + 远端读命中次数) / 六类读计数总和`",
           "na_conditions": [
             "非 AIV 行或任一计算所需计数缺失"
           ],
@@ -2405,16 +2405,16 @@
           "analysis_notes": "计入写请求总数，不计入命中数"
         },
         {
-          "name": "aiv_write_hit_rate(%)",
+          "name": "aiv_write_hit_rate",
           "meaning": "AIV L2 写命中率",
           "core_types": [
             "AIV"
           ],
-          "unit": "%",
+          "unit": "",
           "dependencies": [
             "AIV 近端和远端的写命中、未命中及 Victim 次数"
           ],
-          "formula": "`100 * (近端写命中次数 + 远端写命中次数) / 六类写计数总和`",
+          "formula": "`(近端写命中次数 + 远端写命中次数) / 六类写计数总和`",
           "na_conditions": [
             "非 AIV 行或任一计算所需计数缺失"
           ],

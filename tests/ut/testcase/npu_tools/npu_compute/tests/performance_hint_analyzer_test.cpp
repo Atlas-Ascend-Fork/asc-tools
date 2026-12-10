@@ -69,18 +69,23 @@ TEST_F(PerformanceHintAnalyzer, ScalarAndIcacheStrictBoundariesAndIndependentCor
 {
     for (const auto core : {"aic_", "aiv_"}) {
         Set(std::string(core) + "scalar_ratio", .30);
-        Set(std::string(core) + "icache_miss_rate", .15);
+        Set(std::string(core) + "icache_miss_rate", 0.15);
     }
     EXPECT_FALSE(Has("PH02"));
     EXPECT_FALSE(Has("PH05"));
     Set("aic_scalar_ratio", .45);
     Set("aiv_scalar_ratio", .40);
-    Set("aic_icache_miss_rate", .16);
-    Set("aiv_icache_miss_rate", .20);
+    Set("aic_icache_miss_rate", 0.16);
+    Set("aiv_icache_miss_rate", 0.2);
     EXPECT_TRUE(Has("[PH02][AIC]"));
     EXPECT_TRUE(Has("[PH02][AIV]"));
     EXPECT_TRUE(Has("[PH05][AIC]"));
     EXPECT_TRUE(Has("[PH05][AIV]"));
+    Set("aic_icache_miss_rate", 1.01);
+    EXPECT_FALSE(Has("[PH05][AIC]"));
+    EXPECT_TRUE(Has("[PH05][AIV]"));
+    sections["PipeUtilization"]["aiv_icache_miss_rate"].value.reset();
+    EXPECT_FALSE(Has("PH05"));
     Set("aic_scalar_ratio", std::numeric_limits<double>::quiet_NaN());
     EXPECT_FALSE(Has("[PH02][AIC]"));
     EXPECT_TRUE(Has("[PH02][AIV]"));
@@ -199,7 +204,7 @@ TEST_F(PerformanceHintAnalyzer, StableRuleOrderAndThresholdAdjacentDisplay)
     Set("aiv_vec_ratio", .50000000000001);
     Set("aic_scalar_ratio", .40);
     Set("aiv_scalar_ratio", .40);
-    Set("aiv_icache_miss_rate", .16);
+    Set("aiv_icache_miss_rate", 0.16);
     const auto analysis = Analyze();
     ASSERT_EQ(analysis.hints.size(), 4U);
     EXPECT_NE(analysis.hints[0].find("PH01"), std::string::npos);
@@ -212,11 +217,11 @@ TEST_F(PerformanceHintAnalyzer, RawTaskCountersDoNotOverrideSummaryValues)
 {
     Set("aic_mte2_ratio", .80);
     Set("aic_scalar_ratio", .40);
-    Set("aic_icache_miss_rate", .20);
+    Set("aic_icache_miss_rate", 0.2);
     Set("aiv_vec_ratio", .80);
     Set("aiv_mte2_ratio", .80);
     Set("aiv_scalar_ratio", .40);
-    Set("aiv_icache_miss_rate", .20);
+    Set("aiv_icache_miss_rate", 0.2);
     sections["Memory"]["GM_to_UB_datas(KB)"].value = 1024;
     const auto expected = Analyze().hints;
     ASSERT_EQ(expected.size(), 8U);

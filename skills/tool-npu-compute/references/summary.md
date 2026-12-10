@@ -38,7 +38,7 @@ PH01–PH05 使用当前 Task 的 Section 汇总值。PH06 按 AIC/AIV 及 sub-b
 
 当前 Kernel 摘要使用精确字符串 `"NA"` 标记不可用值。算子类型优先使用 Kernel 元数据配比，混合算子的 `Mix Block Dim` 表示 Vector 侧逻辑 Block 数。当前频率不可用时回退额定频率，分别使用 AIC 和 AIV 的有效频率计算指标。
 
-算子概览包含 Task 耗时、理论和估算 FP16 算力、逻辑执行对象的并行利用率和均衡度，以及 GM 带宽。并行利用率为逻辑对象平均执行时间除以 Task 耗时，均衡度为平均执行时间除以最长执行时间，两者均以百分比表示。字段、公式和有效样本条件见[当前 OpInfoSummary 字段](../../../docs/zh/appendix/npu_compute_performance_data/summary_jsonl.md#opinfosummary字段)。
+算子概览包含 Task 耗时、理论和估算 FP16 算力、逻辑执行对象的并行利用率和均衡度，以及 GM 带宽。并行利用率为逻辑对象平均执行时间除以 Task 耗时，均衡度为平均执行时间除以最长执行时间，两者均按无量纲比值输出。字段、公式和有效样本条件见[当前 OpInfoSummary 字段](../../../docs/zh/appendix/npu_compute_performance_data/summary_jsonl.md#opinfosummary字段)。
 
 PM Sampling 的 `PmSamplingContexts` 在存在重放上下文时输出。每项使用十进制字符串保存 `replay_id`、`original_entry`、`companion_entry` 和 `pc_offset`。
 

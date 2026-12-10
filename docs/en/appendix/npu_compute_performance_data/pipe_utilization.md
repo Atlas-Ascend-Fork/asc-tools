@@ -22,7 +22,7 @@ See [Common Section CSV Fields](common.md#common-section-csv-fields) for shared 
 | `aic_fixpipe_time(us)` | Active time of the Fixpipe pipeline on the AI Cube Core, in us. |
 | `aic_fixpipe_ratio` | Fixpipe active cycles as a fraction of total AI Cube Core cycles. |
 | `aic_fixpipe_active_bw(GB/s)` | Bandwidth for Fixpipe transfers during Fixpipe activity, in GB/s. |
-| `aic_icache_miss_rate` | Number of instruction-cache misses divided by the total number of accesses for the AI Cube Core. |
+| `aic_icache_miss_rate` | Instruction-cache misses divided by total accesses for the AI Cube Core. |
 | `aiv_vec_time(us)` | Active time of the Vector pipeline on the AI Vector Core, in us. |
 | `aiv_vec_ratio` | Vector active cycles as a fraction of total AI Vector Core cycles. |
 | `aiv_scalar_time(us)` | Active time of the Scalar pipeline on the AI Vector Core, in us. |
@@ -33,6 +33,6 @@ See [Common Section CSV Fields](common.md#common-section-csv-fields) for shared 
 | `aiv_mte3_time(us)` | Active time of the MTE3 pipeline on the AI Vector Core, in us. |
 | `aiv_mte3_ratio` | MTE3 active cycles as a fraction of total AI Vector Core cycles. |
 | `aiv_mte3_active_bw(GB/s)` | Bandwidth during AI Vector Core MTE3 activity, in GB/s. Currently always NA because the required instrumentation data is unavailable. |
-| `aiv_icache_miss_rate` | Number of instruction-cache misses divided by the total number of accesses for the AI Vector Core. |
+| `aiv_icache_miss_rate` | Instruction-cache misses divided by total accesses for the AI Vector Core. |
 
 [Back to the performance data index](npu_compute_performance_data.md).

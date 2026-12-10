@@ -156,6 +156,10 @@ int FinishSession(
     }
     if (!state.success) {
         *error = "UDS collection failed: " + state.ipcError;
+        if (state.ipcError == kCollectorNotConnected) {
+            *error += ". ";
+            *error += kCannEnvironmentHint;
+        }
         return kCollectionErrorExitCode;
     }
     if (result.appResult != 0) {
@@ -337,7 +341,7 @@ int RunApplicationCollection(
         FinishRankCollection(pid, rank, directory, ranks.size() == 1, outcome);
     }
     if (ranks.empty()) {
-        outcome.issues.push_back("UDS: target command exited before a collection process connected");
+        outcome.issues.push_back(kCollectorNotConnected);
     }
     outcome.complete = outcome.issues.empty() ? "1" : "0";
     outcome.childExit = child.ExitDescription();
@@ -361,6 +365,10 @@ int RunApplicationCollection(
     }
     outcome.outcome = "collection_failed";
     *error = "UDS collection failed: " + outcome.issues.front();
+    if (outcome.issues.front() == kCollectorNotConnected) {
+        *error += ". ";
+        *error += kCannEnvironmentHint;
+    }
     return kCollectionErrorExitCode;
 }
 

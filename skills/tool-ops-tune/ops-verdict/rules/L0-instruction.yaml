@@ -28,7 +28,7 @@ rules:
     threshold_source: "[msprof-doc] >15% 需关注"
     metrics_required: [icache_miss_rate]
     metrics_optional: []
-    condition: {metric: icache_miss_rate, agg: value, op: gt, value: 15}
+    condition: {metric: icache_miss_rate, agg: value, op: gt, value: 0.15}
     severity: {default: moderate}
     confidence: medium
     speedup_range: [1.0, 1.1]
@@ -45,7 +45,7 @@ rules:
     condition:
       all:
         - {metric: l2_hit_rate, agg: value, op: gte, value: 0}
-        - {metric: l2_hit_rate, agg: value, op: lt, value: 50}
+        - {metric: l2_hit_rate, agg: value, op: lt, value: 0.50}
     severity: {default: moderate}
     confidence: medium
     speedup_range: [1.1, 1.4]

@@ -16,7 +16,7 @@
       "selected_fields": {
         "aic_time(us)": "all_na",
         "aiv_time(us)": "all_valid",
-        "UB_to_GM_bw_usage_rate(%)": "all_na"
+        "UB_to_GM_bw_usage_rate": "all_na"
       }
     },
     "MemoryL0": {
@@ -40,8 +40,8 @@
       "file": "L2Cache.csv",
       "field_count": 34,
       "selected_fields": {
-        "aic_read_hit_rate(%)": "all_na",
-        "aiv_read_hit_rate(%)": "all_valid"
+        "aic_read_hit_rate": "all_na",
+        "aiv_read_hit_rate": "all_valid"
       }
     },
     "ArithmeticUtilization": {

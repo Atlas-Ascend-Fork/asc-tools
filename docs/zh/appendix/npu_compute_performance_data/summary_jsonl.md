@@ -27,7 +27,7 @@ Section汇总和`Roofline`记录按名称升序排列，每类至多一条。最
 
 ### PerformanceHints
 
-`category`为`PerformanceHints`，`hints`为命中的单行提示字符串数组。历史报告可能没有此记录。比例按原始比值判定（`0.50`表示50%），容量按`1 KB = 1024 B`换算。
+`category`为`PerformanceHints`，`hints`为命中的单行提示字符串数组。历史报告可能没有此记录。比值字段按原始比值判定（`0.50`表示50%），容量按`1 KB = 1024 B`换算。
 
 | 提示 | 适用核类型 | Section及字段 | 触发条件与检查方向 |
 |---|---|---|---|
@@ -53,6 +53,8 @@ PH01–PH05使用未舍入的Task汇总值。PH06使用Block耗时，对应`aic_
 ### Section汇总记录
 
 每个适用的Section对应一条Task级汇总记录，`category`为Section名称。字段名和单位沿用对应CSV，省略`block_id`和`sub_block_id`。AIC和AIV分别统计。缺少有效数据的字段为`"NA"`。计数以整数输出，其他有限数值保留六位小数。
+
+CSV和JSONL中的命中率、缺失率和带宽使用率按无量纲比值输出，字段名省略单位。
 
 ### Roofline
 
@@ -111,12 +113,12 @@ PH01–PH05使用未舍入的Task汇总值。PH06使用Block耗时，对应`aic_
 | `aiv_flops_theoretical` | number/NA | Vector FP16理论算力。硬件Vector核数 × 256 × 有效频率(MHz) / 10^6；保留两位小数，与逻辑Block数量及Section选择无关；不可用条件：对应硬件核数或有效频率不可用。 |
 | `aic_flops` | number/NA | Cube FP16估算算力。aic_total_cycles × aic_cube_fp_ratio × 8192 / (TaskDuration(us) × 10^6)；使用当前Task同侧计数；保留六位小数；不可用条件：对应侧不适用、缺少必需Task PMU输入、Task时长无效或输入为负/非有限。 |
 | `aiv_flops` | number/NA | Vector FP16估算算力。aiv_total_cycles × aiv_vec_ratio × 256 / (TaskDuration(us) × 10^6)；使用当前Task同侧计数；保留六位小数；不可用条件：对应侧不适用、缺少必需Task PMU输入、Task时长无效或输入为负/非有限。 |
-| `aicore_parallel_utilization` | number/NA | 逻辑执行对象平均执行时间占Task时长的百分比。Σ Block执行时间 / (逻辑对象数量 × TaskDuration) × 100；mix保留AIC/AIV独立对象，数量为Block Dim + Mix Block Dim；不使用设备硬件核数或活跃ratio；不可用条件：缺少有效Task时长、元数据预期数量、完整Block执行记录或有效频率。 |
-| `aicore_parallel_balance` | number/NA | 完整逻辑执行对象的平均时间与最大时间之比。mean(Block执行时间) / max(Block执行时间) × 100；mix合并各侧独立时间序列，不逐Block相加或取最大；不依赖Task时长；不可用条件：缺少完整Block执行记录、预期数量、有效频率或最大执行时间不大于零。 |
+| `aicore_parallel_utilization` | number/NA | 逻辑执行对象平均执行时间与Task时长之比。Σ Block执行时间 / (逻辑对象数量 × TaskDuration)；mix保留AIC/AIV独立对象，数量为Block Dim + Mix Block Dim；不使用设备硬件核数或活跃ratio；不可用条件：缺少有效Task时长、元数据预期数量、完整Block执行记录或有效频率。 |
+| `aicore_parallel_balance` | number/NA | 完整逻辑执行对象的平均时间与最大时间之比。mean(Block执行时间) / max(Block执行时间)；mix合并各侧独立时间序列，不逐Block相加或取最大；不依赖Task时长；不可用条件：缺少完整Block执行记录、预期数量、有效频率或最大执行时间不大于零。 |
 | `aicore_gm_bw_theoretical(GB/s)` | integer/NA | 计算GM带宽使用率采用的理论带宽，取值为1600 GB/s。在`kernel`模式下，未选择`Memory`时为`"NA"`。 |
 | `aicore_gm_read_bw(GB/s)` | number/NA | AIC和AIV的有效主存读取带宽之和。两侧均无有效值时为`"NA"`。 |
 | `aicore_gm_write_bw(GB/s)` | number/NA | AIC和AIV的有效主存写入带宽之和。两侧均无有效值时为`"NA"`。 |
-| `aicore_gm_bw_usage_rate(%)` | number/NA | GM读写带宽之和占理论带宽的百分比。按 (读取带宽 + 写入带宽) / 1600 × 100计算；不可用条件：GM读取或写入带宽不可用。 |
+| `aicore_gm_bw_usage_rate` | number/NA | GM读写带宽之和与理论带宽的比值。按 (读取带宽 + 写入带宽) / 1600计算；不可用条件：GM读取或写入带宽不可用。 |
 
 `kernel`模式的GM读写带宽取自`Memory`汇总。`application`模式根据本次调用的可用数据提供GM读写带宽。该模式下，参与执行的核类型缺少Task级性能计数时，`Current Freq`和`Rated Freq`均为`"NA"`。
 

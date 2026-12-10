@@ -338,18 +338,18 @@
         {
           "name": "aicore_parallel_utilization",
           "json_types": ["number", "NA"],
-          "meaning": "逻辑执行对象平均执行时长占 Task 时长的百分比",
-          "unit": "%",
+          "meaning": "逻辑执行对象平均执行时长占 Task 时长的比值",
+          "unit": "",
           "nullable_when": "平台不适用，或缺少有效 Task 时长、预期对象数量、完整 Block 记录或有效频率",
-          "analysis": "逻辑执行对象平均时长 / Task 时长 × 100。混合 Kernel 保留 AIC/AIV 各自的执行对象。"
+          "analysis": "逻辑执行对象平均时长 / Task 时长。混合 Kernel 保留 AIC/AIV 各自的执行对象。"
         },
         {
           "name": "aicore_parallel_balance",
           "json_types": ["number", "NA"],
-          "meaning": "逻辑执行对象平均时长占最长时长的百分比",
-          "unit": "%",
+          "meaning": "逻辑执行对象平均时长占最长时长的比值",
+          "unit": "",
           "nullable_when": "平台不适用，缺少预期对象数量、完整 Block 记录或有效频率，或最长时长为零",
-          "analysis": "逻辑执行对象平均时长 / 最长时长 × 100。计算仅依赖 Block 执行时长。"
+          "analysis": "逻辑执行对象平均时长 / 最长时长。计算仅依赖 Block 执行时长。"
         },
         {
           "name": "aicore_gm_bw_theoretical(GB/s)",
@@ -376,12 +376,12 @@
           "analysis": "沿用 Task 级 Memory 指标，保留有可用数据的一侧。"
         },
         {
-          "name": "aicore_gm_bw_usage_rate(%)",
+          "name": "aicore_gm_bw_usage_rate",
           "json_types": ["number", "NA"],
-          "meaning": "GM 读写带宽之和占理论带宽的百分比",
-          "unit": "%",
+          "meaning": "GM 读写带宽之和与理论带宽的比值",
+          "unit": "",
           "nullable_when": "GM 读取或写入带宽不可用",
-          "analysis": "按 (读取带宽 + 写入带宽) / 1600 × 100 计算"
+          "analysis": "按 (读取带宽 + 写入带宽) / 1600 计算"
         }
       ],
       "legacy_field_overrides": {
@@ -432,14 +432,14 @@
         "aicore_parallel_utilization": {
           "json_types": ["number", "null"],
           "meaning": "各 Block 的 AIC Cube 与 AIV Vector 利用率之和的平均值",
-          "unit": "比值",
+          "unit": "",
           "nullable_when": "未选择 PipeUtilization，或缺少可用的流水线利用率数据",
           "analysis": "反映参与统计的 Block 的平均计算利用程度"
         },
         "aicore_parallel_balance": {
           "json_types": ["number", "null"],
           "meaning": "根据各 Block 执行时长离散程度计算的并行均衡度",
-          "unit": "比值",
+          "unit": "",
           "nullable_when": "缺少有效 Block 执行时长或平均时长为零",
           "analysis": "值越接近 1 表示参与统计的 Block 时长越均衡"
         },
@@ -459,7 +459,7 @@
           "nullable_when": "未选择 Memory，或 AIC 与 AIV 主存写入带宽均不可用",
           "analysis": "反映当前 Kernel 的汇总 GM 写入带宽"
         },
-        "aicore_gm_bw_usage_rate(%)": {
+        "aicore_gm_bw_usage_rate": {
           "json_types": ["number", "null"]
         },
         "aic_flops_theoretical": null,

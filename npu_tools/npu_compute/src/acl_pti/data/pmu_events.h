@@ -32,8 +32,8 @@ inline constexpr uint32_t SIMT_DCU_INSTRUCTION_ISSUE_EVENT = 1468;
 
 // dav-3510 memory and pipeline event IDs used by the report metrics.
 inline constexpr uint32_t SCALAR_ACTIVE_CYCLES_EVENT = 0x001U;
-inline constexpr uint32_t ICACHE_MISS_EVENT = 0x034U;
-inline constexpr uint32_t ICACHE_ACCESS_EVENT = 0x035U;
+inline constexpr uint32_t ICACHE_MISS_EVENT = 0x035U;
+inline constexpr uint32_t ICACHE_ACCESS_EVENT = 0x034U;
 inline constexpr uint32_t L0A_READ_EVENT = 0x304U;
 inline constexpr uint32_t L0A_WRITE_EVENT = 0x703U;
 inline constexpr uint32_t L0B_READ_EVENT = 0x306U;

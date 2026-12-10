@@ -37,26 +37,20 @@
 
 ## 公共计算规则
 
-### 比值和百分比
+### 无量纲比值
 
-原始比值的计算公式为：
+命中率、缺失率和周期占比按原始比值输出，字段省略单位。
 
 ```text
 ratio = numerator / denominator
 ```
 
-分子或分母所需计数缺失，或者分母为零时，结果不可用。名称含 `ratio` 的字段不会乘以 100。
+计数器缺失时结果不可用。分母为零时，L2 命中率在计数齐全时记为 0，ICache 缺失率记为 NA。
 
-百分比字段会乘以 100：
-
-```text
-percentage = 100 * numerator / denominator
-```
-
-部分带宽利用率字段会先使用配置的最大带宽限制观测带宽，再计算百分比：
+通路带宽使用率按配置的最大带宽限制观测带宽。
 
 ```text
-usage(%) = 100 * min(observed_bandwidth, maximum_bandwidth) / maximum_bandwidth
+usage = min(observed_bandwidth, maximum_bandwidth) / maximum_bandwidth
 ```
 
 ### 时长

@@ -43,7 +43,7 @@ The `SourceCounter` table in `summary.db` aggregates metrics into one row per or
 |---|---|---|---|
 | `address` | `INTEGER` | None | Original ELF instruction address. Use it to find the instruction in `objdump.txt`. |
 | `avg_cache_lines_num` | `REAL` | `count` | Average number of cache lines accessed per valid Warp sample for a SIMT global-memory load or store. |
-| `avg_cache_line_utilization` | `REAL` | `%` | Average cache line utilization across valid Warp samples for a SIMT global-memory load or store, stored as a percentage from 0 to 100. |
+| `avg_cache_line_utilization` | `REAL` |  | Average cache line utilization across valid Warp samples for a SIMT global-memory load or store, stored as a dimensionless ratio from 0 to 1. |
 | `ub_bank_conflict` | `INTEGER` | `count` | Maximum valid UB bank conflict value for the instruction address. Applies to supported SIMT shared UB accesses and SIMD VF vector UB accesses. |
 | `instructions_executed` | `INTEGER` | `count` | For scalar instructions, the execution count of the containing basic block. For SIMT instructions, the Warp execution count of the containing basic block. Counts are summed by instruction address across cores and subcores. |
 | `active_threads` | `INTEGER` | `count` | Cumulative active thread executions of a SIMT instruction. Each execution contributes its number of participating threads. Counts are summed by instruction address across cores and subcores. |

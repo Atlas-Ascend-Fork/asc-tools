@@ -257,7 +257,8 @@ def validate_metric_catalog():
                 f"{section_name}.{field.get('name')} 属性不完整",
             )
             require(
-                all(value for value in field.values()),
+                isinstance(field["unit"], str)
+                and all(value for key, value in field.items() if key != "unit"),
                 f"{section_name}.{field['name']} 存在空属性",
             )
     return catalog
@@ -512,7 +513,7 @@ def validate_summary_fields(fields, label):
             f"{label}.{field.get('name')} 元数据不完整",
         )
         require(
-            all(value != "" for value in field.values()),
+            all(value != "" for key, value in field.items() if key != "unit"),
             f"{label}.{field['name']} 存在空属性",
         )
         require(

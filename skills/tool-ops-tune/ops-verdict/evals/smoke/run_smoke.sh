@@ -182,8 +182,8 @@ if python3 "$REPO_ROOT/ops-collect/scripts/facts_bridge.py" \
 import json, sys
 d = json.load(open('$BRIDGE_TMP/scalars.json'))
 s = d['scalars']
-assert abs(s['l2_hit_rate'] - 95.9) < 0.01, s
-assert abs(s['icache_miss_rate'] - 1.15) < 0.01, s
+assert abs(s['l2_hit_rate'] - 0.959) < 0.000001, s
+assert abs(s['icache_miss_rate'] - 0.0115) < 0.000001, s
 assert abs(s['vec_fp32_ratio'] - 62.0) < 0.01, s          # 0~1 比例 ×100
 assert abs(s['vec_total_cflt_ratio'] - 8.0) < 0.01, s      # 0~1 比例 ×100（mean 0.075 → round 0.08 ×100）
 assert abs(s['mte2_active_bw_pct_of_peak'] - 76.25) < 0.01, s  # 1220/1600 GB/s
@@ -363,8 +363,8 @@ fi
 echo "=== smoke 11: csv_to_db + facts_bridge DB channel end-to-end (Roadmap #4) ==="
 DB_TMP="$SMOKE_TMP/db_channel"; mkdir -p "$DB_TMP/fixtures"
 # fixture：npu-compute 解包形态（Section CSV 顶层平铺 + summary.jsonl）
-printf 'block_id,sub_block_id,aic_time(us),aiv_time(us),aiv_vec_ratio,aiv_mte2_active_bw(GB/s)\n0,vector0,NA,100.5,0.32,1200.0\n1,vector0,NA,99.8,0.31,1240.0\n' > "$DB_TMP/fixtures/PipeUtilization.csv"
-printf 'block_id,sub_block_id,aiv_read_hit_rate(%%)\n0,vector0,96.1\n1,vector0,95.7\n' > "$DB_TMP/fixtures/L2Cache.csv"
+printf 'block_id,sub_block_id,aic_time(us),aiv_time(us),aiv_vec_ratio,aiv_mte2_active_bw(GB/s),aiv_icache_miss_rate\n0,vector0,NA,100.5,0.32,1200.0,0.0025\n1,vector0,NA,99.8,0.31,1240.0,0.0025\n' > "$DB_TMP/fixtures/PipeUtilization.csv"
+printf 'block_id,sub_block_id,aiv_read_hit_rate\n0,vector0,0.961\n1,vector0,0.957\n' > "$DB_TMP/fixtures/L2Cache.csv"
 printf 'block_id,sub_block_id,aiv_vec_stu_cflt_ratio,aiv_vec_ldu_cflt_ratio,aiv_vec_sfu_cflt_ratio\n0,vector0,0.01,0.03,0.00\n1,vector0,0.01,0.05,0.00\n' > "$DB_TMP/fixtures/ResourceConflictRatio.csv"
 printf 'block_id,sub_block_id,aiv_vec_vf_ratio\n0,vector0,0.61\n1,vector0,0.63\n' > "$DB_TMP/fixtures/ArithmeticUtilization.csv"
 printf '{"category":"OpInfoSummary","Op Name":"vec_demo","Op Type":"vector","Task Duration(us)":51.7,"Block Dim":8}\n' > "$DB_TMP/fixtures/summary.jsonl"
@@ -400,7 +400,8 @@ s_db = d_db['scalars']
 assert abs(s_db['top_stall_pct'] - 98.73) < 0.01, s_db     # PcSampling → L0 生产者
 assert abs(s_db['task_duration_us'] - 51.7) < 0.01, s_db  # Summary.jsonl OpInfoSummary
 assert abs(s_db['block_dim'] - 8.0) < 0.01, s_db
-assert abs(s_db['l2_hit_rate'] - 95.9) < 0.01, s_db        # read_hit_rate 口径补位
+assert s_db['icache_miss_rate'] == 0.0025 == d_csv['scalars']['icache_miss_rate']
+assert abs(s_db['l2_hit_rate'] - 0.959) < 0.000001, s_db        # read_hit_rate 口径补位
 assert abs(s_db['vec_total_cflt_ratio'] - 5.0) < 0.01, s_db  # stu+ldu+sfu 分量和 ×100
 assert d_db['pcsampling'] and d_db['pcsampling']['top_stall'] == 'scoreboard_not_ready'
 # 双通道等价（同数据两格式，标量必须一致）：

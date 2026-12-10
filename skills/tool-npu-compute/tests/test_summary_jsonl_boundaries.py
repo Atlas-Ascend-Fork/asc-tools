@@ -95,12 +95,12 @@ class SummaryJsonlFormatsTest(unittest.TestCase):
             "aiv_flops_theoretical": 30.41,
             "aic_flops": 1.25,
             "aiv_flops": "NA",
-            "aicore_parallel_utilization": 75.0,
-            "aicore_parallel_balance": 90.0,
+            "aicore_parallel_utilization": 0.75,
+            "aicore_parallel_balance": 0.90,
             "aicore_gm_bw_theoretical(GB/s)": "NA",
             "aicore_gm_read_bw(GB/s)": "NA",
             "aicore_gm_write_bw(GB/s)": "NA",
-            "aicore_gm_bw_usage_rate(%)": "NA",
+            "aicore_gm_bw_usage_rate": "NA",
         }
         self.hints = {"category": "PerformanceHints", "hints": []}
 
@@ -109,15 +109,15 @@ class SummaryJsonlFormatsTest(unittest.TestCase):
             "".join(json.dumps(record) + "\n" for record in records), output_format
         )
 
-    def test_current_op_info_explains_flops_and_parallel_percentages(self):
+    def test_current_op_info_explains_flops_and_parallel_ratios(self):
         result = self.inspect_records(self.hints, self.op_info)
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(result.stdout)["op_info_summary"]
         fields = {field["name"]: field for field in output["fields"]}
         self.assertEqual(fields["aic_flops"]["unit"], "TFLOPS")
         self.assertEqual(fields["aiv_flops"]["value"], "NA")
-        self.assertEqual(fields["aicore_parallel_utilization"]["unit"], "%")
-        self.assertEqual(fields["aicore_parallel_balance"]["unit"], "%")
+        self.assertEqual(fields["aicore_parallel_utilization"]["unit"], "")
+        self.assertEqual(fields["aicore_parallel_balance"]["unit"], "")
         self.assertEqual(output["selected_values"]["Mix Block Dim"], 8)
 
     def test_legacy_op_info_retains_null_values_and_ratio_units(self):
@@ -126,7 +126,7 @@ class SummaryJsonlFormatsTest(unittest.TestCase):
         output = json.loads(result.stdout)["op_info_summary"]
         fields = {field["name"]: field for field in output["fields"]}
         self.assertIsNone(fields["Mix Block Dim"]["value"])
-        self.assertEqual(fields["aicore_parallel_balance"]["unit"], "比值")
+        self.assertEqual(fields["aicore_parallel_balance"]["unit"], "")
 
     def test_current_pmu_fields_describe_the_na_sentinel(self):
         pipe = json.loads(FIXTURE.read_text(encoding="utf-8").splitlines()[0])

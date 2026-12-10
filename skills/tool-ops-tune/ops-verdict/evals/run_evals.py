@@ -288,7 +288,7 @@ CASES = [
             "--soc",
             "a5",
             "--scalar",
-            "t_comm_us=400,t_compute_us=600,icache_miss_rate=20,l2_hit_rate=40,physical_cores=56,block_dim=24,task_duration_us=620",
+            "t_comm_us=400,t_compute_us=600,icache_miss_rate=0.20,l2_hit_rate=0.40,physical_cores=56,block_dim=24,task_duration_us=620",
         ],
         "assert": {
             "facts_pack_contains": {

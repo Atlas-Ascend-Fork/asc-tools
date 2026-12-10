@@ -71,6 +71,7 @@ ICACHE_COLS = [
     "icache_miss_rate",
     "ICacheMissRate(%)",
 ]
+ICACHE_COLS_NPUCOMPUTE = ["aiv_icache_miss_rate", "aic_icache_miss_rate"]
 L2_HIT_COLS = [
     "aiv_total_hit_rate(%)",
     "aic_total_hit_rate(%)",
@@ -79,7 +80,14 @@ L2_HIT_COLS = [
     "l2_hit_rate",
 ]
 L2_READ_HIT_COLS = ["aiv_read_hit_rate(%)", "aic_read_hit_rate(%)"]
-L2_WRITE_HIT_COLS = ["aiv_write_hit_rate(%)", "aic_write_hit_rate(%)"]
+ICACHE_PERCENT_COLS = ("ICacheMissRate(%)",)
+L2_HIT_PERCENT_COLS = (
+    "aiv_total_hit_rate(%)",
+    "aic_total_hit_rate(%)",
+    "ai_total_hit_rate(%)",
+    "total_hit_rate(%)",
+    *L2_READ_HIT_COLS,
+)
 VEC_FP32_COLS = ["aiv_vec_fp32_ratio", "ai_vec_fp32_ratio", "vec_fp32_ratio"]
 VEC_CFLT_COLS = [
     "aiv_vec_total_cflt_ratio",
@@ -211,13 +219,15 @@ def col_first(row: dict, cols: list[str]):
     return None, None
 
 
-def mean_of(rows, cols, transform=None, skip_zero_valid=True):
+def mean_of(rows, cols, transform=None, skip_zero_valid=True, *, percent_cols=()):
     """对候选列逐行取值（首个可解析者），mean 聚合。NA 跳过；返回 (mean, n, col_used)。"""
     vals, used = [], None
     for r in rows:
         v, c = col_first(r, cols)
         if v is not None:
             used = used or c
+            if c in percent_cols:
+                v /= 100
             vals.append(transform(v) if transform else v)
     if not vals:
         return None, 0, None
@@ -732,7 +742,7 @@ def main() -> int:
     scalars: dict[str, float] = {}
     sources: dict[str, str] = {}
 
-    def bridge(csv_path, cols, name, transform=None, agg="mean"):
+    def bridge(csv_path, cols, name, transform=None, agg="mean", *, percent_cols=()):
         if csv_path is None:
             missing.append({"metric": name, "reason": "产物缺失"})
             return
@@ -750,7 +760,7 @@ def main() -> int:
             v, n, col = sum_of(rows, cols)
         else:
             # transform 只在聚合后应用一次（mean_of 不传 transform，防双重换算）
-            v, n, col = mean_of(rows, cols)
+            v, n, col = mean_of(rows, cols, percent_cols=percent_cols)
         if v is None:
             missing.append(
                 {"metric": name, "reason": f"列不存在或全 NA（候选 {cols[:3]}…）"}
@@ -761,25 +771,36 @@ def main() -> int:
             if v is None:
                 missing.append({"metric": name, "reason": "换算失败（峰值标尺缺失）"})
                 return
-        scalars[name] = round(v, 2)
+        scalars[name] = round(
+            v, 6 if name in {"icache_miss_rate", "l2_hit_rate"} else 2
+        )
         sources[name] = str(csv_path)
 
     # L0：icache / l2 hit
-    bridge(
-        pipe_csv,
-        ICACHE_COLS,
-        "icache_miss_rate",
-        transform=lambda v: ratio_to_pct(v) if v <= 1.5 else v,
-    )
-    bridge(l2c_csv, L2_HIT_COLS, "l2_hit_rate")
+    if source == "npu-compute":
+        bridge(pipe_csv, ICACHE_COLS_NPUCOMPUTE, "icache_miss_rate")
+        bridge(l2c_csv, ["aiv_read_hit_rate", "aic_read_hit_rate"], "l2_hit_rate")
+    else:
+        bridge(
+            pipe_csv,
+            ICACHE_COLS,
+            "icache_miss_rate",
+            percent_cols=ICACHE_PERCENT_COLS,
+        )
+        bridge(
+            l2c_csv,
+            L2_HIT_COLS + L2_READ_HIT_COLS,
+            "l2_hit_rate",
+            percent_cols=L2_HIT_PERCENT_COLS,
+        )
     # L1 反证：mte2_active_bw 占峰值（soc-spec 标尺）
     soc_ref = soc_reference(soc_spec, soc) if soc else {}
     gm_bw = soc_ref.get("gm_bw_gbps", {}).get("value") if soc_ref else None
     if source == "npu-compute" and opinfo:
-        # npu-compute OpInfoSummary 自带 GM 带宽利用率（aicore_gm_bw_usage_rate(%)）
-        usage = parse_float(opinfo.get("aicore_gm_bw_usage_rate(%)"))
+        # npu-compute OpInfoSummary 自带 GM 带宽利用率（aicore_gm_bw_usage_rate）
+        usage = parse_float(opinfo.get("aicore_gm_bw_usage_rate"))
         if usage is not None:
-            scalars["gm_bw_usage_rate"] = round(usage, 2)
+            scalars["gm_bw_usage_rate"] = round(usage, 6)
             sources["gm_bw_usage_rate"] = str(opinfo_path)
 
     def _pct_of_peak(bw):

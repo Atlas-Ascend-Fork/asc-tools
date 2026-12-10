@@ -185,7 +185,7 @@ class InspectCsvTest(unittest.TestCase):
                     columns[name], availability, output["row_count"]
                 )
                 self.assertTrue(columns[name]["meaning"])
-                self.assertTrue(columns[name]["unit"])
+                self.assertIsInstance(columns[name]["unit"], str)
 
     def assert_field_availability(self, column, availability, row_count):
         if availability == "all_valid":

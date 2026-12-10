@@ -177,7 +177,9 @@ TEST_F(NpuComputeSummarySqliteFinalizer, NoCsvLeavesPcSamplingByteForByteUnchang
 TEST_F(NpuComputeSummarySqliteFinalizer, WritesMultipleTablesAndUnitsIntoOneDatabase)
 {
     const auto memory = File("Memory.csv", "block_id,time(us)\n2,4.220000\n1,NA\n2,4.220000\n");
-    File("PipeUtilization.csv", "block_id,cycles\n0,9007199254740993\n");
+    File(
+        "PipeUtilization.csv", "block_id,cycles,aic_icache_miss_rate,aiv_icache_miss_rate\n"
+                               "0,9007199254740993,0.250000,NA\n1,42,NA,0.250000\n");
     const auto csvBefore = Bytes(memory);
     const auto result = FinalizeSummarySqlite(directory_);
     ASSERT_EQ(result.databasesUpdated, 1U);
@@ -189,7 +191,12 @@ TEST_F(NpuComputeSummarySqliteFinalizer, WritesMultipleTablesAndUnitsIntoOneData
     EXPECT_EQ(
         Query(database, "SELECT block_id,time FROM Memory ORDER BY rowid"),
         (Rows{{"2", "4.22"}, {"1", "<NULL>"}, {"2", "4.22"}}));
-    EXPECT_EQ(Query(database, "SELECT cycles FROM PipeUtilization"), (Rows{{"9007199254740993"}}));
+    EXPECT_EQ(
+        Query(database, "SELECT cycles,aic_icache_miss_rate,aiv_icache_miss_rate FROM PipeUtilization ORDER BY rowid"),
+        (Rows{{"9007199254740993", "0.25", "<NULL>"}, {"42", "<NULL>", "0.25"}}));
+    EXPECT_EQ(
+        Query(database, "SELECT unit FROM FieldUnitMap WHERE field_name LIKE '%icache_miss_rate' ORDER BY field_name"),
+        (Rows{{"<NULL>"}, {"<NULL>"}}));
     EXPECT_EQ(Query(database, "SELECT unit FROM FieldUnitMap WHERE field_name='time'"), (Rows{{"us"}}));
     EXPECT_EQ(Query(database, "PRAGMA journal_mode"), (Rows{{"delete"}}));
     EXPECT_EQ(Bytes(memory), csvBefore);
@@ -582,16 +589,16 @@ TEST_F(NpuComputeSummarySqliteFinalizer, SourceCounterWritesDatabaseAndPreserves
                       "instructions_executed,active_threads "
                       "FROM SourceCounter ORDER BY address"),
         (Rows{
-            {"256", "3.5", "87.5", "4", "5", "96"},
+            {"256", "3.5", "0.875", "4", "5", "96"},
             {"512", "<NULL>", "<NULL>", "0", "<NULL>", "<NULL>"},
-            {"768", "1.0", "25.0", "<NULL>", "<NULL>", "<NULL>"},
+            {"768", "1.0", "0.25", "<NULL>", "<NULL>", "<NULL>"},
             {"1024", "<NULL>", "<NULL>", "<NULL>", "0", "<NULL>"}}));
     EXPECT_EQ(
         Query(database, "SELECT field_name,unit FROM FieldUnitMap ORDER BY field_name"),
         (Rows{
             {"active_threads", "count"},
             {"address", "<NULL>"},
-            {"avg_cache_line_utilization", "%"},
+            {"avg_cache_line_utilization", "<NULL>"},
             {"avg_cache_lines_num", "count"},
             {"instructions_executed", "count"},
             {"ub_bank_conflict", "count"}}));

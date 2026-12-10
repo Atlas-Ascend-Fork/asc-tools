@@ -376,6 +376,8 @@ def case_kernel_selection() -> None:
             hit,
             verdict_exit,
         ) in cases:
+            if hit is not None:
+                hit /= 100
             folder = root / name
             folder.mkdir()
 
@@ -494,6 +496,20 @@ def case_kernel_selection() -> None:
                         "target_A" in missing.get("op_info", ""),
                     )
             for source in ("msprof", "npu-compute"):
+                if source == "npu-compute":
+                    write_csv(
+                        "L2Cache.csv",
+                        ["Op Name", "aiv_read_hit_rate"],
+                        [
+                            {
+                                "Op Name": kernel,
+                                "aiv_read_hit_rate": 0.21
+                                if kernel == "target_A"
+                                else 0.91,
+                            }
+                            for kernel in (metric_names or ["target_A"])
+                        ],
+                    )
                 bridge_path = folder / f"bridge-{source}.json"
                 bridge = subprocess.run(
                     [

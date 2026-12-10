@@ -50,7 +50,7 @@
 | `PipeUtilization` | `aiv_mte3_active_bw(GB/s)` | 未提供所需 DBI 数据 |
 | `Memory` | `aiv_ub_to_gm_bw(GB/s)` | 未提供所需 DBI 数据 |
 | `Memory` | `UB_to_GM_datas(KB)` | 未提供所需 DBI 数据 |
-| `Memory` | `UB_to_GM_bw_usage_rate(%)` | 未提供所需 DBI 数据 |
+| `Memory` | `UB_to_GM_bw_usage_rate` | 未提供所需 DBI 数据 |
 | `MemoryUB` | `aiv_ub_read_bw_gm(GB/s)` | 未提供所需 DBI 数据 |
 
 ## 分析原则

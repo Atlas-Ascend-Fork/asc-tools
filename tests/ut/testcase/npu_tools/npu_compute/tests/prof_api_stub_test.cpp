@@ -38,6 +38,25 @@ std::int32_t CaptureRawData(MsprofRawData* rawData)
 
 } // namespace
 
+TEST(NpuComputeProfApiStub, RejectsConfigWithTooManyAttributes)
+{
+    MsprofConfigAttr attrs[MSPROF_CONFIG_ATTR_MAX_NUM + 1]{};
+    MsprofConfig config{};
+    config.configInfo.attrs = attrs;
+    config.configInfo.numAttrs = std::size(attrs);
+    EXPECT_NE(MsprofStart(8, &config, sizeof(config)), 0);
+
+    config.configInfo.numAttrs = MSPROF_CONFIG_ATTR_MAX_NUM;
+    EXPECT_EQ(MsprofStart(8, &config, sizeof(config)), 0);
+}
+
+TEST(NpuComputeProfApiStub, RejectsNonzeroAttributeCountWithNullArray)
+{
+    MsprofConfig config{};
+    config.configInfo.numAttrs = 1;
+    EXPECT_NE(MsprofStart(8, &config, sizeof(config)), 0);
+}
+
 TEST(NpuComputeProfApiStub, EmitsConfiguredDataAndClearsCallbackOnReset)
 {
     ProfApiReset();

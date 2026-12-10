@@ -44,7 +44,7 @@
 
 输出（opstune.facts-bridge/1.1）：
   { "source_tool": "msprof|npu-compute",
-    "scalar_str": "l2_hit_rate=96.1,icache_miss_rate=1.2,...",
+    "scalar_str": "l2_hit_rate=0.961,icache_miss_rate=0.012,...",
     "scalars": {...}, "sources": {指标: 文件路径+通道注记},
     "pcsampling": {...top_stall 分布...} | null,
     "missing": [提取失败的指标与原因] }
@@ -68,19 +68,31 @@ ICACHE_COLS = [
     "icache_miss_rate",
     "ICacheMissRate(%)",
 ]
+ICACHE_COLS_NPUCOMPUTE = ["aic_icache_miss_rate", "aiv_icache_miss_rate"]
 L2_HIT_COLS = [
     "aiv_total_hit_rate(%)",
     "aic_total_hit_rate(%)",
     "ai_total_hit_rate(%)",
     "total_hit_rate(%)",
     "l2_hit_rate",
+    "aiv_read_hit_rate(%)",
+    "aic_read_hit_rate(%)",
 ]
+ICACHE_PERCENT_COLS = ("ICacheMissRate(%)",)
+L2_HIT_PERCENT_COLS = (
+    "aiv_total_hit_rate(%)",
+    "aic_total_hit_rate(%)",
+    "ai_total_hit_rate(%)",
+    "total_hit_rate(%)",
+    "aiv_read_hit_rate(%)",
+    "aic_read_hit_rate(%)",
+)
 # npu-compute L2Cache 列形态（真实 .npu-rep 实测）：只有 read/write 分项 hit_rate，
 # 无 total——按读命中率口径补位（npu-compute 官方 csv_reader 列集核验），
 # sources 注记口径防混比
 L2_HIT_COLS_NPUCOMPUTE = [
-    "aiv_read_hit_rate(%)",
-    "aic_read_hit_rate(%)",
+    "aiv_read_hit_rate",
+    "aic_read_hit_rate",
 ]
 VEC_FP32_COLS = ["aiv_vec_fp32_ratio", "ai_vec_fp32_ratio", "vec_fp32_ratio"]
 VEC_CFLT_COLS = [
@@ -113,16 +125,20 @@ OPBI_TASK_COLS = ["Task Duration(us)", "Task Duration"]
 OPBI_BLOCKDIM_COLS = ["Block Dim", "BlockDim", "Block DimNum"]
 
 
-def _first_float(row: dict, cols: list[str]):
-    """按候选列序取首个可解析 float；兼容 0~1 比例与百分数（仅 ratio 类调用方处理）。"""
+def _first_float(row: dict, cols: list[str], *, percent_cols: tuple[str, ...] = ()):
+    """按候选列序取首个可解析值，将指定的百分数列转为比值。"""
     for col in cols:
-        v = row.get(col)
-        if v is None or str(v).strip() in ("", "N/A", "NA", "-", "None"):
+        raw = row.get(col)
+        if raw is None:
             continue
+        text = str(raw).strip()
         try:
-            return float(str(v).strip().replace("%", ""))
+            value = float(text.replace("%", ""))
         except ValueError:
             continue
+        if col in percent_cols:
+            return value / 100
+        return value
     return None
 
 
@@ -243,19 +259,14 @@ def db_column_mean(
             present = [c for c in cols if c in actual]
             if not present:
                 return None, None
-            if len(present) == 1:
-                col = present[0]
-                v = db.execute(
-                    f'SELECT AVG("{col}") FROM "{table}" WHERE "{col}" IS NOT NULL'
-                ).fetchone()[0]
-                hit = col
-            else:
-                coalesce = ", ".join(f'"{c}"' for c in present)
-                v = db.execute(
-                    f"SELECT AVG(COALESCE({coalesce})) FROM"
-                    f' "{table}" WHERE COALESCE({coalesce}) IS NOT NULL'
-                ).fetchone()[0]
-                hit = "+".join(present)
+            expressions = [f'"{col}"' for col in present]
+            value = (
+                expressions[0]
+                if len(expressions) == 1
+                else f"COALESCE({', '.join(expressions)})"
+            )
+            v = db.execute(f'SELECT AVG({value}) FROM "{table}"').fetchone()[0]
+            hit = "+".join(present)
             if v is not None:
                 return float(v), hit
             return None, None
@@ -483,13 +494,24 @@ def csv_missing_reason(
 
 
 def extract_from_csv(
-    csv_path: Path, cols: list[str], kernel_name: str | None, agg: str = "mean"
+    csv_path: Path,
+    cols: list[str],
+    kernel_name: str | None,
+    agg: str = "mean",
+    *,
+    percent_cols: tuple[str, ...] = (),
 ) -> tuple[float | None, int]:
     """从 CSV 提取候选列聚合值；显式 kernel 对有名称的单/多 kernel CSV 均生效。"""
     rows = select_csv_rows(_load_rows(csv_path), kernel_name)
     if not rows:
         return None, 0
-    vals = [v for v in (_first_float(r, cols) for r in rows) if v is not None]
+    vals = [
+        value
+        for value in (
+            _first_float(row, cols, percent_cols=percent_cols) for row in rows
+        )
+        if value is not None
+    ]
     if not vals:
         return None, 0
     if agg == "max":
@@ -652,6 +674,7 @@ def main() -> int:
     scalars: dict[str, float] = {}
     sources: dict[str, str] = {}
     missing: list[dict] = []
+    ratio_rate_fields = {"icache_miss_rate", "l2_hit_rate"}
 
     def bridge_db_first(
         table: str,
@@ -674,7 +697,7 @@ def main() -> int:
                 if transform:
                     v = transform(v)
                 if v is not None:
-                    scalars[name] = round(v, 2)
+                    scalars[name] = round(v, 6 if name in ratio_rate_fields else 2)
                     sources[name] = f"{npu_db_path}::{table}.{col}{note_db or ''}"
                     return
         # CSV 补位（DB 无该表/该列/被 --no-db 禁用）
@@ -684,7 +707,7 @@ def main() -> int:
                 if transform:
                     val = transform(val)
                 if val is not None:
-                    scalars[name] = round(val, 2)
+                    scalars[name] = round(val, 6 if name in ratio_rate_fields else 2)
                     sources[name] = f"{csv_path}{note_csv or ''}"
                     return
         missing.append(
@@ -705,6 +728,8 @@ def main() -> int:
         name: str,
         agg: str = "mean",
         transform=None,
+        *,
+        percent_cols: tuple[str, ...] = (),
     ):
         """提取一个标量；失败记 missing（补采闭环 skipped[].missing 的真源）。"""
         if metric_csv is None or not Path(metric_csv).exists():
@@ -712,7 +737,9 @@ def main() -> int:
                 {"metric": name, "reason": f"artifact missing ({metric_csv})"}
             )
             return
-        val, n = extract_from_csv(Path(metric_csv), cols, args.kernel_name, agg)
+        val, _ = extract_from_csv(
+            Path(metric_csv), cols, args.kernel_name, agg, percent_cols=percent_cols
+        )
         if val is None:
             missing.append(
                 {
@@ -735,7 +762,7 @@ def main() -> int:
                     }
                 )
                 return
-        scalars[name] = round(val, 2)
+        scalars[name] = round(val, 6 if name in ratio_rate_fields else 2)
         sources[name] = str(metric_csv)
 
     # ---- L0：icache_miss_rate / l2_hit_rate ----
@@ -755,16 +782,16 @@ def main() -> int:
         # npu-compute L2Cache 无 total hit_rate 列——read 口径补位（列集真源核验）。
         bridge_db_first(
             "PipeUtilization",
-            ICACHE_COLS,
+            ICACHE_COLS_NPUCOMPUTE,
             pipe_csv,
-            ICACHE_COLS,
+            ICACHE_COLS_NPUCOMPUTE,
             "icache_miss_rate",
         )
         bridge_db_first(
             "L2Cache",
-            [c.replace("(%)", "") for c in L2_HIT_COLS + L2_HIT_COLS_NPUCOMPUTE],
+            L2_HIT_COLS_NPUCOMPUTE,
             l2c_csv,
-            L2_HIT_COLS + L2_HIT_COLS_NPUCOMPUTE,
+            L2_HIT_COLS_NPUCOMPUTE,
             "l2_hit_rate",
             note_csv=" (read_hit_rate caliber fallback when npu-compute has no total column)",
         )
@@ -892,8 +919,10 @@ def main() -> int:
                     }
                 )
     else:
-        bridge(pipe_csv, ICACHE_COLS, "icache_miss_rate")
-        bridge(l2c_csv, L2_HIT_COLS, "l2_hit_rate")
+        bridge(
+            pipe_csv, ICACHE_COLS, "icache_miss_rate", percent_cols=ICACHE_PERCENT_COLS
+        )
+        bridge(l2c_csv, L2_HIT_COLS, "l2_hit_rate", percent_cols=L2_HIT_PERCENT_COLS)
         bridge(arith_csv, VEC_FP32_COLS, "vec_fp32_ratio")  # 0~1 比例 → 百分数
         if "vec_fp32_ratio" in scalars and scalars["vec_fp32_ratio"] <= 1.5:
             scalars["vec_fp32_ratio"] = round(scalars["vec_fp32_ratio"] * 100, 2)

@@ -71,10 +71,12 @@ void WriteRows(Database& db, const std::map<uint64_t, aclptiSourceCounterRow>& r
     for (const auto& [address, row] : rows) {
         BindCount(db, statement.get(), kAddressColumn, address);
         if (row.memorySampleCount != 0) {
+            constexpr double kPercentScale = 100.0;
             db.Check(
                 api.bindDouble(statement.get(), kAverageCacheLinesColumn, row.cacheLinesTotal / row.memorySampleCount));
             db.Check(api.bindDouble(
-                statement.get(), kAverageUtilizationColumn, row.cacheLineUtilizationTotal / row.memorySampleCount));
+                statement.get(), kAverageUtilizationColumn,
+                row.cacheLineUtilizationTotal / row.memorySampleCount / kPercentScale));
         } else {
             db.Check(api.bindNull(statement.get(), kAverageCacheLinesColumn));
             db.Check(api.bindNull(statement.get(), kAverageUtilizationColumn));
@@ -107,7 +109,7 @@ bool WriteSourceCounterSqlite(
         db.Exec("CREATE TABLE IF NOT EXISTS FieldUnitMap(field_name TEXT PRIMARY KEY, unit TEXT)");
         db.Exec("INSERT OR IGNORE INTO FieldUnitMap(field_name, unit) VALUES "
                 "('address', NULL), ('avg_cache_lines_num', 'count'), "
-                "('avg_cache_line_utilization', '%'), ('ub_bank_conflict', 'count'), "
+                "('avg_cache_line_utilization', NULL), ('ub_bank_conflict', 'count'), "
                 "('instructions_executed', 'count'), ('active_threads', 'count')");
         WriteRows(db, rows);
         db.Exec("COMMIT");
