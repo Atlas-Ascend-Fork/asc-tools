@@ -372,7 +372,7 @@ When multiple collection processes connect, each process's files follow the stru
 - The tool currently supports Ascend 950PR and 950DT series products only.
 - Operators must be written in Ascend C.
 - You can invoke operators through `<<<>>>` or `aclnn`.
-- The target program must have execute permission, can be an executable or a script, and must run independently without `npu-compute`.
+- The target program must have execute permission, can be an executable or a script, and must run correctly without `npu-compute`.
 - The target program and any scripts it starts must avoid invoking `npu-compute` again. If the tool detects nested collection, it stops collection and produces no report.
 
 ### kernel mode constraints
@@ -398,7 +398,8 @@ Each collection command profiles one Kernel in one process. The target program m
 - The `PmSampling` Section helps analyze stalls in SIMT instructions during operator execution. Hardware sampling is periodic. If the SIMT code in an operator runs for too short a time, it may finish between sampling instants, leaving no valid samples and an empty `PcSampling` table. The tool retains successful results from other Sections.
 - The `SourceCounter` Section collects SIMT UB bank conflicts only when SIMT threads use `__ubuf__` pointers to read or write UB data shared by a thread block directly. For SIMD VF, these metrics cover recognized vector UB accesses that use `asc_load` to read UB data into vector registers or `asc_store` to write vector register data back to UB.
 - To collect predefined and custom AIV timing markers with the `Communication` Section, compile the operator with `-DASCENDC_TIME_STAMP_ON` so that `AscendC::PrintTimeStamp` reports device timestamps.
-- When collecting the `Pipeline` Section or the `PmSampling` Section for a SIMT operator, `noinline` `__aicore__` functions are not supported, including `printf` and `asc_dump`.
+- When collecting the `Pipeline` Section or the `PmSampling` Section for a SIMT operator, the operator does not support non-inline subfunctions such as `printf` and `asc_dump`.
+- To collect performance data with the `Pipeline` or `PmSampling` Section, compile the operator with `-fno-jump-tables`. Without this option, the instrumented operator may run incorrectly and cause data collection to fail.
 
 ## Key Features
 

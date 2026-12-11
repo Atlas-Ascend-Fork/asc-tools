@@ -24,8 +24,6 @@ constexpr int MAX_BIU_GROUP_ID = 5;
 constexpr int BIU_PERF_AIV0_DATA_TYPE = 10;
 constexpr int BIU_PERF_AIV1_DATA_TYPE = 11;
 
-constexpr size_t MAX_BIU_REPLAY_BYTES = 64U * 1024U * 1024U;
-
 // Core identity comes from RawDataType, never from blockId or BIU word contents.
 std::optional<aclptiBiuCoreKind> BiuCoreKind(RawDataType type)
 {
@@ -41,7 +39,7 @@ std::optional<aclptiBiuCoreKind> BiuCoreKind(RawDataType type)
     return std::nullopt;
 }
 
-size_t RawRecordSize(const MsprofRawData* raw, std::optional<aclptiBiuCoreKind> core)
+size_t RawRecordSize(const MsprofRawData* raw)
 {
     if (raw == nullptr) {
         return 0;
@@ -52,7 +50,7 @@ size_t RawRecordSize(const MsprofRawData* raw, std::optional<aclptiBiuCoreKind> 
         case PMU_DATA_TYPE:
             return PMU_RECORD_BYTES;
         default:
-            return core ? sizeof(uint32_t) : 1;
+            return 1; // BIU and PC sampling are byte streams at the callback boundary.
     }
 }
 
@@ -69,6 +67,16 @@ bool IsPrimaryPayload(ReplayKind kind, RawDataType type, bool biu)
         default:
             return false;
     }
+}
+
+void WarnBiuDiscontinuity(const MsprofRawData& raw, uint64_t replayId, const aclptiPipelineKey& key, size_t expected)
+{
+    ASCTOOL_WARNING(
+        "[aclpti-data] BIU offset discontinuity: replay=%llu device=%d group=%u core=%u "
+        "expected_offset=%zu actual_offset=%zu chunk_size=%zu last=%d; retained for resynchronization",
+        static_cast<unsigned long long>(replayId), raw.deviceId, static_cast<unsigned int>(key.groupId),
+        static_cast<unsigned int>(key.coreKind), expected, raw.offset, raw.chunkSize,
+        static_cast<int>(raw.isLastChunk));
 }
 
 } // namespace
@@ -90,16 +98,13 @@ bool DataProcessor::ActiveReplay::HasOpenPacket() const
 
 aclptiResult DataProcessor::ReceiveDataChunk(const MsprofRawData& raw, std::optional<aclptiBiuCoreKind> core)
 {
-    // ReceiveRawData already validates payload type, size/alignment and device identity.
+    // ReceiveRawData validates the chunk bounds, record type and device before handing off its bytes.
     auto& replay = *active_;
     aclptiPipelineKey key{};
     ReceiveState* state = nullptr;
     if (core) {
-        if (raw.chunkModule < 0 || raw.chunkModule > MAX_BIU_GROUP_ID || raw.offset % sizeof(uint32_t) != 0) {
+        if (raw.chunkModule < 0 || raw.chunkModule > MAX_BIU_GROUP_ID) {
             return ACLPTI_ERROR_INVALID_RAW_DATA;
-        }
-        if (replay.stats.acceptedBytes > MAX_BIU_REPLAY_BYTES - raw.chunkSize) {
-            return ACLPTI_ERROR_OUT_OF_MEMORY;
         }
         key = {static_cast<uint8_t>(raw.chunkModule), *core};
         state = &replay.biuChannels[key];
@@ -108,20 +113,27 @@ aclptiResult DataProcessor::ReceiveDataChunk(const MsprofRawData& raw, std::opti
     }
     // BIU continuity is tracked independently for each (groupId, coreKind).
     const auto expected = state->packetOpen ? state->expectedOffset : 0;
-    if (raw.offset != expected) {
+    const bool discontinuity = raw.offset != expected;
+    if (discontinuity && !core) {
         return ACLPTI_ERROR_INVALID_RAW_DATA;
+    }
+    if (replay.stats.acceptedBytes > std::numeric_limits<uint64_t>::max() - raw.chunkSize) {
+        return ACLPTI_ERROR_OUT_OF_MEMORY;
     }
     DataItem item;
     item.replayId = replay.info.replayId;
     const auto* bytes = reinterpret_cast<const uint8_t*>(raw.chunk);
     if (core) {
-        item.payload = BiuChunk{key, std::vector<uint8_t>(bytes, bytes + raw.chunkSize)};
+        item.payload = BiuChunk{key, std::vector<uint8_t>(bytes, bytes + raw.chunkSize), discontinuity};
     } else {
         item.payload = aclptiRawDataChunk{replay.info.replayId, raw.deviceId,    raw.chunkModule,
                                           raw.offset,           raw.isLastChunk, {bytes, bytes + raw.chunkSize}};
     }
     if (!Submit(std::move(item))) {
         return ACLPTI_ERROR_INVALID_STATE;
+    }
+    if (discontinuity) {
+        WarnBiuDiscontinuity(raw, replay.info.replayId, key, expected);
     }
     // Commit reception state only after the payload has been accepted by the queue.
     replay.deviceId = raw.deviceId;
@@ -202,7 +214,7 @@ aclptiResult DataProcessor::ReceiveFixedRecords(const MsprofRawData& raw, size_t
 aclptiResult DataProcessor::ReceiveRawData(const MsprofRawData* raw)
 {
     const auto core = raw == nullptr ? std::nullopt : BiuCoreKind(raw->type);
-    const size_t recordSize = RawRecordSize(raw, core);
+    const size_t recordSize = RawRecordSize(raw);
     const bool kernelPrimary =
         raw != nullptr && (core.has_value() || raw->type == PMU_DATA_TYPE || raw->type == PC_SAMPLING_DATA_TYPE);
     const bool boundsValid = raw != nullptr && raw->chunkSize != 0 && raw->chunkSize <= sizeof(raw->chunk) &&

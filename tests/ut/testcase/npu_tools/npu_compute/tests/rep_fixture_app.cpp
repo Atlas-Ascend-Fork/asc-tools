@@ -11,7 +11,9 @@
 #include "compute/ipc/npu_compute_uds_server.h"
 #include "pm_sampling/pm_sampling_sqlite_writer.h"
 
+#include <array>
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,6 +42,27 @@ constexpr std::string_view kL2CacheCsv = "block_id,hit_rate\n0,99\n";
 constexpr std::string_view kSummary = "{\"category\":\"PipeUtilization\"}\n{\"category\":\"OpInfoSummary\"}\n";
 constexpr std::string_view kSamplingSummary =
     "{\"category\":\"PerformanceHints\",\"hints\":[]}\n{\"category\":\"OpInfoSummary\"}\n";
+
+std::string PartialBiuData()
+{
+    constexpr std::array<uint32_t, 8> words{0xe00003e8U, 0xe0000000U, 0xe0000000U, 0xe0000000U,
+                                            0xf0000000U, 0xf001000aU, 0xf0000014U, 0xf0010004U};
+    std::string result;
+    for (unsigned int channel = 0; channel < 2; ++channel) {
+        const size_t bytes = (words.size() + (channel == 0 ? 1U : 0U)) * sizeof(uint32_t);
+        result.push_back(static_cast<char>(bytes));
+        result.push_back('\0');
+        for (const auto word : words) {
+            for (unsigned int shift = 0; shift < 32U; shift += 8U) {
+                result.push_back(static_cast<char>((word >> shift) & 0xffU));
+            }
+        }
+        if (channel == 0) {
+            result.append("\0\0\0\x70", sizeof(uint32_t));
+        }
+    }
+    return result;
+}
 
 std::string SamplingDatabase()
 {
@@ -277,7 +300,12 @@ int main(int argc, char** argv)
                     continue;
                 }
                 if (section == "Pipeline") {
-                    if (mode == "cli-echo" || mode == "missing-warp" || mode.rfind("pm-sampling", 0) == 0) {
+                    if (mode == "partial-biu") {
+                        publish(
+                            ".biu-staging/process-uds/manifest.json",
+                            R"({"version":1,"state":"complete","status":0,"fragments":[{"resultSequence":"0","replayId":"0","deviceId":0,"file":"result-0.bin","biuRaw":{"syscntFrequencyHz":1000000000,"aicFrequencyHz":1000000000,"aivFrequencyHz":1000000000,"channels":[{"groupId":0,"coreKind":0,"bytes":"36","fragmentCount":"1"},{"groupId":0,"coreKind":1,"bytes":"32","fragmentCount":"1"}]}}]})");
+                        publish(".biu-staging/process-uds/result-0.bin", PartialBiuData());
+                    } else if (mode == "cli-echo" || mode == "missing-warp" || mode.rfind("pm-sampling", 0) == 0) {
                         publish(
                             ".biu-staging/process-uds/manifest.json",
                             R"({"version":1,"state":"complete","status":0,"fragments":[{"resultSequence":"0","replayId":"0","deviceId":0,"file":"result-0.json","eventCount":"1"}]})");

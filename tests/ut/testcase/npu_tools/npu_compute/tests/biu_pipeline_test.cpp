@@ -60,7 +60,7 @@ uint32_t StampWord(uint32_t value) { return 0xe0000000U | value; }
 
 TEST(NpuComputeBiuPipeline, ParseIntervals)
 {
-    aclptiPipelineData replay;
+    npucompute::BiuPipelineReplay replay;
     replay.deviceId = 0;
     replay.format = aclptiBiuFormat::Chip6;
     replay.channels[{0, aclptiBiuCoreKind::Aic}] = TraceWords(1000, 4, 15);
@@ -97,9 +97,34 @@ TEST(NpuComputeBiuPipeline, ParseIntervals)
     ASSERT_TRUE(stats.intervalCount == 2);
 }
 
+TEST(NpuComputeBiuPipeline, ParsesReplayLargerThan64MiB)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    auto& words = replay.channels[{0, aclptiBiuCoreKind::Aic}];
+    words = TraceWords(1000, 4, 15);
+    constexpr size_t payloadBytes = 64U * 1024U * 1024U + sizeof(uint32_t);
+    words.resize(payloadBytes / sizeof(uint32_t), 0xddddddddU);
+
+    const npucompute::BiuClockConfig clocks{1e9, 1e9, 1e9, "unit-test"};
+    npucompute::BiuParseStats stats;
+    size_t scalarEvents = 0;
+    const auto status = npucompute::ParsePipelineReplay(
+        1, replay, clocks,
+        [&scalarEvents](const auto& event) {
+            scalarEvents += !event.isDfx && event.pipe == npucompute::BiuPipe::Scalar;
+            return ACLPTI_SUCCESS;
+        },
+        &stats);
+    EXPECT_EQ(status, ACLPTI_SUCCESS);
+    EXPECT_EQ(stats.payloadBytes, payloadBytes);
+    EXPECT_EQ(scalarEvents, 1U);
+}
+
 TEST(NpuComputeBiuPipeline, IncompleteIntervalsAreSkipped)
 {
-    aclptiPipelineData replay;
+    npucompute::BiuPipelineReplay replay;
     replay.deviceId = 0;
     replay.format = aclptiBiuFormat::Chip6;
     // vector_add: unknown initial SCALAR start, complete MTE2, unclosed SCALAR tail.
@@ -130,9 +155,337 @@ TEST(NpuComputeBiuPipeline, IncompleteIntervalsAreSkipped)
     ASSERT_TRUE(stats.incompleteIntervalCount == 1);
 }
 
+TEST(NpuComputeBiuPipeline, KeepsValidEventsBeforeBadChannelDataAndContinuesOtherChannels)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    replay.channels[{0, aclptiBiuCoreKind::Aic}] = TraceWords(1000, 1, 10);
+    auto& damaged = replay.channels[{0, aclptiBiuCoreKind::Aiv0}];
+    damaged = TraceWords(1100, 2, 11);
+    damaged.push_back(0x70000000U);
+    const auto afterError = TraceWords(1200, 9, 12);
+    damaged.insert(damaged.end(), afterError.begin(), afterError.end());
+    replay.channels[{0, aclptiBiuCoreKind::Aiv1}] = TraceWords(1300, 3, 13);
+
+    const npucompute::BiuClockConfig clocks{1e9, 1e9, 1e9, "unit-test"};
+    npucompute::BiuParseStats stats;
+    std::vector<npucompute::BiuTraceEvent> events;
+    const auto status = npucompute::ParsePipelineReplay(
+        7, replay, clocks,
+        [&events](const auto& event) {
+            events.push_back(event);
+            return ACLPTI_SUCCESS;
+        },
+        &stats);
+    ASSERT_EQ(status, ACLPTI_SUCCESS);
+    std::vector<uint16_t> scalarBlocks;
+    for (const auto& event : events) {
+        if (!event.isDfx && event.pipe == npucompute::BiuPipe::Scalar) {
+            scalarBlocks.push_back(event.blockId);
+        }
+    }
+    EXPECT_EQ(scalarBlocks, (std::vector<uint16_t>{1, 2, 3}));
+    EXPECT_EQ(stats.invalidRecordCount, 1U);
+    ASSERT_EQ(stats.channelFailures.size(), 1U);
+    EXPECT_EQ(stats.channelFailures.front().key.groupId, 0U);
+    EXPECT_EQ(stats.channelFailures.front().key.coreKind, aclptiBiuCoreKind::Aiv0);
+    EXPECT_EQ(stats.channelFailures.front().status, ACLPTI_ERROR_DECODE);
+    EXPECT_EQ(stats.channelFailures.front().wordOffset, 10U);
+    EXPECT_GT(stats.channelFailures.front().retainedEvents, 0U);
+}
+
+TEST(NpuComputeBiuPipeline, KeepsValidPrefixWhenOnlyChannelHasDecodeError)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    auto& words = replay.channels[{0, aclptiBiuCoreKind::Aic}];
+    words = TraceWords(1000, 4, 15);
+    words.push_back(0x70000000U);
+    const npucompute::BiuClockConfig clocks{1e9, 1e9, 1e9, "unit-test"};
+    npucompute::BiuParseStats stats;
+    std::vector<npucompute::BiuTraceEvent> events;
+    const auto status = npucompute::ParsePipelineReplay(
+        7, replay, clocks,
+        [&events](const auto& event) {
+            events.push_back(event);
+            return ACLPTI_SUCCESS;
+        },
+        &stats);
+    EXPECT_EQ(status, ACLPTI_SUCCESS);
+    EXPECT_NE(
+        std::find_if(
+            events.begin(), events.end(),
+            [](const auto& event) {
+                return event.blockId == 4 && event.pipe == npucompute::BiuPipe::Scalar && !event.isDfx;
+            }),
+        events.end());
+    EXPECT_EQ(stats.invalidRecordCount, 1U);
+    ASSERT_EQ(stats.channelFailures.size(), 1U);
+    EXPECT_EQ(stats.channelFailures.front().key.coreKind, aclptiBiuCoreKind::Aic);
+    EXPECT_EQ(stats.channelFailures.front().status, ACLPTI_ERROR_DECODE);
+    EXPECT_EQ(stats.channelFailures.front().wordOffset, 10U);
+    EXPECT_GT(stats.channelFailures.front().retainedEvents, 0U);
+}
+
+TEST(NpuComputeBiuPipeline, FindsOriginInHealthyChannelAfterFirstChannelFails)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    replay.channels[{0, aclptiBiuCoreKind::Aic}] = {0x70000000U};
+    replay.channels[{0, aclptiBiuCoreKind::Aiv0}] = TraceWords(1000, 8, 15);
+    const npucompute::BiuClockConfig clocks{1e9, 1e9, 1e9, "unit-test"};
+    npucompute::BiuParseStats stats;
+    std::vector<npucompute::BiuTraceEvent> events;
+    ASSERT_EQ(
+        npucompute::ParsePipelineReplay(
+            7, replay, clocks,
+            [&events](const auto& event) {
+                events.push_back(event);
+                return ACLPTI_SUCCESS;
+            },
+            &stats),
+        ACLPTI_SUCCESS);
+    ASSERT_EQ(stats.channelFailures.size(), 1U);
+    EXPECT_EQ(stats.channelFailures.front().status, ACLPTI_ERROR_DECODE);
+    EXPECT_EQ(stats.channelFailures.front().wordOffset, 0U);
+    EXPECT_EQ(stats.channelFailures.front().retainedEvents, 0U);
+    EXPECT_NE(
+        std::find_if(
+            events.begin(), events.end(), [](const auto& event) { return event.blockId == 8 && !event.isDfx; }),
+        events.end());
+}
+
+TEST(NpuComputeBiuPipeline, KeepsEventsWhenFinalTimestampIsTruncated)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    auto& words = replay.channels[{0, aclptiBiuCoreKind::Aic}];
+    words = TraceWords(1000, 4, 15);
+    words.push_back(Stamp(2000));
+    words.push_back(Stamp(0));
+    const npucompute::BiuClockConfig clocks{1e9, 1e9, 1e9, "unit-test"};
+    npucompute::BiuParseStats stats;
+    std::vector<npucompute::BiuTraceEvent> events;
+    ASSERT_EQ(
+        npucompute::ParsePipelineReplay(
+            7, replay, clocks,
+            [&events](const auto& event) {
+                events.push_back(event);
+                return ACLPTI_SUCCESS;
+            },
+            &stats),
+        ACLPTI_SUCCESS);
+    ASSERT_EQ(stats.channelFailures.size(), 1U);
+    EXPECT_EQ(stats.channelFailures.front().status, ACLPTI_ERROR_TRACE_INCOMPLETE);
+    EXPECT_EQ(stats.channelFailures.front().wordOffset, words.size());
+    EXPECT_NE(
+        std::find_if(
+            events.begin(), events.end(), [](const auto& event) { return event.blockId == 4 && !event.isDfx; }),
+        events.end());
+}
+
+TEST(NpuComputeBiuPipeline, KeepsPrefixAfterErrorFoundDuringEventAssembly)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    auto& words = replay.channels[{0, aclptiBiuCoreKind::Aic}];
+    words = TraceWords(1000, 4, 15);
+    words.push_back(0xf0000000U); // A pipe word after the end marker has no timestamp anchor.
+    replay.channels[{0, aclptiBiuCoreKind::Aiv0}] = TraceWords(1100, 8, 15);
+    const npucompute::BiuClockConfig clocks{1e9, 1e9, 1e9, "unit-test"};
+    npucompute::BiuParseStats stats;
+    std::vector<npucompute::BiuTraceEvent> events;
+    ASSERT_EQ(
+        npucompute::ParsePipelineReplay(
+            7, replay, clocks,
+            [&events](const auto& event) {
+                events.push_back(event);
+                return ACLPTI_SUCCESS;
+            },
+            &stats),
+        ACLPTI_SUCCESS);
+    ASSERT_EQ(stats.channelFailures.size(), 1U);
+    EXPECT_EQ(stats.channelFailures.front().status, ACLPTI_ERROR_ASSEMBLE);
+    EXPECT_EQ(stats.channelFailures.front().wordOffset, 10U);
+    for (uint16_t block : {4, 8}) {
+        EXPECT_NE(
+            std::find_if(
+                events.begin(), events.end(),
+                [block](const auto& event) { return event.blockId == block && !event.isDfx; }),
+            events.end());
+    }
+}
+
+TEST(NpuComputeBiuPipeline, KeepsUsableChannelsWhenOneCoreClockIsInvalid)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    replay.channels[{0, aclptiBiuCoreKind::Aic}] = TraceWords(1000, 4, 15);
+    replay.channels[{0, aclptiBiuCoreKind::Aiv0}] = TraceWords(900, 8, 15);
+    const npucompute::BiuClockConfig clocks{1e9, 1e9, 0, "unit-test"};
+    npucompute::BiuParseStats stats;
+    std::vector<npucompute::BiuTraceEvent> events;
+    ASSERT_EQ(
+        npucompute::ParsePipelineReplay(
+            7, replay, clocks,
+            [&events](const auto& event) {
+                events.push_back(event);
+                return ACLPTI_SUCCESS;
+            },
+            &stats),
+        ACLPTI_SUCCESS);
+    ASSERT_EQ(stats.channelFailures.size(), 1U);
+    EXPECT_EQ(stats.channelFailures.front().key.coreKind, aclptiBiuCoreKind::Aiv0);
+    EXPECT_EQ(stats.channelFailures.front().status, ACLPTI_ERROR_RESULT_UNRELIABLE);
+    ASSERT_FALSE(events.empty());
+    EXPECT_EQ(events.front().blockId, 4U);
+    EXPECT_LT(events.front().startUs, 0.1);
+}
+
+TEST(NpuComputeBiuPipeline, ReportsOutputFailureAfterPartialDecode)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    auto& words = replay.channels[{0, aclptiBiuCoreKind::Aic}];
+    words = TraceWords(1000, 4, 15);
+    words.push_back(0x70000000U);
+    const npucompute::BiuClockConfig clocks{1e9, 1e9, 1e9, "unit-test"};
+    npucompute::BiuParseStats stats;
+    EXPECT_EQ(
+        npucompute::ParsePipelineReplay(
+            7, replay, clocks, [](const auto&) { return ACLPTI_ERROR_TRACE_WRITE; }, &stats),
+        ACLPTI_ERROR_TRACE_WRITE);
+    ASSERT_EQ(stats.channelFailures.size(), 1U);
+}
+
+TEST(NpuComputeBiuPipeline, ResumesOnlyAtOrderedAbsoluteStampAndDropsOpenIntervals)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    auto& words = replay.channels[{0, aclptiBiuCoreKind::Aic}];
+    words = {0xe0000064U,         0xe1000000U,         0xe2000000U,         0xe3000000U,          DfxWord(0, 0x401, 1),
+             EventWord(15, 0, 1), EventWord(15, 1, 1), 0x70000000U,         0xe0000010U,          0xe2000000U,
+             0xe1000000U,         0xe3000000U,         DfxWord(0, 7, 1),    0xe00000c8U,          0xe1000000U,
+             0xe2000000U,         0xe3000000U,         EventWord(15, 1, 1), DfxWord(0, 0xc01, 1), EventWord(15, 0, 1),
+             EventWord(15, 1, 1), EventWord(15, 0, 2)};
+    npucompute::BiuParseStats stats;
+    std::vector<npucompute::BiuTraceEvent> events;
+    ASSERT_EQ(
+        npucompute::ParsePipelineReplay(
+            1, replay, {1e6, 1e6, 1e6, "test"},
+            [&](const auto& event) {
+                events.push_back(event);
+                return ACLPTI_SUCCESS;
+            },
+            &stats),
+        ACLPTI_SUCCESS);
+    ASSERT_EQ(stats.channelFailures.size(), 1U);
+    EXPECT_EQ(stats.channelFailures.front().wordOffset, 7U);
+    EXPECT_EQ(stats.channelFailures.front().resumeWordOffset, 13U);
+    ASSERT_EQ(events.size(), 3U);
+    EXPECT_EQ(events[0].name, "MarkStamp1025");
+    EXPECT_EQ(events[1].name, "MarkStamp3073");
+    EXPECT_EQ(events[2].name, "SCALAR");
+    EXPECT_DOUBLE_EQ(events[2].startUs, 104.0);
+    EXPECT_DOUBLE_EQ(events[2].durationUs, 2.0);
+}
+
+TEST(NpuComputeBiuPipeline, FindsFirstTimeBaseAfterDamagedPrefix)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    replay.channels[{0, aclptiBiuCoreKind::Aic}] = {0x70000000U, 0xe0000001U, 0xe1000000U,
+                                                    0xe2000000U, 0xe3000000U, DfxWord(0, 7, 3)};
+    npucompute::BiuParseStats stats;
+    std::vector<npucompute::BiuTraceEvent> events;
+    ASSERT_EQ(
+        npucompute::ParsePipelineReplay(
+            1, replay, {1e6, 1e6, 1e6, "test"},
+            [&](const auto& event) {
+                events.push_back(event);
+                return ACLPTI_SUCCESS;
+            },
+            &stats),
+        ACLPTI_SUCCESS);
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_DOUBLE_EQ(events.front().startUs, 3.0);
+    ASSERT_EQ(stats.channelFailures.size(), 1U);
+    EXPECT_EQ(stats.channelFailures.front().resumeWordOffset, 1U);
+}
+
+TEST(NpuComputeBiuPipeline, TransportBoundaryCannotCompleteStampOrOpenIntervals)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    const aclptiPipelineKey key{0, aclptiBiuCoreKind::Aic};
+    replay.channels[key] = {0xe0000064U,         0xe1000000U,          0xe2000000U,          0xe3000000U,
+                            EventWord(15, 0, 1), EventWord(15, 1, 1),  DfxWord(0, 0x401, 1), 0xe0000010U,
+                            0xe1000000U,         0xe2000000U,          0xe3000000U,          DfxWord(0, 7, 1),
+                            0xe00000c8U,         0xe1000000U,          0xe2000000U,          0xe3000000U,
+                            EventWord(15, 1, 1), DfxWord(0, 0xc01, 1), EventWord(15, 0, 1),  EventWord(15, 1, 1),
+                            EventWord(15, 0, 2)};
+    replay.channelBreaks[key] = {8};
+    std::vector<npucompute::BiuTraceEvent> events;
+    npucompute::BiuParseStats stats;
+    ASSERT_EQ(
+        npucompute::ParsePipelineReplay(
+            1, replay, {1e6, 1e6, 1e6, "test"},
+            [&events](const auto& event) {
+                events.push_back(event);
+                return ACLPTI_SUCCESS;
+            },
+            &stats),
+        ACLPTI_SUCCESS);
+    ASSERT_EQ(events.size(), 3U);
+    EXPECT_EQ(events[0].name, "MarkStamp1025");
+    EXPECT_EQ(events[1].name, "MarkStamp3073");
+    EXPECT_EQ(events[2].name, "SCALAR");
+    EXPECT_DOUBLE_EQ(events[2].startUs, 104.0);
+    EXPECT_DOUBLE_EQ(events[2].durationUs, 2.0);
+    EXPECT_FALSE(stats.channelFailures.empty());
+}
+
+TEST(NpuComputeBiuPipeline, UsesRecoveredStampForReplayOriginAfterUnanchoredData)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    // The stray E word belongs to the damaged prefix, not the 4-word stamp at offset 2.
+    replay.channels[{0, aclptiBiuCoreKind::Aic}] = {0xf0000000U, 0xe4000000U, 0xe0000064U,     0xe1000000U,
+                                                    0xe2000000U, 0xe3000000U, DfxWord(0, 7, 1)};
+    npucompute::BiuParseStats stats;
+    std::vector<npucompute::BiuTraceEvent> events;
+    ASSERT_EQ(
+        npucompute::ParsePipelineReplay(
+            1, replay, {1e6, 1e6, 1e6, "test"},
+            [&events](const auto& event) {
+                events.push_back(event);
+                return ACLPTI_SUCCESS;
+            },
+            &stats),
+        ACLPTI_SUCCESS);
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events.front().name, "MarkStamp7");
+    EXPECT_DOUBLE_EQ(events.front().startUs, 1.0);
+    EXPECT_DOUBLE_EQ(events.front().durationUs, 1.0);
+    ASSERT_EQ(stats.channelFailures.size(), 1U);
+    EXPECT_EQ(stats.channelFailures.front().wordOffset, 0U);
+    EXPECT_EQ(stats.channelFailures.front().resumeWordOffset, 2U);
+}
+
 TEST(NpuComputeBiuPipeline, DecodeFailures)
 {
-    aclptiPipelineData replay;
+    npucompute::BiuPipelineReplay replay;
     replay.deviceId = 0;
     replay.format = aclptiBiuFormat::Chip6;
     replay.channels[{0, aclptiBiuCoreKind::Aic}] = {Stamp(1), Stamp(2)};
@@ -150,7 +503,7 @@ TEST(NpuComputeBiuPipeline, DecodeFailures)
 
 TEST(NpuComputeBiuPipeline, DfxEventsAndChip6Fixp)
 {
-    aclptiPipelineData replay;
+    npucompute::BiuPipelineReplay replay;
     replay.deviceId = 0;
     replay.format = aclptiBiuFormat::Chip6;
     auto words = std::vector<uint32_t>{StampWord(0), StampWord(0), StampWord(0), StampWord(0)};
@@ -224,7 +577,7 @@ TEST(NpuComputeBiuPipeline, DfxEventsAndChip6Fixp)
 
 TEST(NpuComputeBiuPipeline, IncompleteEndMarkSequenceKeepsDfxEvents)
 {
-    aclptiPipelineData replay;
+    npucompute::BiuPipelineReplay replay;
     replay.deviceId = 0;
     replay.format = aclptiBiuFormat::Chip6;
     auto words = std::vector<uint32_t>{StampWord(0), StampWord(0), StampWord(0), StampWord(0)};
@@ -261,7 +614,7 @@ TEST(NpuComputeBiuPipeline, IncompleteEndMarkSequenceKeepsDfxEvents)
 
 TEST(NpuComputeBiuPipeline, OnlyRequiresUsedCoreClock)
 {
-    aclptiPipelineData replay;
+    npucompute::BiuPipelineReplay replay;
     replay.deviceId = 0;
     replay.format = aclptiBiuFormat::Chip6;
     replay.channels[{0, aclptiBiuCoreKind::Aic}] = TraceWords(1000, 4, 15);

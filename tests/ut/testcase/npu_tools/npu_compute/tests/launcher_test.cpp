@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <boost/filesystem.hpp>
 #include <boost/system/error_code.hpp>
 #include <string>
@@ -497,6 +499,41 @@ TEST(NpuComputeLauncher, IncompleteResultPublishesPartialReport)
     ASSERT_TRUE(!HasCollectionDirectoryIn(workDirectory.Path()));
     ASSERT_TRUE(boost::filesystem::is_regular_file(output));
     ASSERT_TRUE(error.find("collection incomplete") != std::string::npos);
+}
+
+TEST(NpuComputeLauncher, PartialBiuErrorPublishesRawAndPackedReports)
+{
+    for (const bool noPack : {true, false}) {
+        SCOPED_TRACE(noPack);
+        TestDirectory workDirectory;
+        const ScopedCurrentDirectory currentDirectory(workDirectory.Path());
+        ASSERT_TRUE(currentDirectory.IsActive());
+        const auto output = noPack ? workDirectory.Path() : workDirectory.Path() / "result.npu-rep";
+        auto config = FixtureConfig(output, "partial-biu");
+        config.sections.push_back("Pipeline");
+        config.collect_pipeline = true;
+        config.no_pack = noPack;
+        std::string report;
+        std::string error;
+        ASSERT_EQ(LaunchTarget(config, &report, &error), 3);
+        EXPECT_NE(error.find("collection incomplete"), std::string::npos);
+        ASSERT_FALSE(report.empty());
+        std::string trace;
+        if (noPack) {
+            std::ifstream input((boost::filesystem::path(report) / "PipeTrace.json").string());
+            ASSERT_TRUE(input.is_open());
+            trace.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        } else {
+            std::vector<ImportedProfileEntry> results;
+            ASSERT_TRUE(ReadImportedProfileResults(report, &results, &error)) << error;
+            const auto traceEntry = std::find_if(
+                results.begin(), results.end(), [](const auto& result) { return result.name == "PipeTrace.json"; });
+            ASSERT_NE(traceEntry, results.end());
+            trace.assign(traceEntry->payload.begin(), traceEntry->payload.end());
+        }
+        EXPECT_NE(trace.find("group0.cubecore"), std::string::npos);
+        EXPECT_NE(trace.find("group0.veccore0"), std::string::npos);
+    }
 }
 
 TEST(NpuComputeLauncher, MissingWarpPreservesSuccessfulReports)

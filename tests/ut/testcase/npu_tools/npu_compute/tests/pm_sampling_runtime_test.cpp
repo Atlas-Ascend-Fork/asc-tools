@@ -310,8 +310,12 @@ std::shared_ptr<aclptiProfilingDataResult> Result(const std::string& mode)
         auto& replay = result->pipelineData[6];
         replay.deviceId = 3;
         replay.format = aclptiBiuFormat::Chip6;
-        replay.channels[{0, aclptiBiuCoreKind::Aic}] = {0xe00003e8U, 0xe0000000U, 0xe0000000U, 0xe0000000U,
-                                                        0xf0000000U, 0xf001000aU, 0xf0000014U, 0xf0010004U};
+        replay.channels[{0, aclptiBiuCoreKind::Aic}] = {
+            {{0xe8, 0x03}},
+            {{0x00, 0xe0, 0x00, 0x00, 0x00, 0xe0, 0x00, 0x00, 0x00, 0xe0, 0x00, 0x00, 0x00, 0xe0}},
+            {{0x00, 0x00, 0x00, 0xf0, 0x0a, 0x00, 0x01, 0xf0, 0x14, 0x00, 0x00, 0xf0, 0x04, 0x00, 0x01, 0xf0}},
+
+        };
         if (mode == "combo-failure") {
             result->pcSamplingData[0].bytes.pop_back();
         }

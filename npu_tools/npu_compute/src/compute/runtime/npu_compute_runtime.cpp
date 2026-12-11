@@ -572,29 +572,40 @@ void LogPipelineInput(std::uint64_t replayId, const aclptiPipelineData& replay)
         static_cast<unsigned long long>(replay.stats.failedRecordCount), replay.channels.size());
 }
 
-void WarnIncompletePipeline(std::uint64_t replayId, std::int32_t deviceId, const BiuParseStats& stats)
+aclptiResult StageRawPipeline(
+    const boost::filesystem::path& path, const aclptiBiuChannelChunks& channels,
+    std::vector<BiuRawChannelInfo>& channelInfo)
 {
-    if (stats.incompleteIntervalCount != 0) {
-        ASCTOOL_WARNING(
-            "[libnpu-compute] BIU device=%d replay=%llu: skipped %llu incomplete intervals "
-            "(missing start or end); retained %llu pipe intervals and %llu DFX trace events. "
-            "Pipeline trace may be partial.",
-            deviceId, static_cast<unsigned long long>(replayId),
-            static_cast<unsigned long long>(stats.incompleteIntervalCount),
-            static_cast<unsigned long long>(stats.intervalCount), static_cast<unsigned long long>(stats.dfxEventCount));
+    std::ofstream output(path.string(), std::ios::binary | std::ios::trunc);
+    if (!output.is_open()) {
+        return ACLPTI_ERROR_TRACE_WRITE;
     }
-}
-
-void LogPipelineResult(std::uint64_t replayId, std::int32_t deviceId, aclptiResult status, const BiuParseStats& stats)
-{
-    ASCTOOL_DEBUG(
-        "[npu-compute] "
-        "BIU replay processed: device=%d replay=%llu status=%d payloadBytes=%llu paddingBytes=%llu "
-        "intervals=%llu invalid=%llu incomplete=%llu",
-        deviceId, static_cast<unsigned long long>(replayId), static_cast<int>(status),
-        static_cast<unsigned long long>(stats.payloadBytes), static_cast<unsigned long long>(stats.paddingBytes),
-        static_cast<unsigned long long>(stats.intervalCount), static_cast<unsigned long long>(stats.invalidRecordCount),
-        static_cast<unsigned long long>(stats.incompleteIntervalCount));
+    for (const auto& [key, chunks] : channels) {
+        uint64_t totalBytes = 0;
+        BiuRawChannelInfo info{key, 0, chunks.size(), {}};
+        for (std::size_t index = 0; index < chunks.size(); ++index) {
+            const auto& chunk = chunks[index].bytes;
+            if (chunk.size() > std::numeric_limits<uint64_t>::max() - totalBytes || chunk.empty() ||
+                chunk.size() > std::numeric_limits<uint16_t>::max()) {
+                return ACLPTI_ERROR_INVALID_RAW_DATA;
+            }
+            const std::array<unsigned char, BIU_FRAGMENT_HEADER_BYTES> header{
+                static_cast<unsigned char>(chunk.size() & 0xffU), static_cast<unsigned char>(chunk.size() >> 8U)};
+            output.write(reinterpret_cast<const char*>(header.data()), header.size());
+            output.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+            if (!output) {
+                return ACLPTI_ERROR_TRACE_WRITE;
+            }
+            totalBytes += chunk.size();
+            if (chunks[index].discontinuity) {
+                info.gapBeforeFragments.push_back(index);
+            }
+        }
+        info.bytes = totalBytes;
+        channelInfo.push_back(std::move(info));
+    }
+    output.close();
+    return output ? ACLPTI_SUCCESS : ACLPTI_ERROR_TRACE_WRITE;
 }
 
 void CopyArtifactBytes(std::istream& input, ArtifactSink& sink, const char* readError)
@@ -1125,58 +1136,50 @@ void NpuComputeRuntime::UpdateCollectionStats(const aclptiProfilingDataResult& r
     replay_count_ += replayIds.size();
 }
 
-aclptiResult NpuComputeRuntime::ProcessPipelineReplay(std::uint64_t replayId, const aclptiPipelineData& replay)
+aclptiResult NpuComputeRuntime::ProcessPipelineReplay(
+    std::uint64_t replayId, const aclptiPipelineData& replay, const BiuClockConfig& clocks)
 {
     LogPipelineInput(replayId, replay);
+    if (replay.status != ACLPTI_SUCCESS) {
+        return replay.status;
+    }
+    if (replay.channels.empty()) {
+        return ACLPTI_ERROR_TRACE_INCOMPLETE;
+    }
+    if (replay.deviceId < 0 || !std::isfinite(clocks.syscntFrequencyHz) || clocks.syscntFrequencyHz <= 0.0) {
+        return ACLPTI_ERROR_INVALID_PARAMETER;
+    }
+    if (replay.format != aclptiBiuFormat::Chip6) {
+        return ACLPTI_ERROR_NOT_SUPPORTED;
+    }
     const std::string fragmentName = "result-" + std::to_string(pipeline_result_sequence_) + "-device-" +
-                                     std::to_string(replay.deviceId) + "-replay-" + std::to_string(replayId) + ".json";
-    PipeTraceWriter writer;
-    std::string writerError;
-    aclptiResult parseStatus = writer.Begin(pipeline_process_directory_ / fragmentName, &writerError);
-    BiuParseStats stats;
-    if (parseStatus == ACLPTI_SUCCESS) {
-        biu_clock_config_.syscntFrequencyHz = syscnt_frequency_hz_;
-        if (biu_clock_config_.syscntFrequencyHz <= 0.0) {
-            parseStatus = ACLPTI_ERROR_INVALID_PARAMETER;
-        }
-    }
-    biu_clock_config_.source = "halGetDeviceInfo device oscillator and device AI-core frequencies";
-    if (parseStatus == ACLPTI_SUCCESS) {
-        parseStatus = ParsePipelineReplay(
-            replayId, replay, biu_clock_config_, [&writer](const BiuTraceEvent& event) { return writer.Append(event); },
-            &stats);
-    }
-    WarnIncompletePipeline(replayId, replay.deviceId, stats);
-    if (parseStatus == ACLPTI_SUCCESS) {
-        parseStatus = writer.Commit();
-    }
-    if (parseStatus == ACLPTI_SUCCESS) {
-        pipeline_fragments_.push_back(PipeTraceFragmentInfo{
-            pipeline_result_sequence_,
-            replayId,
-            replay.deviceId,
-            fragmentName,
-            writer.EventCount(),
-        });
+                                     std::to_string(replay.deviceId) + "-replay-" + std::to_string(replayId) + ".bin";
+    PipeTraceFragmentInfo fragment{pipeline_result_sequence_, replayId, replay.deviceId, fragmentName, clocks, {}};
+    const auto path = pipeline_process_directory_ / fragmentName;
+    const auto status = StageRawPipeline(path, replay.channels, fragment.channels);
+    if (status == ACLPTI_SUCCESS) {
+        pipeline_fragments_.push_back(std::move(fragment));
     } else {
+        boost::system::error_code ignored;
+        boost::filesystem::remove(path, ignored);
         ASCTOOL_ERROR(
-            "[npu-compute] Pipeline processing failed: device=%d replay=%llu status=%d"
-            " code=%u",
-            replay.deviceId, static_cast<unsigned long long>(replayId), parseStatus,
-            static_cast<unsigned>(parseStatus));
-        writer.Abort();
+            "[npu-compute] BIU staging failed: device=%d replay=%llu status=%d code=%u", replay.deviceId,
+            static_cast<unsigned long long>(replayId), status, static_cast<unsigned>(status));
     }
-    LogPipelineResult(replayId, replay.deviceId, parseStatus, stats);
-    return parseStatus;
+    return status;
 }
 
 aclptiResult NpuComputeRuntime::ProcessPipelineData(const aclptiProfilingDataResult& result, const ReportConfig& config)
 {
-    biu_clock_config_.aicFrequencyHz = config.aicFrequencyMhz * HZ_PER_MHZ;
-    biu_clock_config_.aivFrequencyHz = config.aivFrequencyMhz * HZ_PER_MHZ;
+    const BiuClockConfig clocks{
+        syscnt_frequency_hz_, config.aicFrequencyMhz * HZ_PER_MHZ, config.aivFrequencyMhz * HZ_PER_MHZ,
+        "halGetDeviceInfo device oscillator and device AI-core frequencies"};
+    if (!std::isfinite(clocks.aicFrequencyHz) || !std::isfinite(clocks.aivFrequencyHz)) {
+        return ACLPTI_ERROR_INVALID_PARAMETER;
+    }
     aclptiResult status = result.pipelineData.empty() ? ACLPTI_ERROR_TRACE_INCOMPLETE : ACLPTI_SUCCESS;
     for (const auto& [replayId, replay] : result.pipelineData) {
-        const aclptiResult parseStatus = ProcessPipelineReplay(replayId, replay);
+        const aclptiResult parseStatus = ProcessPipelineReplay(replayId, replay, clocks);
         if (status == ACLPTI_SUCCESS && parseStatus != ACLPTI_SUCCESS) {
             status = parseStatus;
         }

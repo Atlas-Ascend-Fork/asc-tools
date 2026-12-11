@@ -388,7 +388,7 @@ bool RunSummaryHardwareChild(const std::string& scenario, const boost::filesyste
     return true;
 }
 
-bool RunPipelineClockChild(const boost::filesystem::path& output, bool failQuery)
+bool RunPipelineClockChild(const boost::filesystem::path& output, bool failQuery, bool gap = false)
 {
     CHECK(SetScenarioEnvironment(output));
     NpuComputeTestConfigure(output.c_str(), "Pipeline");
@@ -404,16 +404,30 @@ bool RunPipelineClockChild(const boost::filesystem::path& output, bool failQuery
     auto& replay = result->pipelineData[7];
     replay.deviceId = failQuery ? 4 : 3;
     replay.format = aclptiBiuFormat::Chip6;
-    replay.channels[{0, aclptiBiuCoreKind::Aic}] = {0xe00003e8U, 0xe0000000U, 0xe0000000U, 0xe0000000U,
-                                                    0xf0000000U, 0xf001000aU, 0xf0000014U, 0xf0010004U};
+    replay.channels[{0, aclptiBiuCoreKind::Aic}] = {
+        {{0xe8, 0x03}},
+        {{0x00, 0xe0, 0x00, 0x00, 0x00, 0xe0, 0x00, 0x00, 0x00, 0xe0, 0x00, 0x00, 0x00, 0xe0}},
+        {{0x00, 0x00, 0x00, 0xf0, 0x0a, 0x00, 0x01, 0xf0, 0x14, 0x00, 0x00, 0xf0, 0x04, 0x00, 0x01, 0xf0}},
+
+    };
+    replay.channels.at({0, aclptiBiuCoreKind::Aic})[1].discontinuity = gap;
     CHECK(npucompute::test::Runtime().Submit(result) == ACLPTI_SUCCESS);
     npucompute::test::Runtime().Stop();
     CHECK(npucompute::test::Runtime().ShutdownAfterPtiDrain() == (failQuery ? npucompute::kInitializeFailed : 0));
     CHECK(boost::filesystem::is_regular_file(output / "summary.jsonl"));
     const auto published = output / ".biu-staging/process-uds";
     CHECK(boost::filesystem::is_regular_file(published / "manifest.json"));
-    CHECK(boost::filesystem::is_regular_file(published / "result-0-device-3-replay-7.json") == !failQuery);
-    CHECK(!boost::filesystem::exists(published / "result-0-device-4-replay-7.json"));
+    CHECK(boost::filesystem::is_regular_file(published / "result-0-device-3-replay-7.bin") == !failQuery);
+    CHECK(!boost::filesystem::exists(published / "result-0-device-4-replay-7.bin"));
+    if (gap) {
+        boost::property_tree::ptree manifest;
+        boost::property_tree::read_json((published / "manifest.json").string(), manifest);
+        CHECK(manifest.get<int>("version") == 2);
+        const auto& channels = manifest.get_child("fragments").front().second.get_child("biuRaw.channels");
+        const auto& gaps = channels.front().second.get_child("gapBeforeFragments");
+        CHECK(gaps.size() == 1);
+        CHECK(gaps.front().second.get_value<std::string>() == "1");
+    }
     return true;
 }
 
@@ -708,8 +722,8 @@ bool RunSectionFailureChild(const boost::filesystem::path& output)
 
 bool RunChildScenario(const std::string& scenario, const boost::filesystem::path& output)
 {
-    if (scenario == "pipeline-clock" || scenario == "pipeline-clock-failure") {
-        return RunPipelineClockChild(output, scenario == "pipeline-clock-failure");
+    if (scenario == "pipeline-clock" || scenario == "pipeline-clock-failure" || scenario == "pipeline-gap") {
+        return RunPipelineClockChild(output, scenario == "pipeline-clock-failure", scenario == "pipeline-gap");
     }
     if (scenario.rfind("success-", 0) == 0) {
         return RunSuccessChild(scenario, output);
@@ -874,6 +888,8 @@ TEST(NpuComputeRuntimeCallback, NormalStop)
     ASSERT_TRUE(LaunchChild(executable, "normal-stop", temporary.Path()));
     TempDirectory pipeline;
     ASSERT_TRUE(LaunchChild(executable, "pipeline-clock", pipeline.Path()));
+    TempDirectory gap;
+    ASSERT_TRUE(LaunchChild(executable, "pipeline-gap", gap.Path()));
     TempDirectory failure;
     ASSERT_TRUE(LaunchChild(executable, "pipeline-clock-failure", failure.Path()));
     ASSERT_TRUE(!boost::filesystem::exists(temporary.Path() / HARDWARE_INFO_FILE));

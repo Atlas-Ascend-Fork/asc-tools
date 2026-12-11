@@ -204,13 +204,21 @@ struct aclptiReplayData {
     std::vector<aclptiPmuIdentity> pmuRecords;
 };
 
+struct aclptiBiuChunk {
+    std::vector<uint8_t> bytes;
+    bool discontinuity = false; // A missing, repeated or reordered offset precedes this fragment.
+};
+
+// Each channel owns its original callback fragments and transport boundaries in arrival order.
+using aclptiBiuChannelChunks = std::map<aclptiPipelineKey, std::vector<aclptiBiuChunk>>;
+
 // One BIU capture stream; replay ID is the key in the complete profiling result.
 struct aclptiPipelineData {
     int32_t deviceId = -1;
     aclptiResult status = ACLPTI_SUCCESS;
     aclptiReplayStats stats;
     aclptiBiuFormat format = aclptiBiuFormat::Unknown;
-    std::map<aclptiPipelineKey, std::vector<uint32_t>> channels;
+    aclptiBiuChannelChunks channels;
 };
 
 // The probe displacement is filled after stream synchronization, before result delivery.
