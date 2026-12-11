@@ -125,6 +125,8 @@ def sql_type(values: list[str]) -> str:
         try:
             integer = True
             parsed = int(v)
+            if not -(2**63) <= parsed < 2**63:
+                return "TEXT"
             # 前导零的数字串（"007"）按 TEXT 处理，与 ParseCsvInteger 一致
             if v.lstrip("-").startswith("0") and len(v.lstrip("-")) > 1:
                 integer = False
