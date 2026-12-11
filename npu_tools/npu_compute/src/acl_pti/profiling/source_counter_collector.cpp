@@ -47,10 +47,9 @@ struct RuntimeApi {
     aclrtMemsetFunc setMemory = Original<aclrtMemsetFunc>(ACL_RT_API_aclrtMemset);
     aclrtMemcpyFunc copy = Original<aclrtMemcpyFunc>(ACL_RT_API_aclrtMemcpy);
     aclrtBinaryLoadFromDataFunc load = Original<aclrtBinaryLoadFromDataFunc>(ACL_RT_API_aclrtBinaryLoadFromData);
-    aclrtBinaryUnLoadFunc unload = Original<aclrtBinaryUnLoadFunc>(ACL_RT_API_aclrtBinaryUnLoad);
     aclrtBinaryGetFunctionFunc getFunction = Original<aclrtBinaryGetFunctionFunc>(ACL_RT_API_aclrtBinaryGetFunction);
 
-    bool Ready() const { return allocate && free && setMemory && copy && load && unload && getFunction; }
+    bool Ready() const { return allocate && free && setMemory && copy && load && getFunction; }
 };
 
 bool SdkSucceeded(NpubitStatus status, const char* operation, std::string& error)
@@ -116,14 +115,12 @@ struct DeviceRound {
     DeviceRound& operator=(const DeviceRound&) = delete;
     ~DeviceRound()
     {
-        // An undrained launch may still reference the companion ELF, trace and map.
-        bool canRelease = streamDrained;
-        if (streamDrained && binary != nullptr) {
-            canRelease = runtime.unload(binary) == ACL_SUCCESS;
-        }
-        if (!canRelease) {
-            (void)image.release();
-            ASCTOOL_WARNING("[aclpti] SourceCounter retaining resources for a companion that could not be unloaded");
+        // Deliberately kept loaded until process exit: the runtime recycles freed device
+        // binary-pool chunks and the AI core may execute stale cached contents of a recycled
+        // slot when a different companion is loaded into it.
+        RetainNpubitCompanionBinary(binary, std::move(image));
+        if (!streamDrained) {
+            ASCTOOL_WARNING("[aclpti] SourceCounter retaining buffers for a companion with an undrained stream");
             return;
         }
         if (trace != nullptr) {
