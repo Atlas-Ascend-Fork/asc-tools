@@ -328,7 +328,7 @@ TEST(ApplicationReport, KeepsFieldOrderEscapesAndQuotingLocales)
         row.find("{\"category\":\"OpInfoSummary\",\"Op Name\":\"comm\\\"\\\\\\u000a\\u0001\\u0011\","
                  "\"Op Type\":\"cube\""),
         0U);
-    EXPECT_LT(row.find("\"aicore_gm_bw_usage_rate(%)\""), row.find("\"result_unit_id\""));
+    EXPECT_LT(row.find("\"aicore_gm_bw_usage_rate\""), row.find("\"result_unit_id\""));
     EXPECT_LT(row.find("\"Stream Id\""), row.find("\"communication_time\""));
     EXPECT_LT(row.find("\"collection_status\""), row.find("\"unavailable_reasons\""));
     EXPECT_EQ(row.find('\n'), row.size() - 1);

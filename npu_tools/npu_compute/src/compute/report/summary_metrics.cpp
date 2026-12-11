@@ -149,10 +149,9 @@ std::pair<SummaryMetric, SummaryMetric> Parallel(
         return {};
     }
     const auto duration = Positive(PmuMetricBuilder::TaskDuration(result));
-    constexpr double kPercentScale = 100.0;
     return {
-        duration ? SummaryMetric(sum / static_cast<double>(expected) / *duration * kPercentScale) : std::nullopt,
-        maximum > 0 ? SummaryMetric(sum / static_cast<double>(expected) / maximum * kPercentScale) : std::nullopt};
+        duration ? SummaryMetric(sum / static_cast<double>(expected) / *duration) : std::nullopt,
+        maximum > 0 ? SummaryMetric(sum / static_cast<double>(expected) / maximum) : std::nullopt};
 }
 SummaryMetric Estimate(const aclptiProfilingDataResult& result, const ReportConfig& config, bool aic)
 {

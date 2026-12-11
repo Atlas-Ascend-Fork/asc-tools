@@ -27,15 +27,15 @@
 | `read_main_memory_datas(KB)` | 当前数据行对应Core从主存读取的数据量，单位为KB。 |
 | `write_main_memory_datas(KB)` | 当前数据行对应Core向主存写入的数据量，单位为KB。 |
 | `GM_to_L1_datas(KB)` | 从GM搬运到L1的数据量，单位为KB。 |
-| `GM_to_L1_bw_usage_rate(%)` | GM到L1通路平均带宽占配置最大带宽的百分比，最高显示为100%。 |
+| `GM_to_L1_bw_usage_rate` | GM到L1通路平均带宽占配置最大带宽的比值，最高为1。 |
 | `L0C_to_L1_datas(KB)` | 从L0C搬运到L1的数据量，单位为KB。 |
-| `L0C_to_L1_bw_usage_rate(%)` | L0C到L1通路平均带宽占配置最大带宽的百分比，最高显示为100%。 |
+| `L0C_to_L1_bw_usage_rate` | L0C到L1通路平均带宽占配置最大带宽的比值，最高为1。 |
 | `L0C_to_GM_datas(KB)` | 从L0C搬运到GM的数据量，单位为KB。 |
-| `L0C_to_GM_bw_usage_rate(%)` | L0C到GM通路平均带宽占配置最大带宽的百分比，最高显示为100%。 |
+| `L0C_to_GM_bw_usage_rate` | L0C到GM通路平均带宽占配置最大带宽的比值，最高为1。 |
 | `GM_to_UB_datas(KB)` | 从GM搬运到UB的数据量，单位为KB。 |
-| `GM_to_UB_bw_usage_rate(%)` | GM到UB通路平均带宽占配置最大带宽的百分比，最高显示为100%。 |
+| `GM_to_UB_bw_usage_rate` | GM到UB通路平均带宽占配置最大带宽的比值，最高为1。 |
 | `UB_to_GM_datas(KB)` | 从UB搬运到GM的数据量，单位为KB。当前所需插桩数据未提供，固定显示为NA。 |
-| `UB_to_GM_bw_usage_rate(%)` | UB到GM通路的带宽利用率，以百分比表示。当前所需插桩数据未提供，固定显示为NA。 |
+| `UB_to_GM_bw_usage_rate` | UB到GM通路的带宽利用率。当前所需插桩数据未提供，固定显示为NA。 |
 
 GM到UB的数据量使用主存读取计数扣除两类DCache未命中相关读取计数后计算，扣除结果小于零时按零处理。GM到L1和L0C到GM分别使用AIC主存读取和写入计数计算。
 

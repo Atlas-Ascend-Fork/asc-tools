@@ -166,9 +166,7 @@ void WriteOpPerformance(
     const Metric read = Sum(memory["aic_main_mem_read_bw(GB/s)"].value, memory["aiv_main_mem_read_bw(GB/s)"].value);
     const Metric write = Sum(memory["aic_main_mem_write_bw(GB/s)"].value, memory["aiv_main_mem_write_bw(GB/s)"].value);
     constexpr double kTheoreticalGmBandwidthGbps = 1600.0;
-    constexpr double kPercentScale = 100.0;
-    const Metric usage =
-        read && write ? Metric((*read + *write) / kTheoreticalGmBandwidthGbps * kPercentScale) : std::nullopt;
+    const Metric usage = read && write ? Metric((*read + *write) / kTheoreticalGmBandwidthGbps) : std::nullopt;
     constexpr int kTheoreticalFlopsDecimalPlaces = 2;
     output.Field("aic_flops_theoretical", metrics.aicFlopsTheoretical, false, kTheoreticalFlopsDecimalPlaces);
     output.Field("aiv_flops_theoretical", metrics.aivFlopsTheoretical, false, kTheoreticalFlopsDecimalPlaces);
@@ -181,7 +179,7 @@ void WriteOpPerformance(
         true);
     output.Field("aicore_gm_read_bw(GB/s)", read);
     output.Field("aicore_gm_write_bw(GB/s)", write);
-    output.Field("aicore_gm_bw_usage_rate(%)", usage);
+    output.Field("aicore_gm_bw_usage_rate", usage);
 }
 
 double RooflineClock(const KernelMetadata& metadata, const ReportConfig& config, bool aic)

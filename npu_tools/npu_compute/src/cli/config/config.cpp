@@ -66,9 +66,9 @@ void AddSection(
     if (section.empty()) {
         AddError(missing_message, errors);
     } else if (!IsSupportedSection(section)) {
-        const std::string hint = section.find(',') != std::string::npos ?
-                                     "Specify each group separately, for example: --section Memory --section L2Cache." :
-                                     "Names are case-sensitive; use --list-sections to see supported names.";
+        const char* hint = section.find(',') != std::string::npos ?
+                               "Specify each group separately, for example: --section Memory --section L2Cache." :
+                               "Names are case-sensitive; use --list-sections to see supported names.";
         AddError("unsupported section name '" + section + "'. " + hint, errors);
     } else if (std::find(config->sections.begin(), config->sections.end(), section) == config->sections.end()) {
         config->sections.push_back(section);

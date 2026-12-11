@@ -133,7 +133,7 @@ std::string UnavailableReasons(const std::vector<std::string>& unavailableFields
         "aicore_parallel_balance",
         "aicore_gm_read_bw(GB/s)",
         "aicore_gm_write_bw(GB/s)",
-        "aicore_gm_bw_usage_rate(%)"};
+        "aicore_gm_bw_usage_rate"};
     for (const auto* field : fields) {
         if (std::find(unavailableFields.begin(), unavailableFields.end(), field) != unavailableFields.end()) {
             reasons << ',' << Quote(field) << ':'

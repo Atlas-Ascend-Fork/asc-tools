@@ -378,6 +378,27 @@ TEST(NpuComputeLauncher, InvalidExportIsRejectedBeforeAppLaunch)
     ASSERT_TRUE(error.find("Create it before using --export") != std::string::npos);
 }
 
+TEST(NpuComputeLauncher, TargetExitWithoutCollectorSuggestsCheckingCann)
+{
+    TestDirectory workDirectory;
+    ASSERT_FALSE(workDirectory.Path().empty());
+    for (const auto mode : {npucompute::cli::ReplayMode::Kernel, npucompute::cli::ReplayMode::Application}) {
+        auto config = ShellConfig("exit 0", workDirectory.Path() / "result.npu-rep");
+        config.replay_mode = mode;
+        if (mode == npucompute::cli::ReplayMode::Application) {
+            config.sections = {"Communication"};
+        }
+        std::string report;
+        std::string error;
+        EXPECT_EQ(LaunchTarget(config, &report, &error), 3);
+        EXPECT_TRUE(report.empty());
+        EXPECT_EQ(
+            error, "UDS collection failed: UDS: target command exited before a collection process connected. "
+                   "Check that you are using the latest CANN package and have sourced its set_env.sh "
+                   "in the current shell.");
+    }
+}
+
 TEST(NpuComputeLauncher, FailedAppRemovesEmptyDataAndDoesNotPublishReport)
 {
     TestDirectory workDirectory;
@@ -396,6 +417,7 @@ TEST(NpuComputeLauncher, FailedAppRemovesEmptyDataAndDoesNotPublishReport)
     ASSERT_TRUE(boost::filesystem::is_empty(workDirectory.Path()));
     ASSERT_TRUE(!boost::filesystem::exists(output));
     ASSERT_TRUE(error.find("APP exited with status 23") != std::string::npos);
+    EXPECT_EQ(error.find("latest CANN package"), std::string::npos);
 }
 
 TEST(NpuComputeLauncher, MissingHardwareInfoRemovesEmptyDataAndDoesNotPublishReport)

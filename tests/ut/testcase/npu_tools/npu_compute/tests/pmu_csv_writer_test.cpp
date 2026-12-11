@@ -118,14 +118,14 @@ const std::vector<std::string>& ExpectedA5Header(const std::string& section)
         "aic_read_far_hit",
         "aic_read_far_miss",
         "aic_read_far_victim",
-        "aic_read_hit_rate(%)",
+        "aic_read_hit_rate",
         "aic_write_close_hit",
         "aic_write_close_miss",
         "aic_write_close_victim",
         "aic_write_far_hit",
         "aic_write_far_miss",
         "aic_write_far_victim",
-        "aic_write_hit_rate(%)",
+        "aic_write_hit_rate",
         "aiv_time(us)",
         "aiv_total_cycles",
         "aiv_read_close_hit",
@@ -134,14 +134,14 @@ const std::vector<std::string>& ExpectedA5Header(const std::string& section)
         "aiv_read_far_hit",
         "aiv_read_far_miss",
         "aiv_read_far_victim",
-        "aiv_read_hit_rate(%)",
+        "aiv_read_hit_rate",
         "aiv_write_close_hit",
         "aiv_write_close_miss",
         "aiv_write_close_victim",
         "aiv_write_far_hit",
         "aiv_write_far_miss",
         "aiv_write_far_victim",
-        "aiv_write_hit_rate(%)"};
+        "aiv_write_hit_rate"};
     static const std::vector<std::string> memory = {
         "block_id",
         "sub_block_id",
@@ -170,15 +170,15 @@ const std::vector<std::string>& ExpectedA5Header(const std::string& section)
         "read_main_memory_datas(KB)",
         "write_main_memory_datas(KB)",
         "GM_to_L1_datas(KB)",
-        "GM_to_L1_bw_usage_rate(%)",
+        "GM_to_L1_bw_usage_rate",
         "L0C_to_L1_datas(KB)",
-        "L0C_to_L1_bw_usage_rate(%)",
+        "L0C_to_L1_bw_usage_rate",
         "L0C_to_GM_datas(KB)",
-        "L0C_to_GM_bw_usage_rate(%)",
+        "L0C_to_GM_bw_usage_rate",
         "GM_to_UB_datas(KB)",
-        "GM_to_UB_bw_usage_rate(%)",
+        "GM_to_UB_bw_usage_rate",
         "UB_to_GM_datas(KB)",
-        "UB_to_GM_bw_usage_rate(%)"};
+        "UB_to_GM_bw_usage_rate"};
     static const std::vector<std::string> memoryL0 = {
         "block_id",
         "sub_block_id",
@@ -434,8 +434,8 @@ static int RunSuiteMain()
          {0x427, 10.0},
          {0x428, 2.0},
          {0x429, 2.0},
-         {0x34, 10.0},
-         {0x35, 40.0},
+         {0x34, 40.0},
+         {0x35, 10.0},
          {0x422, 100.0},
          {0x57f, 10.0},
          {0x580, 10.0}}));
@@ -453,7 +453,7 @@ static int RunSuiteMain()
     const std::string l2 = ReadFile(directory / "L2Cache.csv");
     CHECK(l2.find("block_id,sub_block_id") == 0);
     CHECK(l2.find("aic_read_close_hit") != std::string::npos);
-    CHECK(l2.find("aic_read_hit_rate(%)") != std::string::npos);
+    CHECK(l2.find("aic_read_hit_rate") != std::string::npos);
     CHECK(l2.find("2,cube3,") != std::string::npos);
     CHECK(l2.find("2,vector3,") != std::string::npos);
     CHECK(boost::filesystem::exists(directory / "Memory.csv"));
@@ -818,8 +818,8 @@ static int RunSuiteMain()
         CHECK(CsvValue(formulaDir / "L2Cache.csv", "cube7", "aic_time(us)") == "1.000000");
         CHECK(CsvValue(formulaDir / "L2Cache.csv", "cube7", "aic_total_cycles") == "1000");
         CHECK(CsvValue(formulaDir / "L2Cache.csv", "cube7", "aic_read_close_hit") == "10");
-        CHECK(CsvValue(formulaDir / "L2Cache.csv", "cube7", "aic_read_hit_rate(%)") == "60.000000");
-        CHECK(CsvValue(formulaDir / "L2Cache.csv", "cube7", "aic_write_hit_rate(%)") == "0.000000");
+        CHECK(CsvValue(formulaDir / "L2Cache.csv", "cube7", "aic_read_hit_rate") == "0.600000");
+        CHECK(CsvValue(formulaDir / "L2Cache.csv", "cube7", "aic_write_hit_rate") == "0.000000");
         CHECK(CsvValue(formulaDir / "L2Cache.csv", "cube7", "aiv_time(us)") == "NA");
 
         CHECK(CsvValue(formulaDir / "Memory.csv", "cube7", "aic_l1_read_bw(GB/s)") == "0.953674");
@@ -851,14 +851,14 @@ static int RunSuiteMain()
                 CsvValue(formula959Dir / "Memory.csv", row, column) ==
                 CsvValue(formulaDir / "Memory.csv", row, column));
         }
-        CHECK(CsvValue(formulaDir / "Memory.csv", "cube7", "GM_to_L1_bw_usage_rate(%)") == "0.292952");
-        CHECK(CsvValue(formula959Dir / "Memory.csv", "cube7", "GM_to_L1_bw_usage_rate(%)") == "0.268535");
-        CHECK(CsvValue(formulaDir / "Memory.csv", "cube7", "L0C_to_L1_bw_usage_rate(%)") == "0.063107");
-        CHECK(CsvValue(formula959Dir / "Memory.csv", "cube7", "L0C_to_L1_bw_usage_rate(%)") == "0.057848");
-        CHECK(CsvValue(formulaDir / "Memory.csv", "cube7", "L0C_to_GM_bw_usage_rate(%)") == "0.274655");
-        CHECK(CsvValue(formula959Dir / "Memory.csv", "cube7", "L0C_to_GM_bw_usage_rate(%)") == "0.251762");
-        CHECK(CsvValue(formulaDir / "Memory.csv", "vector7", "GM_to_UB_bw_usage_rate(%)") == "2.557669");
-        CHECK(CsvValue(formula959Dir / "Memory.csv", "vector7", "GM_to_UB_bw_usage_rate(%)") == "2.344530");
+        CHECK(CsvValue(formulaDir / "Memory.csv", "cube7", "GM_to_L1_bw_usage_rate") == "0.002930");
+        CHECK(CsvValue(formula959Dir / "Memory.csv", "cube7", "GM_to_L1_bw_usage_rate") == "0.002685");
+        CHECK(CsvValue(formulaDir / "Memory.csv", "cube7", "L0C_to_L1_bw_usage_rate") == "0.000631");
+        CHECK(CsvValue(formula959Dir / "Memory.csv", "cube7", "L0C_to_L1_bw_usage_rate") == "0.000578");
+        CHECK(CsvValue(formulaDir / "Memory.csv", "cube7", "L0C_to_GM_bw_usage_rate") == "0.002747");
+        CHECK(CsvValue(formula959Dir / "Memory.csv", "cube7", "L0C_to_GM_bw_usage_rate") == "0.002518");
+        CHECK(CsvValue(formulaDir / "Memory.csv", "vector7", "GM_to_UB_bw_usage_rate") == "0.025577");
+        CHECK(CsvValue(formula959Dir / "Memory.csv", "vector7", "GM_to_UB_bw_usage_rate") == "0.023445");
         boost::filesystem::remove_all(formula959Dir);
         formulaConfig.outputDirectory = formulaDir.string();
         formulaConfig.socName = "950X";

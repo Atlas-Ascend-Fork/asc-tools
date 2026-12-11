@@ -22,7 +22,7 @@
 | `aic_fixpipe_time(us)` | AIC Fixpipe流水的活跃时间，单位为us。 |
 | `aic_fixpipe_ratio` | AIC Fixpipe活跃周期占总周期的比值。 |
 | `aic_fixpipe_active_bw(GB/s)` | AIC Fixpipe活跃期间的相关数据带宽，单位为GB/s。 |
-| `aic_icache_miss_rate` | AIC指令缓存未命中次数与访问总次数的比值。 |
+| `aic_icache_miss_rate` | AIC指令缓存未命中次数除以访问总次数。 |
 | `aiv_vec_time(us)` | Vector流水的活跃时间，单位为us。 |
 | `aiv_vec_ratio` | Vector活跃周期占AIV总周期的比值。 |
 | `aiv_scalar_time(us)` | AIV Scalar流水的活跃时间，单位为us。 |
@@ -33,6 +33,6 @@
 | `aiv_mte3_time(us)` | AIV MTE3流水的活跃时间，单位为us。 |
 | `aiv_mte3_ratio` | AIV MTE3活跃周期占总周期的比值。 |
 | `aiv_mte3_active_bw(GB/s)` | AIV MTE3活跃期间的带宽，单位为GB/s。当前所需插桩数据未提供，固定显示为NA。 |
-| `aiv_icache_miss_rate` | AIV指令缓存未命中次数与访问总次数的比值。 |
+| `aiv_icache_miss_rate` | AIV指令缓存未命中次数除以访问总次数。 |
 
 [返回性能数据索引](npu_compute_performance_data.md)。

@@ -25,8 +25,13 @@ constexpr std::chrono::milliseconds kControlMessageTimeout{100};
 // and surfaces only a public notice, without a PLOG dependency.
 [[noreturn]] void ReportRemoteFailure(const ipc::Bytes& payload)
 {
-    (void)ipc::DecodeError(payload);
-    throw std::runtime_error("tool execution failed; check the plog for details");
+    const auto detail = ipc::DecodeError(payload);
+    std::string notice = "tool execution failed; check the plog for details";
+    if (detail.domain == "INJECTION" && detail.phase == "initialize") {
+        notice += ". ";
+        notice += kCannEnvironmentHint;
+    }
+    throw std::runtime_error(notice);
 }
 } // namespace
 void UdsClient::Run(
@@ -41,7 +46,7 @@ void UdsClient::Run(
             bootstrap.name, bootstrap.session, childPid, getuid(), ipc::Deadline::max(), stopHandshake, true);
     } catch (...) {
         if (childExited && !cancelled) {
-            throw std::runtime_error("UDS: target command exited before a collection process connected");
+            throw std::runtime_error(kCollectorNotConnected);
         }
         throw;
     }

@@ -341,7 +341,7 @@ bool RunCsvSocNameChild(const boost::filesystem::path& output, bool missingWarp)
     npucompute::test::Runtime().Stop();
     CHECK(npucompute::test::Runtime().ShutdownAfterPtiDrain() == 0);
     CHECK(npucompute::test::Runtime().RowCount() == result->pmuLogs.size());
-    CHECK(CsvValue(output / "Memory.csv", "vector0", "GM_to_UB_bw_usage_rate(%)") == "5.358925");
+    CHECK(CsvValue(output / "Memory.csv", "vector0", "GM_to_UB_bw_usage_rate") == "0.053589");
     CHECK(boost::filesystem::is_regular_file(output / "summary.jsonl"));
     if (missingWarp) {
         CHECK(!boost::filesystem::exists(output / "SimtWarpOccupancy.json"));

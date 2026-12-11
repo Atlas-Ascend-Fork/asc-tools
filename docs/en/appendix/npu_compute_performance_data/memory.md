@@ -27,15 +27,15 @@ See [Common Section CSV Fields](common.md#common-section-csv-fields) for shared 
 | `read_main_memory_datas(KB)` | Amount of main-memory data read by the Core represented by this row, in KB. |
 | `write_main_memory_datas(KB)` | Amount of main-memory data written by the Core represented by this row, in KB. |
 | `GM_to_L1_datas(KB)` | Amount of data transferred from GM to L1, in KB, for the current Core row. |
-| `GM_to_L1_bw_usage_rate(%)` | Average bandwidth from GM to L1 as a percentage of the configured maximum for that path, capped at 100%. |
+| `GM_to_L1_bw_usage_rate` | Average bandwidth from GM to L1 divided by the configured maximum for that path, capped at 1. |
 | `L0C_to_L1_datas(KB)` | Amount of data transferred from L0C to L1, in KB, for the current Core row. |
-| `L0C_to_L1_bw_usage_rate(%)` | Average bandwidth from L0C to L1 as a percentage of the configured maximum for that path, capped at 100%. |
+| `L0C_to_L1_bw_usage_rate` | Average bandwidth from L0C to L1 divided by the configured maximum for that path, capped at 1. |
 | `L0C_to_GM_datas(KB)` | Amount of data transferred from L0C to GM, in KB, for the current Core row. |
-| `L0C_to_GM_bw_usage_rate(%)` | Average bandwidth from L0C to GM as a percentage of the configured maximum for that path, capped at 100%. |
+| `L0C_to_GM_bw_usage_rate` | Average bandwidth from L0C to GM divided by the configured maximum for that path, capped at 1. |
 | `GM_to_UB_datas(KB)` | Amount of data transferred from GM to UB, in KB, for the current Core row. |
-| `GM_to_UB_bw_usage_rate(%)` | Average bandwidth from GM to UB as a percentage of the configured maximum for that path, capped at 100%. |
+| `GM_to_UB_bw_usage_rate` | Average bandwidth from GM to UB divided by the configured maximum for that path, capped at 1. |
 | `UB_to_GM_datas(KB)` | Amount of data transferred from UB to GM, in KB. Currently always NA because the required instrumentation data is unavailable. |
-| `UB_to_GM_bw_usage_rate(%)` | Bandwidth utilization of the UB-to-GM path, expressed as a percentage. Currently always NA because the required instrumentation data is unavailable. |
+| `UB_to_GM_bw_usage_rate` | Bandwidth utilization of the UB-to-GM path. Currently always NA because the required instrumentation data is unavailable. |
 
 GM-to-UB volume uses the main-memory read count after subtracting two DCache-miss-related read counts, with negative differences treated as zero. GM-to-L1 and L0C-to-GM use the AIC main-memory read and write counts, respectively.
 

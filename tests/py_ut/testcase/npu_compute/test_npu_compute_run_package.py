@@ -20,8 +20,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 
-PACKAGE_ARCH = os.environ.get("NPU_COMPUTE_TEST_ARCH", platform.machine())
-ARCH_ROOT = f"{PACKAGE_ARCH}-linux"
+ARCH_ROOT = f"{platform.machine()}-linux"
 SANITIZER_ROOT = "tools/npu_tools"
 NPU_COMPUTE_ROOT = "tools/npu_tools"
 NPU_COMPUTE_PATHS = frozenset(

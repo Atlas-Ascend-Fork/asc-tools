@@ -23,7 +23,7 @@ See [Relationship between Block and Task metrics](common.md#relationship-between
 
 ### PerformanceHints
 
-`category` is `PerformanceHints`, and `hints` is an array of single-line strings for the hints that triggered. Historical reports may omit this record. Rules use raw ratios (`0.50` means 50%) and convert capacity using `1 KB = 1024 B`.
+`category` is `PerformanceHints`, and `hints` is an array of single-line strings for the hints that triggered. Historical reports may omit this record. Rules use raw ratios (`0.50` means 50%). Capacity uses `1 KB = 1024 B`.
 
 | Hint | Core types | Section and fields | Trigger and suggested checks |
 |---|---|---|---|
@@ -49,6 +49,8 @@ In the following record, `aiv_mte2_ratio` is the highest ratio in the AIV pipeli
 ### Section summary records
 
 Each applicable Section has one Task-level summary record, with `category` set to the Section name. Field names and units match the corresponding CSV, excluding `block_id` and `sub_block_id`. AIC and AIV metrics are calculated separately. Unavailable fields contain `"NA"`. Counts are integers, and other finite values have six decimal places.
+
+CSV and JSONL report hit rates, miss rates, and bandwidth usage rates as dimensionless ratios with no unit suffix.
 
 ### Roofline
 
@@ -107,12 +109,12 @@ The fields below apply to both modes. Unavailable fields contain the string `"NA
 | `aiv_flops_theoretical` | number/NA | Theoretical Vector FP16 throughput in TFLOPS, calculated as hardware Vector core count × 256 × effective frequency (MHz) / 10^6. Reported to two decimal places and independent of the logical Block count and selected Sections. Unavailable when the hardware core count or effective frequency is missing. |
 | `aic_flops` | number/NA | Estimated Cube FP16 throughput using AIC counters for the current Task. The formula is `aic_total_cycles × aic_cube_fp_ratio × 8192 / (TaskDuration(us) × 10^6)`. Reported to six decimal places. Unavailable when AIC does not apply, required Task PMU data is missing, Task duration is invalid, or an input is negative or non-finite. |
 | `aiv_flops` | number/NA | Estimated Vector FP16 throughput using AIV counters for the current Task. The formula is `aiv_total_cycles × aiv_vec_ratio × 256 / (TaskDuration(us) × 10^6)`. Reported to six decimal places. Unavailable when AIV does not apply, required Task PMU data is missing, Task duration is invalid, or an input is negative or non-finite. |
-| `aicore_parallel_utilization` | number/NA | Average logical execution object duration as a percentage of Task duration. Calculated as the sum of Block execution times / (logical object count × Task duration) × 100. For `mix`, count AIC and AIV objects separately for a total of Block Dim + Mix Block Dim. Unavailable when the Task duration, expected count from metadata, complete Block execution records, or effective frequency is missing or invalid. |
-| `aicore_parallel_balance` | number/NA | Mean execution time across all logical objects divided by their maximum execution time, multiplied by 100. For `mix`, include AIC and AIV durations as separate entries when calculating the mean and maximum. The formula uses Block execution times. Unavailable when complete Block execution records, the expected count, or effective frequency are missing or invalid, or when the maximum execution time is zero or negative. |
+| `aicore_parallel_utilization` | number/NA | Ratio of the average logical execution object duration to Task duration. Calculated as the sum of Block execution times / (logical object count × Task duration). For `mix`, count AIC and AIV objects separately for a total of Block Dim + Mix Block Dim. Unavailable when the Task duration, expected count from metadata, complete Block execution records, or effective frequency is missing or invalid. |
+| `aicore_parallel_balance` | number/NA | Mean execution time across all logical objects divided by their maximum execution time. For `mix`, include AIC and AIV durations as separate entries when calculating the mean and maximum. The formula uses Block execution times. Unavailable when complete Block execution records, the expected count, or effective frequency are missing or invalid, or when the maximum execution time is zero or negative. |
 | `aicore_gm_bw_theoretical(GB/s)` | integer/NA | The theoretical bandwidth used to calculate GM bandwidth utilization is 1600 GB/s. In `kernel` mode, this field contains `"NA"` if `Memory` was not selected. |
 | `aicore_gm_read_bw(GB/s)` | number/NA | Sum of valid AIC and AIV main-memory read bandwidths, or `"NA"` if neither is available. |
 | `aicore_gm_write_bw(GB/s)` | number/NA | Sum of valid AIC and AIV main-memory write bandwidths, or `"NA"` if neither is available. |
-| `aicore_gm_bw_usage_rate(%)` | number/NA | (Summary read bandwidth + summary write bandwidth) / 1600 × 100. NA if either is missing. |
+| `aicore_gm_bw_usage_rate` | number/NA | (Summary read bandwidth + summary write bandwidth) / 1600. NA if either is missing. |
 
 In `kernel` mode, GM read and write bandwidths come from the `Memory` summary. In `application` mode, they use the data available for the invocation. In that mode, `Current Freq` and `Rated Freq` are both `"NA"` when Task-level performance counts are missing for any participating core type.
 

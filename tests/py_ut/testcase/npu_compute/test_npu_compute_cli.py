@@ -426,7 +426,7 @@ def test_replay_missing_value_preserves_other_error_order():
     assert result.returncode == 2
     assert result.stderr.splitlines() == [
         "[ERROR] npu-compute: unknown option '--bad'. Use --help to see supported options.",
-        "[ERROR] npu-compute: --replay-mode requires a mode. Supported value: kernel.",
+        "[ERROR] npu-compute: --replay-mode requires a mode. Supported values: kernel, application.",
         "[ERROR] npu-compute: unsupported section name 'Invalid'. Names are case-sensitive; use --list-sections to see supported names.",
         "[ERROR] npu-compute: --replay-mode may only be specified once",
     ]

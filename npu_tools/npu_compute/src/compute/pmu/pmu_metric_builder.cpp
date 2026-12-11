@@ -36,7 +36,6 @@ using Metric = std::optional<double>;
 constexpr double BYTES_PER_GB = 1024.0 * 1024.0 * 1024.0;
 
 constexpr int METRIC_DECIMAL_PLACES = 6;
-constexpr double PERCENT_SCALE = 100.0;
 // SIMT VF IPC normalizes the summed EXU/DVG/DCU instruction issue counts by four.
 constexpr double SIMT_VF_IPC_INSTRUCTION_SCALE = 0.25;
 constexpr double MICROSECONDS_PER_SECOND = 1000000.0;
@@ -465,7 +464,7 @@ std::optional<double> UsageRate(const std::optional<double>& bandwidth, double m
     if (!bandwidth.has_value() || maxBandwidth <= 0.0) {
         return std::nullopt;
     }
-    return PERCENT_SCALE * std::min(*bandwidth, maxBandwidth) / maxBandwidth;
+    return std::min(*bandwidth, maxBandwidth) / maxBandwidth;
 }
 
 double AicFrequencyMhz(const ReportConfig& config)
@@ -544,9 +543,9 @@ CsvRow BuildRow(const std::vector<std::string>& header, const CsvFields& fields)
 std::vector<std::string> L2Header()
 {
     const std::vector<std::string> suffixes = {
-        "read_close_hit",  "read_close_miss",  "read_close_victim", "read_far_hit",     "read_far_miss",
-        "read_far_victim", "read_hit_rate(%)", "write_close_hit",   "write_close_miss", "write_close_victim",
-        "write_far_hit",   "write_far_miss",   "write_far_victim",  "write_hit_rate(%)"};
+        "read_close_hit",  "read_close_miss", "read_close_victim", "read_far_hit",     "read_far_miss",
+        "read_far_victim", "read_hit_rate",   "write_close_hit",   "write_close_miss", "write_close_victim",
+        "write_far_hit",   "write_far_miss",  "write_far_victim",  "write_hit_rate"};
     std::vector<std::string> header = {"block_id", "sub_block_id"};
     for (const char* prefix : {"aic_", "aiv_"}) {
         header.emplace_back(std::string(prefix) + "time(us)");
@@ -575,10 +574,10 @@ CsvRow L2Row(const RowMetrics& row, const ReportConfig& config)
         const auto readHit = SumEvents(*metrics, {0x424U, 0x427U});
         const auto readTotal = SumEvents(*metrics, {0x424U, 0x425U, 0x426U, 0x427U, 0x428U, 0x429U});
         SetMetric(
-            fields, std::string(prefix) + "read_hit_rate(%)",
+            fields, std::string(prefix) + "read_hit_rate",
             !readHit.has_value() || !readTotal.has_value() ? std::nullopt :
             std::fpclassify(*readTotal) == FP_ZERO         ? Metric(0.0) :
-                                                             Metric(PERCENT_SCALE * *readHit / *readTotal),
+                                                             Metric(*readHit / *readTotal),
             EventReason(*metrics, {0x424U, 0x425U, 0x426U, 0x427U, 0x428U, 0x429U}));
         const std::vector<std::string> writeNames = {"write_close_hit", "write_close_miss", "write_close_victim",
                                                      "write_far_hit",   "write_far_miss",   "write_far_victim"};
@@ -592,11 +591,10 @@ CsvRow L2Row(const RowMetrics& row, const ReportConfig& config)
         if (writeHit.has_value() && writeTotal.has_value()) {
             const double writeHitCount = writeHit.value();
             const double writeTotalCount = writeTotal.value();
-            writeHitRate =
-                std::fpclassify(writeTotalCount) == FP_ZERO ? 0.0 : PERCENT_SCALE * writeHitCount / writeTotalCount;
+            writeHitRate = std::fpclassify(writeTotalCount) == FP_ZERO ? 0.0 : writeHitCount / writeTotalCount;
         }
         SetMetric(
-            fields, std::string(prefix) + "write_hit_rate(%)", writeHitRate,
+            fields, std::string(prefix) + "write_hit_rate", writeHitRate,
             EventReason(*metrics, {0x42aU, 0x42bU, 0x42cU, 0x42dU, 0x42eU, 0x42fU}));
     }
     return BuildRow(L2Header(), fields);
@@ -632,15 +630,15 @@ std::vector<std::string> MemoryHeader()
         "read_main_memory_datas(KB)",
         "write_main_memory_datas(KB)",
         "GM_to_L1_datas(KB)",
-        "GM_to_L1_bw_usage_rate(%)",
+        "GM_to_L1_bw_usage_rate",
         "L0C_to_L1_datas(KB)",
-        "L0C_to_L1_bw_usage_rate(%)",
+        "L0C_to_L1_bw_usage_rate",
         "L0C_to_GM_datas(KB)",
-        "L0C_to_GM_bw_usage_rate(%)",
+        "L0C_to_GM_bw_usage_rate",
         "GM_to_UB_datas(KB)",
-        "GM_to_UB_bw_usage_rate(%)",
+        "GM_to_UB_bw_usage_rate",
         "UB_to_GM_datas(KB)",
-        "UB_to_GM_bw_usage_rate(%)"};
+        "UB_to_GM_bw_usage_rate"};
 }
 
 void SetAicMemoryFields(
@@ -776,14 +774,14 @@ void SetAicMemoryUsage(CsvFields& fields, const RowMetrics& row, const ReportCon
     const double l0cToL1Max = MaxBandwidth(config.socName, "L0C_TO_L1");
     const double l0cToGmMax = MaxBandwidth(config.socName, "L0C_TO_GM");
     SetMetric(
-        fields, "GM_to_L1_bw_usage_rate(%)",
+        fields, "GM_to_L1_bw_usage_rate",
         UsageRate(
             EventBandwidth(row.aic, pmu::GM_TO_L1_EVENT, MEMORY_EVENT_UNIT_BYTES, aicFrequencyMhz, operationDurationUs),
             gmToL1Max),
         UsageRateReason(
             EventBandwidthReason(row.aic, {pmu::GM_TO_L1_EVENT}, aicFrequencyMhz, operationDurationUs), gmToL1Max));
     SetMetric(
-        fields, "L0C_to_L1_bw_usage_rate(%)",
+        fields, "L0C_to_L1_bw_usage_rate",
         UsageRate(
             EventBandwidth(
                 row.aic, pmu::L0C_TO_L1_EVENT, MEMORY_EVENT_UNIT_BYTES, aicFrequencyMhz, operationDurationUs),
@@ -791,7 +789,7 @@ void SetAicMemoryUsage(CsvFields& fields, const RowMetrics& row, const ReportCon
         UsageRateReason(
             EventBandwidthReason(row.aic, {pmu::L0C_TO_L1_EVENT}, aicFrequencyMhz, operationDurationUs), l0cToL1Max));
     SetMetric(
-        fields, "L0C_to_GM_bw_usage_rate(%)",
+        fields, "L0C_to_GM_bw_usage_rate",
         UsageRate(
             EventBandwidth(
                 row.aic, pmu::L0C_TO_GM_EVENT, MEMORY_EVENT_UNIT_BYTES, aicFrequencyMhz, operationDurationUs),
@@ -811,14 +809,14 @@ void SetAivMemoryUsage(CsvFields& fields, const RowMetrics& row, const ReportCon
         operationDurationUs);
     const double gmToUbMax = MaxBandwidth(config.socName, "GM_TO_UB");
     SetMetric(
-        fields, "GM_to_UB_bw_usage_rate(%)",
+        fields, "GM_to_UB_bw_usage_rate",
         UsageRate(
             xgu.has_value() && duration.has_value() ? Bandwidth(*xgu * MEMORY_EVENT_UNIT_BYTES, *duration) :
                                                       std::nullopt,
             gmToUbMax),
         UsageRateReason(xguReason, gmToUbMax));
     SetMetric(
-        fields, "UB_to_GM_bw_usage_rate(%)", std::nullopt,
+        fields, "UB_to_GM_bw_usage_rate", std::nullopt,
         row.aiv.present ? MissingReason::DbiUnavailable : MissingReason::CoreTypeNotApplicable);
 }
 

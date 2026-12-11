@@ -43,7 +43,7 @@
 |---|---|---|---|
 | `address` | `INTEGER` | 无 | 原始ELF中的指令地址，可与`objdump.txt`中的反汇编地址对应。 |
 | `avg_cache_lines_num` | `REAL` | `count` | SIMT全局内存读写指令每个有效Warp访存样本涉及的平均Cache Line数量。 |
-| `avg_cache_line_utilization` | `REAL` | `%` | SIMT全局内存读写指令的有效Warp访存样本的平均Cache Line利用率，按0～100的百分数存储。 |
+| `avg_cache_line_utilization` | `REAL` |  | SIMT全局内存读写指令的有效Warp访存样本的平均Cache Line利用率，按0～1的无量纲比值存储。 |
 | `ub_bank_conflict` | `INTEGER` | `count` | 同一指令地址下有效UB Bank冲突值的最大值。适用于支持的SIMT共享UB访存和SIMD VF向量UB访存。 |
 | `instructions_executed` | `INTEGER` | `count` | 对标量指令，记录其所在基本块的执行次数。对SIMT指令，记录其所在基本块的Warp执行次数。两种计数均按指令地址跨核和子核累加。 |
 | `active_threads` | `INTEGER` | `count` | SIMT指令的活跃线程执行次数。每次执行时参与的线程数均计入总数，按指令地址跨核和子核累加。 |

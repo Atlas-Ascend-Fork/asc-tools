@@ -165,6 +165,8 @@ static int RunSuiteMain()
     config.outputDirectory = (boost::filesystem::path(directory) / "task-counters").string();
     result.taskPmuData.aiv->totalCycles = 3000;
     result.taskPmuData.aiv->values[0x501] = 1950;
+    result.taskPmuData.aiv->values[0x034] = 40;
+    result.taskPmuData.aiv->values[0x035] = 10;
     result.pmuLogs.clear();
     for (uint16_t block = 0; block < 2; ++block) {
         auto row = task;
@@ -181,8 +183,9 @@ static int RunSuiteMain()
     records = ReadSummary(config.outputDirectory);
     CHECK(records[0].get<double>("aiv_total_cycles") == 3000);
     CHECK(std::abs(records[0].get<double>("aiv_vec_ratio") - 0.65) < 1e-6);
-    CHECK(std::abs(records.back().get<double>("aicore_parallel_utilization") - 30) < 1e-6);
-    CHECK(std::abs(records.back().get<double>("aicore_parallel_balance") - 75) < 1e-6);
+    CHECK(std::abs(records[0].get<double>("aiv_icache_miss_rate") - 0.25) < 1e-6);
+    CHECK(std::abs(records.back().get<double>("aicore_parallel_utilization") - 0.30) < 1e-6);
+    CHECK(std::abs(records.back().get<double>("aicore_parallel_balance") - 0.75) < 1e-6);
 
     config.outputDirectory = (boost::filesystem::path(directory) / "mixed").string();
     aclptiPmuDataRow cube{};
@@ -200,7 +203,7 @@ static int RunSuiteMain()
     CHECK(records.back().get<double>("Task Duration(us)") == 10);
     CHECK(records.back().get<std::string>("Current Freq") == "NA");
     CHECK(std::abs(records.back().get<double>("aicore_gm_read_bw(GB/s)") - 0.286102) < 1e-6);
-    CHECK(std::abs(records.back().get<double>("aicore_gm_bw_usage_rate(%)") - 0.026822) < 1e-6);
+    CHECK(std::abs(records.back().get<double>("aicore_gm_bw_usage_rate") - 0.000268) < 1e-6);
 
     config.outputDirectory = (boost::filesystem::path(directory) / "zero").string();
     aclptiProfilingDataResult zero;
