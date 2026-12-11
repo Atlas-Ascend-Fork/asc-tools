@@ -204,7 +204,7 @@ aclError aclrtMemset(void* devPtr, size_t maxCount, int32_t value, size_t count)
         return ACL_ERROR_INVALID_PARAM;
     }
     if (count > maxCount) {
-        printf("[ERROR] The maxCount is %ld", maxCount);
+        printf("[ERROR] aclrtMemset: count %zu is outside the valid range [0, %zu] (maxCount).\n", count, maxCount);
     }
     auto ret = memset_s(devPtr, maxCount, value, count);
     if (ret != EOK) {

@@ -105,16 +105,12 @@ bool TikcppBaseCheck::UpdateMaskArrayAndCheck(std::vector<uint64_t>& maskArray, 
             maskArray[0] = std::min(maskArray[0], maxElePerRep);
         }
         ASCENDC_CHECK_AND_LOG(CheckMaskImm(maskArray[0]), {
-            CHECK_LOG_ERROR(
-                "When maskArray size is 1, mask value %lu "
-                "is invalid",
-                maskArray[0]);
+            CHECK_LOG_ERROR("When maskArray size is 1 in normal mode, mask value %lu must be nonzero.", maskArray[0]);
         });
     } else {
         ASCENDC_CHECK_AND_LOG(CheckMaskArray(maskArray), {
             CHECK_LOG_ERROR(
-                "When maskArray size is 2, maskHigh %lu, "
-                "maskLow %lu is invalid",
+                "When maskArray size is 2 in normal mode, maskHigh %lu and maskLow %lu cannot both be zero.",
                 maskArray[0], maskArray[1]);
         });
     }

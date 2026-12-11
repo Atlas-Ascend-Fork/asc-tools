@@ -321,7 +321,8 @@ void CheckNumBlocksForFfts(uint64_t numBlocks) { CheckBlockdimForFfts(numBlocks)
 void SetGCoreType(int type)
 {
     if (type < MIX_TYPE || type > AIV_TYPE) {
-        std::cout << "Error g_coreType!" << std::endl;
+        std::cout << "Invalid g_coreType " << type << "; valid range is [" << MIX_TYPE << ", " << AIV_TYPE << "]."
+                  << std::endl;
         raise(SIGABRT);
     }
     g_coreType = type;
