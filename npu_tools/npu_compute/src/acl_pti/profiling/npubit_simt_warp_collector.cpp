@@ -14,6 +14,7 @@
 
 #include "injection/injection_hook.h"
 #include "common/npu_compute_log.h"
+#include "npubit_device.h"
 
 #include <algorithm>
 #include <securec.h>
@@ -66,12 +67,10 @@ struct WarpResources {
 
     ~WarpResources()
     {
-        const auto unload =
-            reinterpret_cast<aclrtBinaryUnLoadFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtBinaryUnLoad));
-        if (binary != nullptr && (unload == nullptr || unload(binary) != ACL_SUCCESS)) {
-            // Runtime 可能仍持有 ELF 内存；保留 image 直至进程退出。
-            (void)patchedObject.release();
-        }
+        // Deliberately kept loaded until process exit: the runtime recycles freed device
+        // binary-pool chunks and the AI core may execute stale cached contents of a recycled
+        // slot when a different companion is loaded into it.
+        RetainNpubitCompanionBinary(binary, std::move(patchedObject));
 
         const auto freeDevice = reinterpret_cast<aclrtFreeFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtFree));
         if (freeDevice != nullptr) {
