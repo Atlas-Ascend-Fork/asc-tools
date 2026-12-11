@@ -124,6 +124,44 @@ def diff_files(baseline: Path, opt: Path) -> dict[str, str]:
     return out
 
 
+def count_changed_lines(baseline: Path, opt: Path, changed: dict[str, str]) -> int:
+    """Count text line changes only for the paths included in the audit."""
+    proc = subprocess.run(
+        [
+            "git",
+            "diff",
+            "--no-index",
+            "--numstat",
+            "-z",
+            "--no-renames",
+            "--",
+            str(baseline),
+            str(opt),
+        ],
+        capture_output=True,
+    )
+    if proc.returncode not in (0, 1):
+        raise RuntimeError(os.fsdecode(proc.stderr).strip())
+    records = iter(proc.stdout.split(b"\0")[:-1])
+    total = 0
+    for record in records:
+        added, removed, name = record.split(b"\t", 2)
+        if name:
+            path = Path(os.fsdecode(name))
+            root = baseline if baseline in path.parents else opt
+        else:
+            before, after = next(records), next(records)
+            # --no-index reports both paths and uses /dev/null for an absent side.
+            path, root = (
+                (Path(os.fsdecode(before)), baseline)
+                if after == b"/dev/null"
+                else (Path(os.fsdecode(after)), opt)
+            )
+        if path.relative_to(root).as_posix() in changed and added != b"-":
+            total += int(added) + int(removed)
+    return total
+
+
 def declared_files(card: dict) -> list[str] | None:
     """方案卡声明的改动文件集（diff_sketch_files；旧卡无此字段 → None）。"""
     v = card.get("diff_sketch_files")
@@ -196,29 +234,7 @@ def main() -> int:
     changed = {
         rel: st for rel, st in diff_files(baseline, opt).items() if not is_excluded(rel)
     }
-    # 统计改动行数（仅 M 文件；A/D 大文件同样计入 diff 语义但极少见）
-    n_lines = 0
-    if changed:
-        proc = subprocess.run(
-            [
-                "git",
-                "diff",
-                "--no-index",
-                "--numstat",
-                "--no-renames",
-                str(baseline),
-                str(opt),
-            ],
-            capture_output=True,
-            text=True,
-        )
-        for line in proc.stdout.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 3:
-                try:
-                    n_lines += int(parts[0]) + int(parts[1])
-                except ValueError:
-                    pass
+    n_lines = count_changed_lines(baseline, opt, changed) if changed else 0
 
     declared = declared_files(card)
     out_of_scope = []
