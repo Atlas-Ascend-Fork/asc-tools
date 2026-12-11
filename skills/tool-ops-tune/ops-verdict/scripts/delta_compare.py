@@ -83,6 +83,10 @@ def main() -> int:
     )
     ap.add_argument("--noise-band", type=float, default=NOISE_BAND)
     args = ap.parse_args()
+    if not 0 <= args.noise_band < 1:
+        ap.error(
+            "--noise-band must be a finite non-negative number below 1 (0 <= noise-band < 1)"
+        )
 
     base, after = load(args.baseline), load(args.after)
 

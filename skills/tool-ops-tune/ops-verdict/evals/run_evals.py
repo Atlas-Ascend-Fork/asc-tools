@@ -15,10 +15,10 @@
   没有守护力。判定已经进脚本（verdict.py），评测必须跟着进脚本：
   任何阈值/规则变更必须先过本回归全绿。
 
-用例分两组（共 43 条）：
+用例分两组：
   - E1-E26：verdict.py 判定回归（fixture → 断言 findings/verdict；含 R 值
     临界值双侧守护 E12b/E12c——区间重叠只在边界值暴露）
-  - S1-S17：门禁脚本回归（snapshot/delta_compare/batch/加载校验/边界）——
+  - S1-S17（含 S8b）：门禁脚本回归（snapshot/delta_compare/batch/加载校验/边界）——
     Step 4 的结论门禁（KEEP/REVERT 判错 = 错误归档）与加载校验负例的
     回归网；S13/S14 守护 batch_pipeline 结论分类
     与 delta_compare 口径键缺失留痕（issue #308）；S15-S17 守护精度三态
@@ -522,6 +522,10 @@ SCRIPT_CASES = [
         "desc": "--noise-band 0.01 override -> a 2% difference is judged REVERT (1% falls inside the new band)",
     },
     {
+        "id": "S8b-noise-band-range",
+        "desc": "invalid bands exit 2 without writing a report; a zero band exposes a slowdown",
+    },
+    {
         "id": "S9-jitter-diagnostics",
         "desc": "distribution fields (p95>2xp50) -> jitter-diagnostics section + bimodal hint",
     },
@@ -705,6 +709,23 @@ def run_script_case(case: dict, verbose: bool) -> tuple[bool, list[str]]:
                 errs.append(
                     f"after the --noise-band 0.01 override this should be REVERT (out={p.stdout[:80]})"
                 )
+        elif cid == "S8b-noise-band-range":
+            b = _mk_snap(td, "baseline", kernel_avg_us=100.0)
+            a = _mk_snap(td, "after", kernel_avg_us=110.0)
+            report = Path(td) / "comp.md"
+            for value in ("-0.1", "nan", "inf", "1", "1.5"):
+                p = _run_delta(td, b, a, [f"--noise-band={value}"])
+                if (
+                    p.returncode != 2
+                    or "--noise-band" not in p.stderr
+                    or report.exists()
+                ):
+                    errs.append(
+                        f"invalid noise band {value} must exit 2 without a report"
+                    )
+            p = _run_delta(td, b, a, ["--noise-band", "0"])
+            if p.returncode != 0 or "REVERT" not in p.stdout or not report.is_file():
+                errs.append("zero noise band should report REVERT for a slowdown")
         elif cid == "S9-jitter-diagnostics":
             b = _mk_snap(
                 td,
