@@ -380,7 +380,7 @@ npu-compute --import ./reports/profile.npu-rep --export ./restored
 - 芯片类型：当前仅支持Ascend 950PR&950DT系列产品。
 - 编程语言：待采集的算子当前仅支持Ascend C。
 - 算子调用方式：支持通过`<<<>>>`或`aclnn`调用算子。
-- 目标程序必须具有执行权限，可以是可执行文件或脚本，能够在未使用`npu-compute`时独立运行。
+- 目标程序必须具有执行权限，可以是可执行文件或脚本，能够在未使用`npu-compute`时正确执行。
 - 目标程序及其启动的脚本不能再次运行`npu-compute`，检测到嵌套采集时本次采集失败且不会生成报告。
 
 ### kernel模式调用约束
@@ -406,7 +406,8 @@ npu-compute --import ./reports/profile.npu-rep --export ./restored
 - `PmSampling` Section用于分析SIMT指令的阻塞情况。硬件按周期采样，SIMT代码执行时间过短时可能错过采样时刻，导致`PcSampling`表为空。工具仍会保留其他Section的成功结果。
 - `SourceCounter` Section的SIMT UB Bank冲突指标仅支持SIMT线程通过`__ubuf__`指针直接读写线程块共享的UB数据。SIMD VF的对应指标仅支持可识别的向量UB读写形式，也就是通过`asc_load`从UB读入向量寄存器，或通过`asc_store`从向量寄存器写回UB。
 - 使用`Communication` Section采集AIV预定义和自定义时间打点时，需在编译算子时添加`-DASCENDC_TIME_STAMP_ON`，使`AscendC::PrintTimeStamp`上报设备时间戳。
-- 为SIMT算子采集`Pipeline` Section或`PmSampling` Section时，不支持使用`noinline`的`__aicore__`函数，例如`printf`和`asc_dump`。
+- 为SIMT算子采集`Pipeline` Section或`PmSampling` Section时，算子不支持使用非`inline`的子函数，例如`printf`和`asc_dump`。
+- 使用`Pipeline` Section或`PmSampling` Section采集性能数据时，算子编译需要添加`-fno-jump-tables`编译参数，否则算子插桩执行可能运行异常，导致数据采集失败。
 
 ## 关键特性说明
 

@@ -226,6 +226,7 @@ add_custom_command(TARGET npu_compute_test POST_BUILD
   COMMENT "Stage libnpu_compute_processor.so for CLI/launcher tests")
 
 add_library(npu_compute_launcher_core_test STATIC
+  ${NPU_COMPUTE_SOURCE_DIR}/src/compute/biu/biu_pipeline.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/cli/report/csv_reader.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/cli/report/csv_sqlite_writer.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/cli/report/summary_sqlite_finalizer.cpp

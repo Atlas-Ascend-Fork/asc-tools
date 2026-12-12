@@ -158,6 +158,20 @@ int OpenFile(const std::string& path, int flags, mode_t mode)
     return OpenChecked(path, flags | O_NONBLOCK, false, mode);
 }
 
+std::FILE* OpenBinaryFile(const std::string& path, BinaryFileMode mode)
+{
+    const bool read = mode == BinaryFileMode::Read;
+    FileDescriptor fd(OpenFile(path, read ? O_RDONLY : O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR));
+    if (fd.Get() < 0) {
+        return nullptr;
+    }
+    auto* stream = ::fdopen(fd.Get(), read ? "rb" : "wb");
+    if (stream != nullptr) {
+        (void)fd.Release();
+    }
+    return stream;
+}
+
 bool NormalizePath(const std::string& path, PathKind kind, std::string& normalized)
 {
     boost::filesystem::path candidate;

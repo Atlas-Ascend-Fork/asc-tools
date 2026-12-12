@@ -9,6 +9,7 @@
 # ----------------------------------------------------------------------------------------------------------
 add_library(npu_compute_launcher_core STATIC
   ../common/trace_writer.cpp
+  ../compute/biu/biu_pipeline.cpp
   ipc/artifact_receiver.cpp
   ipc/uds_client.cpp
   config/config.cpp

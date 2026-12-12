@@ -14,10 +14,13 @@
 #include <boost/filesystem.hpp>
 #include <boost/system/error_code.hpp>
 
+#include <cstdint>
+#include <initializer_list>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #define CHECK(condition)                                      \
     do {                                                      \
@@ -140,4 +143,225 @@ TEST(NpuComputePipeTraceFinalizer, KeepsCompletedFragmentFromFailedCollection)
     const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     EXPECT_NE(json.find("SCALAR"), std::string::npos);
     EXPECT_EQ(json.find("broken"), std::string::npos);
+}
+
+namespace {
+std::string WordBytes(std::initializer_list<uint32_t> words)
+{
+    std::string bytes;
+    for (const uint32_t word : words) {
+        for (unsigned int shift = 0; shift < 32U; shift += 8U) {
+            bytes.push_back(static_cast<char>((word >> shift) & 0xffU));
+        }
+    }
+    return bytes;
+}
+
+std::string RawTraceBytes()
+{
+    return WordBytes(
+        {0xe00003e8U, 0xe0000000U, 0xe0000000U, 0xe0000000U, 0xf0000000U, 0xf001000aU, 0xf0000014U, 0xf0010004U});
+}
+
+std::string RawFragment(const std::string& bytes)
+{
+    std::string header;
+    header.push_back(static_cast<char>(bytes.size() & 0xffU));
+    header.push_back(static_cast<char>(bytes.size() >> 8U));
+    return header + bytes;
+}
+
+std::string RawManifest(size_t aicBytes, size_t aivBytes, size_t aicFragments)
+{
+    return R"({"version":1,"state":"complete","status":0,"fragments":[{"resultSequence":"0",)"
+           R"("replayId":"7","deviceId":0,"file":"result-0.bin","biuRaw":{"syscntFrequencyHz":50000000,)"
+           R"("aicFrequencyHz":1000000000,"aivFrequencyHz":1000000000,"channels":[)"
+           R"({"groupId":0,"coreKind":0,"bytes":")" +
+           std::to_string(aicBytes) + R"(","fragmentCount":")" + std::to_string(aicFragments) +
+           R"("},{"groupId":0,"coreKind":1,"bytes":")" + std::to_string(aivBytes) + R"(","fragmentCount":"1"}]}}]})";
+}
+} // namespace
+
+TEST(NpuComputePipeTraceFinalizer, DecodesRawChannelsAndWarnsOnceForRemainingBytes)
+{
+    TestDirectory directory;
+    const auto process = directory.Path() / ".biu-staging/process-uds";
+    ASSERT_TRUE(boost::filesystem::create_directories(process));
+    const auto bytes = RawTraceBytes();
+    // The first word spans two fragments and the last fragment in the first stream ends with a 2-byte tail.
+    ASSERT_TRUE(Write(
+        process / "result-0.bin", RawFragment(bytes.substr(0, 1)) + RawFragment(bytes.substr(1, 3)) +
+                                      RawFragment(bytes.substr(4) + "\x11\x22") + RawFragment(bytes)));
+    ASSERT_TRUE(Write(process / "manifest.json", RawManifest(bytes.size() + 2U, bytes.size(), 3)));
+    std::string error;
+    std::vector<std::string> issues;
+    testing::internal::CaptureStderr();
+    const bool ok = npucompute::cli::FinalizePipeTrace(directory.Path(), true, &error, &issues);
+    const auto warnings = testing::internal::GetCapturedStderr();
+    ASSERT_TRUE(ok) << error;
+    EXPECT_TRUE(issues.empty());
+    EXPECT_NE(warnings.find("discarding 2 trailing bytes"), std::string::npos);
+    EXPECT_EQ(warnings.find("discarding 2 trailing bytes"), warnings.rfind("discarding 2 trailing bytes"));
+    std::ifstream input((directory.Path() / "PipeTrace.json").string());
+    const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    EXPECT_NE(json.find("group0.cubecore"), std::string::npos);
+    EXPECT_NE(json.find("group0.veccore0"), std::string::npos);
+}
+
+TEST(NpuComputePipeTraceFinalizer, RejectsTruncatedRawArtifact)
+{
+    TestDirectory directory;
+    const auto process = directory.Path() / ".biu-staging/process-uds";
+    ASSERT_TRUE(boost::filesystem::create_directories(process));
+    const auto bytes = RawTraceBytes();
+    ASSERT_TRUE(Write(process / "result-0.bin", RawFragment(bytes)));
+    ASSERT_TRUE(Write(process / "manifest.json", RawManifest(bytes.size(), bytes.size(), 1)));
+    std::string error;
+    std::vector<std::string> issues;
+    EXPECT_FALSE(npucompute::cli::FinalizePipeTrace(directory.Path(), true, &error, &issues));
+    ASSERT_EQ(issues.size(), 1U);
+    EXPECT_NE(issues.front().find("raw BIU artifact length mismatch"), std::string::npos);
+    EXPECT_FALSE(boost::filesystem::exists(directory.Path() / "PipeTrace.json"));
+}
+
+TEST(NpuComputePipeTraceFinalizer, TransportGapResynchronizesEveryBytePhaseAndClearsRegions)
+{
+    for (const size_t phase : {0U, 1U, 2U, 3U}) {
+        TestDirectory directory;
+        const auto process = directory.Path() / ".biu-staging/process-uds";
+        ASSERT_TRUE(boost::filesystem::create_directories(process));
+        // Region1 starts before the gap; its stop after the gap must not close it.
+        const auto prefix = WordBytes({0xe0000064U, 0xe1000000U, 0xe2000000U, 0xe3000000U, 0x04010001U});
+        const auto suffix =
+            std::string(phase, '\x55') +
+            WordBytes({0xe00000c8U, 0xe1000000U, 0xe2000000U, 0xe3000000U, 0x0c010001U, 0x04020001U, 0x0c020002U});
+        const auto healthy = RawTraceBytes();
+        ASSERT_TRUE(Write(
+            process / "result-0.bin", RawFragment(prefix + "\x11\x22") + RawFragment(suffix.substr(0, phase + 7U)) +
+                                          RawFragment(suffix.substr(phase + 7U)) + RawFragment(healthy)));
+        auto manifest = RawManifest(prefix.size() + 2U + suffix.size(), healthy.size(), 3);
+        manifest.replace(manifest.find("\"version\":1"), 11, "\"version\":2");
+        const auto index = manifest.find("\"coreKind\":0");
+        manifest.insert(index, "\"gapBeforeFragments\":[\"1\"],");
+        ASSERT_TRUE(Write(process / "manifest.json", manifest));
+        std::string error;
+        std::vector<std::string> issues;
+        ASSERT_TRUE(npucompute::cli::FinalizePipeTrace(directory.Path(), true, &error, &issues)) << phase << error;
+        EXPECT_FALSE(issues.empty());
+        std::ifstream input((directory.Path() / "PipeTrace.json").string());
+        const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        EXPECT_EQ(json.find("\"Region1\""), std::string::npos);
+        EXPECT_NE(json.find("\"Region2\""), std::string::npos) << phase;
+        EXPECT_NE(json.find("\"MarkStamp1025\""), std::string::npos);
+        EXPECT_NE(json.find("group0.veccore0"), std::string::npos);
+    }
+}
+
+TEST(NpuComputePipeTraceFinalizer, PublishesValidPrefixAndOtherChannelsAfterBiuDecodeError)
+{
+    TestDirectory directory;
+    const auto process = directory.Path() / ".biu-staging/process-uds";
+    ASSERT_TRUE(boost::filesystem::create_directories(process));
+    const auto healthy = RawTraceBytes();
+    const auto damaged = healthy + std::string("\0\0\0\x70", 4);
+    ASSERT_TRUE(Write(process / "result-0.bin", RawFragment(damaged) + RawFragment(healthy)));
+    ASSERT_TRUE(Write(process / "manifest.json", RawManifest(damaged.size(), healthy.size(), 1)));
+    std::string error;
+    std::vector<std::string> issues;
+    ASSERT_TRUE(npucompute::cli::FinalizePipeTrace(directory.Path(), true, &error, &issues)) << error;
+    ASSERT_EQ(issues.size(), 1U);
+    EXPECT_NE(issues[0].find("partial BIU trace"), std::string::npos);
+    EXPECT_NE(issues[0].find("group=0 core=0 status=15 word_offset=8"), std::string::npos);
+    std::ifstream input((directory.Path() / "PipeTrace.json").string());
+    const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    EXPECT_NE(json.find("group0.cubecore"), std::string::npos);
+    EXPECT_NE(json.find("group0.veccore0"), std::string::npos);
+}
+
+TEST(NpuComputePipeTraceFinalizer, GapWithoutIndependentStampKeepsPrefixAndOtherChannel)
+{
+    TestDirectory directory;
+    const auto process = directory.Path() / ".biu-staging/process-uds";
+    ASSERT_TRUE(boost::filesystem::create_directories(process));
+    const auto prefix = WordBytes({0xe0000064U, 0xe1000000U, 0xe2000000U, 0xe3000000U, 0x00010001U});
+    const auto suffix = WordBytes({0xe00000c8U, 0xe0000000U, 0xe0000000U, 0xe0000000U, 0x00020001U});
+    const auto healthy = RawTraceBytes();
+    ASSERT_TRUE(Write(process / "result-0.bin", RawFragment(prefix) + RawFragment(suffix) + RawFragment(healthy)));
+    auto manifest = RawManifest(prefix.size() + suffix.size(), healthy.size(), 2);
+    manifest.replace(manifest.find("\"version\":1"), 11, "\"version\":2");
+    manifest.insert(manifest.find("\"coreKind\":0"), "\"gapBeforeFragments\":[\"1\"],");
+    ASSERT_TRUE(Write(process / "manifest.json", manifest));
+    std::string error;
+    std::vector<std::string> issues;
+    ASSERT_TRUE(npucompute::cli::FinalizePipeTrace(directory.Path(), true, &error, &issues)) << error;
+    ASSERT_FALSE(issues.empty());
+    EXPECT_NE(issues.front().find("transport discontinuity"), std::string::npos);
+    std::ifstream input((directory.Path() / "PipeTrace.json").string());
+    const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    EXPECT_NE(json.find("\"MarkStamp1\""), std::string::npos);
+    EXPECT_EQ(json.find("\"MarkStamp2\""), std::string::npos);
+    EXPECT_NE(json.find("group0.veccore0"), std::string::npos);
+}
+
+TEST(NpuComputePipeTraceFinalizer, RejectsOutOfRangeOrUnorderedTransportGapMetadata)
+{
+    for (const auto* gaps : {"[\"2\"]", "[\"1\",\"1\"]", "[\"1\",\"0\"]", "[\"-1\"]"}) {
+        TestDirectory directory;
+        const auto process = directory.Path() / ".biu-staging/process-uds";
+        ASSERT_TRUE(boost::filesystem::create_directories(process));
+        const auto bytes = RawTraceBytes();
+        ASSERT_TRUE(Write(process / "result-0.bin", RawFragment(bytes) + RawFragment(bytes)));
+        auto manifest = RawManifest(bytes.size(), bytes.size(), 1);
+        manifest.replace(manifest.find("\"version\":1"), 11, "\"version\":2");
+        manifest.insert(manifest.find("\"coreKind\":0"), std::string("\"gapBeforeFragments\":") + gaps + ",");
+        ASSERT_TRUE(Write(process / "manifest.json", manifest));
+        std::string error;
+        std::vector<std::string> issues;
+        EXPECT_FALSE(npucompute::cli::FinalizePipeTrace(directory.Path(), true, &error, &issues)) << gaps;
+        EXPECT_FALSE(boost::filesystem::exists(directory.Path() / "PipeTrace.json"));
+    }
+}
+
+TEST(NpuComputePipeTraceFinalizer, WarnsWhenNoIssueCollectorIsProvided)
+{
+    TestDirectory directory;
+    const auto process = directory.Path() / ".biu-staging/process-uds";
+    ASSERT_TRUE(boost::filesystem::create_directories(process));
+    const auto healthy = RawTraceBytes();
+    const auto damaged = healthy + std::string("\0\0\0\x70", 4);
+    ASSERT_TRUE(Write(process / "result-0.bin", RawFragment(damaged) + RawFragment(healthy)));
+    ASSERT_TRUE(Write(process / "manifest.json", RawManifest(damaged.size(), healthy.size(), 1)));
+    std::string error;
+    testing::internal::CaptureStderr();
+    const bool finalized = npucompute::cli::FinalizePipeTrace(directory.Path(), true, &error);
+    const std::string warnings = testing::internal::GetCapturedStderr();
+    ASSERT_TRUE(finalized) << error;
+    EXPECT_NE(warnings.find("retained_events=1\n"), std::string::npos);
+}
+
+TEST(NpuComputePipeTraceFinalizer, DropsBackwardRegionButPublishesBothMarksAndLaterIntervals)
+{
+    TestDirectory directory;
+    const auto process = directory.Path() / ".biu-staging/process-uds";
+    ASSERT_TRUE(boost::filesystem::create_directories(process));
+    // Region1 opens at anchor 200, closes at 100; the extra stop must not reuse that start.
+    const auto damaged = WordBytes(
+        {0xe00000c8U, 0xe1000000U, 0xe2000000U, 0xe3000000U, 0x04010001U, 0xe0000064U, 0xe1000000U, 0xe2000000U,
+         0xe3000000U, 0x0c010001U, 0x0c01ffffU, 0x04020001U, 0x0c020002U});
+    const auto healthy = RawTraceBytes();
+    ASSERT_TRUE(Write(process / "result-0.bin", RawFragment(damaged) + RawFragment(healthy)));
+    ASSERT_TRUE(Write(process / "manifest.json", RawManifest(damaged.size(), healthy.size(), 1)));
+    std::string error;
+    std::vector<std::string> issues;
+    ASSERT_TRUE(npucompute::cli::FinalizePipeTrace(directory.Path(), true, &error, &issues)) << error;
+    EXPECT_EQ(issues.size(), 1U);
+    if (!issues.empty()) {
+        EXPECT_NE(issues.front().find("word_offset=9"), std::string::npos);
+    }
+    std::ifstream input((directory.Path() / "PipeTrace.json").string());
+    const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(json.find("\"Region1\""), std::string::npos);
+    for (const char* name : {"MarkStamp1025", "MarkStamp3073", "Region2", "group0.veccore0"}) {
+        EXPECT_NE(json.find(name), std::string::npos) << name;
+    }
 }

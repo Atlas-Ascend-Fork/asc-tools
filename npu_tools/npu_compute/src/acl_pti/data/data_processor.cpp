@@ -231,17 +231,9 @@ void DataProcessor::Process(DataItem& item)
             return;
         }
         AddDecodedRecord(item.replayId, decoded.Value());
-    } else if (const auto* biu = std::get_if<BiuChunk>(&item.payload)) {
+    } else if (auto* biu = std::get_if<BiuChunk>(&item.payload)) {
         AllocationFailure("NPU_COMPUTE_TEST_OPAQUE_AGGREGATE_OOM");
-        // Decode byte order only; BIU timing and interval reconstruction belong to libnpu-compute.
-        auto& words = replay.pipelineData[biu->key];
-        const size_t begin = words.size();
-        const size_t count = biu->bytes.size() / sizeof(uint32_t);
-        // Resize once to preserve geometric growth; no intermediate word vector is needed.
-        words.resize(begin + count);
-        for (size_t index = 0; index < count; ++index) {
-            words[begin + index] = ReadLittleEndianWord(biu->bytes.data() + index * sizeof(uint32_t));
-        }
+        replay.pipelineData[biu->key].push_back({std::move(biu->bytes), biu->discontinuity});
         replay.format = aclptiBiuFormat::Chip6;
     } else {
         AllocationFailure("NPU_COMPUTE_TEST_OPAQUE_AGGREGATE_OOM");

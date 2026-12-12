@@ -52,10 +52,11 @@ private:
         uint64_t recordIndex;
         PmuSlots events;
     };
-    // Receive-side bytes are owned here; the worker converts them to little-endian words.
+    // Owns a raw callback fragment until the worker moves it into the collection result.
     struct BiuChunk {
         aclptiPipelineKey key;
         std::vector<uint8_t> bytes;
+        bool discontinuity = false;
     };
     // Queue entries never retain Msprof callback memory or references to ActiveReplay.
     struct DataItem {
@@ -63,7 +64,7 @@ private:
         std::variant<RawRecord, BiuChunk, aclptiRawDataChunk> payload{RawRecord{}};
     };
 
-    // Transport continuity for one source channel. A new packet must restart at offset zero.
+    // Expected transport position. BIU discontinuities are retained as explicit boundaries.
     struct ReceiveState {
         size_t expectedOffset = 0;
         bool packetOpen = false;
@@ -96,7 +97,7 @@ private:
         std::map<aclptiBlockKey, aclptiPmuDataRow> pmuLogs;
         aclptiTaskPmuData taskPmuData;
         std::vector<aclptiPmuIdentity> pmuRecords;
-        std::map<aclptiPipelineKey, std::vector<uint32_t>> pipelineData;
+        aclptiBiuChannelChunks pipelineData;
         std::vector<aclptiRawDataChunk> pcSamplingData;
     };
 

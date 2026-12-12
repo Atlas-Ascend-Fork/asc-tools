@@ -7,7 +7,7 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
-#include "biu/biu_pipeline.h"
+#include "biu_pipeline.h"
 
 #include <boost/filesystem.hpp>
 #include <boost/system/error_code.hpp>
@@ -15,7 +15,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iomanip>
 #include <limits>
+#include <locale>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -36,7 +38,6 @@ constexpr uint32_t EVENTS_MASK = 0xfffU;
 constexpr uint32_t TIME_MASK = 0xffffU;
 constexpr std::size_t STAMP_WORD_COUNT = 4;
 constexpr std::size_t PIPE_COUNT = 7;
-constexpr uint64_t MAX_REPLAY_BYTES = 64U * 1024U * 1024U;
 constexpr std::array<uint16_t, 8> END_MARK_SEQUENCE = {0xd88, 0xd99, 0xdaa, 0xdbb, 0xdcc, 0xddd, 0xdee, 0xdff};
 constexpr std::array<const char*, 12> REGION_COLORS = {
     "grass_green",
@@ -84,114 +85,228 @@ struct ParsedChannelEvents {
     std::optional<EndMarkState> endMark;
 };
 
-struct StampAssembler {
-    std::array<uint32_t, STAMP_WORD_COUNT> words{};
-    std::size_t size = 0;
-
-    void Reset() { size = 0; }
-};
+using StampWords = std::array<uint32_t, STAMP_WORD_COUNT>;
 
 uint8_t Ctrl(uint32_t word) { return static_cast<uint8_t>((word >> CTRL_SHIFT) & CTRL_MASK); }
 uint16_t Events(uint32_t word) { return static_cast<uint16_t>((word >> EVENTS_SHIFT) & EVENTS_MASK); }
 uint16_t TimeData(uint32_t word) { return static_cast<uint16_t>(word & TIME_MASK); }
 
-uint64_t Timestamp(const StampAssembler& stamp)
+uint64_t Timestamp(const StampWords& stamp)
 {
-    return static_cast<uint64_t>(TimeData(stamp.words[0])) | (static_cast<uint64_t>(TimeData(stamp.words[1])) << 16U) |
-           (static_cast<uint64_t>(TimeData(stamp.words[2])) << 32U) |
-           (static_cast<uint64_t>(TimeData(stamp.words[3])) << 48U);
+    return static_cast<uint64_t>(TimeData(stamp[0])) | (static_cast<uint64_t>(TimeData(stamp[1])) << 16U) |
+           (static_cast<uint64_t>(TimeData(stamp[2])) << 32U) | (static_cast<uint64_t>(TimeData(stamp[3])) << 48U);
 }
 
-uint16_t BlockId(const StampAssembler& stamp)
+uint16_t BlockId(const StampWords& stamp)
 {
-    return static_cast<uint16_t>(((stamp.words[0] >> 16U) & 0xffU) | ((stamp.words[1] >> 8U) & 0xff00U));
+    return static_cast<uint16_t>(((stamp[0] >> 16U) & 0xffU) | ((stamp[1] >> 8U) & 0xff00U));
 }
 
 bool ValidFrequency(double frequency) { return frequency > 0.0 && std::isfinite(frequency); }
-
-aclptiResult ReadOriginChannel(const std::vector<uint32_t>& words, uint64_t* origin, bool* found, BiuParseStats* stats)
-{
-    StampAssembler stamp;
-    bool afterEnd = false;
-    for (uint32_t word : words) {
-        if (word == END_WORD) {
-            if (stamp.size != 0) {
-                ++stats->invalidRecordCount;
-                return ACLPTI_ERROR_TRACE_INCOMPLETE;
-            }
-            afterEnd = true;
-            continue;
-        }
-        if (afterEnd && word == PADDING_WORD) {
-            stats->paddingBytes += sizeof(uint32_t);
-            continue;
-        }
-        afterEnd = false;
-        const uint8_t ctrl = Ctrl(word);
-        if (ctrl == 14U) {
-            stamp.words[stamp.size++] = word;
-            if (stamp.size == STAMP_WORD_COUNT) {
-                const uint64_t timestamp = Timestamp(stamp);
-                if (!*found || timestamp < *origin) {
-                    *origin = timestamp;
-                }
-                *found = true;
-                stamp.Reset();
-            }
-            continue;
-        }
-        if (stamp.size != 0) {
-            ++stats->invalidRecordCount;
-            return ACLPTI_ERROR_TRACE_INCOMPLETE;
-        }
-        if ((ctrl >= 7U && ctrl <= 9U) || (ctrl >= 11U && ctrl <= 13U)) {
-            ++stats->invalidRecordCount;
-            return ACLPTI_ERROR_DECODE;
-        }
-    }
-    if (stamp.size != 0) {
-        ++stats->invalidRecordCount;
-        return ACLPTI_ERROR_TRACE_INCOMPLETE;
-    }
-    return ACLPTI_SUCCESS;
-}
-
-aclptiResult FindOrigin(const aclptiPipelineData& replay, uint64_t* origin, BiuParseStats* stats)
-{
-    bool found = false;
-    for (const auto& [channel, words] : replay.channels) {
-        static_cast<void>(channel);
-        if (words.size() > MAX_REPLAY_BYTES / sizeof(uint32_t) ||
-            stats->payloadBytes > MAX_REPLAY_BYTES - words.size() * sizeof(uint32_t)) {
-            return ACLPTI_ERROR_OUT_OF_MEMORY;
-        }
-        stats->payloadBytes += words.size() * sizeof(uint32_t);
-        const aclptiResult status = ReadOriginChannel(words, origin, &found, stats);
-        if (status != ACLPTI_SUCCESS) {
-            return status;
-        }
-    }
-    return found ? ACLPTI_SUCCESS : ACLPTI_ERROR_TRACE_INCOMPLETE;
-}
 
 double ChannelFrequency(const BiuClockConfig& clocks, aclptiBiuCoreKind kind)
 {
     return kind == aclptiBiuCoreKind::Aic ? clocks.aicFrequencyHz : clocks.aivFrequencyHz;
 }
 
-double CurrentTimeUs(uint64_t anchor, uint64_t origin, uint64_t cycles, double syscntFrequency, double coreFrequency)
+aclptiResult ValidateChannel(const aclptiPipelineKey& key, const BiuClockConfig& clocks)
 {
-    return static_cast<double>(anchor - origin) * MICROSECONDS_PER_SECOND / syscntFrequency +
-           static_cast<double>(cycles) * MICROSECONDS_PER_SECOND / coreFrequency;
+    if (key.groupId > 5U || (key.coreKind != aclptiBiuCoreKind::Aic && key.coreKind != aclptiBiuCoreKind::Aiv0 &&
+                             key.coreKind != aclptiBiuCoreKind::Aiv1)) {
+        return ACLPTI_ERROR_INVALID_PARAMETER;
+    }
+    return ValidFrequency(ChannelFrequency(clocks, key.coreKind)) ? ACLPTI_SUCCESS : ACLPTI_ERROR_RESULT_UNRELIABLE;
+}
+
+// Chip6 absolute timestamp words carry the ordered high-byte tags E0, E1, E2, E3.
+// A lone E word cannot establish the position of a timestamp fragment after a gap.
+std::size_t NextIndependentStamp(const std::vector<uint32_t>& words, std::size_t index, std::size_t end)
+{
+    constexpr uint32_t firstTag = 0xe0U;
+    while (end - index >= STAMP_WORD_COUNT) {
+        std::size_t part = 0;
+        while (part < STAMP_WORD_COUNT && (words[index + part] >> 24U) == firstTag + part) {
+            ++part;
+        }
+        if (part == STAMP_WORD_COUNT) {
+            return index;
+        }
+        ++index;
+    }
+    return end;
+}
+
+enum class RecordKind { Stamp, Event, End, Padding, Gap };
+
+struct ChannelRecord {
+    RecordKind kind;
+    std::size_t wordOffset;
+    aclptiResult status = ACLPTI_SUCCESS;
+};
+
+// Both passes use this cursor for framing. After a gap only an independently tagged stamp can restart the clock.
+class ChannelRecordReader {
+public:
+    ChannelRecordReader(const std::vector<uint32_t>& words, uint64_t origin, const std::vector<std::size_t>* breaks)
+        : words_(words), origin_(origin), breaks_(breaks)
+    {}
+
+    std::size_t Position() const { return next_; }
+    uint64_t AnchorTicksSinceOrigin() const { return anchorTicksSinceOrigin_; }
+    uint64_t Cycles() const { return cycles_; }
+    uint16_t Block() const { return blockId_; }
+
+    ChannelRecord Read()
+    {
+        if (breaks_ != nullptr && nextBreak_ < breaks_->size() && next_ == (*breaks_)[nextBreak_]) {
+            const auto offset = next_;
+            ++nextBreak_;
+            return Gap(offset, ACLPTI_ERROR_TRACE_INCOMPLETE);
+        }
+        const std::size_t offset = next_++;
+        const uint32_t word = words_[offset];
+        if (word == END_WORD) {
+            afterEnd_ = true;
+            hasAnchor_ = false;
+            return {RecordKind::End, offset};
+        }
+        if (afterEnd_ && word == PADDING_WORD) {
+            return {RecordKind::Padding, offset};
+        }
+        afterEnd_ = false;
+        const uint8_t ctrl = Ctrl(word);
+        if (ctrl == 14U) {
+            return ReadStamp(offset);
+        }
+        if ((ctrl >= 7U && ctrl <= 9U) || (ctrl >= 11U && ctrl <= 13U)) {
+            return Gap(offset, ACLPTI_ERROR_DECODE);
+        }
+        if (!hasAnchor_ || cycles_ > std::numeric_limits<uint64_t>::max() - TimeData(word)) {
+            return Gap(offset, ACLPTI_ERROR_ASSEMBLE);
+        }
+        cycles_ += TimeData(word);
+        return {RecordKind::Event, offset};
+    }
+
+private:
+    std::size_t SegmentEnd() const
+    {
+        return breaks_ != nullptr && nextBreak_ < breaks_->size() ? (*breaks_)[nextBreak_] : words_.size();
+    }
+
+    ChannelRecord Gap(std::size_t offset, aclptiResult status)
+    {
+        hasAnchor_ = false;
+        afterEnd_ = false;
+        next_ = NextIndependentStamp(words_, next_, SegmentEnd());
+        return {RecordKind::Gap, offset, status};
+    }
+
+    ChannelRecord ReadStamp(std::size_t offset)
+    {
+        StampWords stamp{};
+        stamp[0] = words_[offset];
+        for (std::size_t part = 1; part < stamp.size(); ++part) {
+            if (next_ == SegmentEnd()) {
+                return Gap(next_, ACLPTI_ERROR_TRACE_INCOMPLETE);
+            }
+            const auto word = words_[next_++];
+            if (word == END_WORD || Ctrl(word) != 14U) {
+                return Gap(next_ - 1, ACLPTI_ERROR_TRACE_INCOMPLETE);
+            }
+            stamp[part] = word;
+        }
+        const uint64_t timestamp = Timestamp(stamp);
+        if (timestamp < origin_) {
+            return Gap(offset, ACLPTI_ERROR_ASSEMBLE);
+        }
+        anchorTicksSinceOrigin_ = timestamp - origin_;
+        blockId_ = BlockId(stamp);
+        cycles_ = 0;
+        hasAnchor_ = true;
+        return {RecordKind::Stamp, offset};
+    }
+
+    const std::vector<uint32_t>& words_;
+    uint64_t origin_;
+    std::size_t next_ = 0;
+    uint64_t anchorTicksSinceOrigin_ = 0;
+    uint64_t cycles_ = 0;
+    uint16_t blockId_ = 0;
+    bool hasAnchor_ = false;
+    bool afterEnd_ = false;
+    const std::vector<std::size_t>* breaks_ = nullptr;
+    std::size_t nextBreak_ = 0;
+};
+
+const std::vector<std::size_t>* ChannelBreaks(const BiuPipelineReplay& replay, const aclptiPipelineKey& key)
+{
+    const auto found = replay.channelBreaks.find(key);
+    return found == replay.channelBreaks.end() ? nullptr : &found->second;
+}
+
+aclptiResult ReadOriginChannel(
+    const std::vector<uint32_t>& words, const std::vector<std::size_t>* breaks, uint64_t* origin, bool* found,
+    BiuParseStats* stats)
+{
+    ChannelRecordReader reader(words, 0, breaks);
+    aclptiResult firstError = ACLPTI_SUCCESS;
+    while (reader.Position() < words.size()) {
+        const auto record = reader.Read();
+        if (record.kind == RecordKind::Stamp) {
+            if (!*found || reader.AnchorTicksSinceOrigin() < *origin) {
+                *origin = reader.AnchorTicksSinceOrigin();
+            }
+            *found = true;
+        } else if (record.kind == RecordKind::Padding) {
+            stats->paddingBytes += sizeof(uint32_t);
+        } else if (record.kind == RecordKind::Gap) {
+            ++stats->invalidRecordCount;
+            if (firstError == ACLPTI_SUCCESS) {
+                firstError = record.status;
+            }
+        }
+    }
+    return firstError;
+}
+
+aclptiResult FindOrigin(
+    const BiuPipelineReplay& replay, const BiuClockConfig& clocks, uint64_t* origin, BiuParseStats* stats)
+{
+    bool found = false;
+    aclptiResult firstError = ACLPTI_SUCCESS;
+    uint64_t invalidRecords = 0;
+    for (const auto& [channel, words] : replay.channels) {
+        if (words.size() > (std::numeric_limits<uint64_t>::max() - stats->payloadBytes) / sizeof(uint32_t)) {
+            return ACLPTI_ERROR_OUT_OF_MEMORY;
+        }
+        stats->payloadBytes += static_cast<uint64_t>(words.size()) * sizeof(uint32_t);
+        auto status = ValidateChannel(channel, clocks);
+        if (status == ACLPTI_SUCCESS) {
+            BiuParseStats channelStats;
+            status = ReadOriginChannel(words, ChannelBreaks(replay, channel), origin, &found, &channelStats);
+            stats->paddingBytes += channelStats.paddingBytes;
+            invalidRecords += channelStats.invalidRecordCount;
+        }
+        if (status != ACLPTI_SUCCESS && firstError == ACLPTI_SUCCESS) {
+            firstError = status;
+        }
+    }
+    if (found) {
+        return ACLPTI_SUCCESS;
+    }
+    stats->invalidRecordCount += invalidRecords;
+    return firstError == ACLPTI_SUCCESS ? ACLPTI_ERROR_TRACE_INCOMPLETE : firstError;
 }
 
 class ChannelParser {
 public:
     ChannelParser(
         uint64_t replayId, int32_t deviceId, const aclptiPipelineKey& pipelineKey, const std::vector<uint32_t>& words,
-        uint64_t origin, const BiuClockConfig& clocks, ParsedChannelEvents& parsed, BiuParseStats& stats)
+        uint64_t origin, const BiuClockConfig& clocks, ParsedChannelEvents& parsed, BiuParseStats& stats,
+        const std::vector<std::size_t>* breaks)
         : words_(words),
-          origin_(origin),
+          reader_(words, origin, breaks),
           clocks_(clocks),
           stats_(stats),
           channel_{replayId, deviceId, pipelineKey.groupId, pipelineKey.coreKind},
@@ -200,103 +315,112 @@ public:
           coreFrequency_(ChannelFrequency(clocks, pipelineKey.coreKind))
     {}
 
-    aclptiResult Run()
+    aclptiResult Run(std::size_t* failureWord)
     {
-        for (uint32_t word : words_) {
-            const aclptiResult status = ProcessWord(word);
-            if (status != ACLPTI_SUCCESS) {
-                return status;
+        while (reader_.Position() < words_.size()) {
+            const auto record = reader_.Read();
+            wordOffset_ = record.wordOffset;
+            if (record.kind == RecordKind::Gap) {
+                ++stats_.invalidRecordCount;
+                *failureWord = wordOffset_;
+                ResetPipes();
+                if (reader_.Position() == words_.size()) {
+                    return record.status;
+                }
+                stats_.channelFailures.push_back(
+                    {{channel_.groupId, channel_.coreKind},
+                     record.status,
+                     wordOffset_,
+                     TrimEndMarks(),
+                     reader_.Position()});
+                regionStarts_.clear();
+            } else if (record.kind == RecordKind::Stamp || record.kind == RecordKind::End) {
+                ResetPipes();
+            } else if (record.kind == RecordKind::Event) {
+                ProcessEvent(words_[wordOffset_]);
             }
         }
-        return Finish();
+        *failureWord = words_.size();
+        ResetPipes();
+        return ACLPTI_SUCCESS;
     }
 
 private:
-    aclptiResult ProcessWord(uint32_t word)
+    std::size_t TrimEndMarks()
     {
-        if (word == END_WORD) {
-            return EndSegment();
+        if (endMark_) {
+            events_.resize(endMark_->eventStartIndex);
+            endMark_.reset();
         }
-        if (afterEnd_ && word == PADDING_WORD) {
-            return ACLPTI_SUCCESS;
+        return events_.size();
+    }
+
+    void NoteInvalidTime()
+    {
+        auto& dropped = stats_.invalidEventTimes[{channel_.groupId, channel_.coreKind}];
+        if (dropped.count == 0) {
+            dropped.firstWordOffset = wordOffset_;
         }
-        afterEnd_ = false;
+        ++dropped.count;
+    }
+
+    void ProcessEvent(uint32_t word)
+    {
         const uint8_t ctrl = Ctrl(word);
-        if (ctrl == 14U) {
-            return AddStampWord(word);
+        const double now = TimeUs(reader_.Cycles());
+        if (!std::isfinite(now) || now < 0.0) {
+            NoteInvalidTime();
+            ResetPipes();
+            regionStarts_.clear();
+            return;
         }
-        if (stamp_.size != 0) {
-            return InvalidRecord(ACLPTI_ERROR_TRACE_INCOMPLETE);
+        if (ctrl == 15U) {
+            ProcessPipeWord(word, now);
+        } else {
+            ProcessDfxWord(word, ctrl, now);
         }
-        if ((ctrl >= 7U && ctrl <= 9U) || (ctrl >= 11U && ctrl <= 13U)) {
-            return InvalidRecord(ACLPTI_ERROR_DECODE);
-        }
-        if (!hasAnchor_ || cycles_ > std::numeric_limits<uint64_t>::max() - TimeData(word)) {
-            return InvalidRecord(ACLPTI_ERROR_ASSEMBLE);
-        }
-        cycles_ += TimeData(word);
-        return ctrl == 15U ? ProcessPipeWord(word) : ProcessDfxWord(word, ctrl);
     }
 
-    aclptiResult EndSegment()
+    double TimeUs(uint64_t cycles) const
     {
-        if (stamp_.size != 0) {
-            return InvalidRecord(ACLPTI_ERROR_TRACE_INCOMPLETE);
-        }
-        ResetSegment();
-        afterEnd_ = true;
-        return ACLPTI_SUCCESS;
+        return static_cast<double>(reader_.AnchorTicksSinceOrigin()) * MICROSECONDS_PER_SECOND /
+                   clocks_.syscntFrequencyHz +
+               static_cast<double>(cycles) * MICROSECONDS_PER_SECOND / coreFrequency_;
     }
 
-    aclptiResult AddStampWord(uint32_t word)
+    void AppendEvent(BiuTraceEvent event)
     {
-        stamp_.words[stamp_.size++] = word;
-        if (stamp_.size == STAMP_WORD_COUNT) {
-            CountBusyIntervals();
-            anchor_ = Timestamp(stamp_);
-            blockId_ = BlockId(stamp_);
-            cycles_ = 0;
-            hasAnchor_ = true;
-            states_.fill(PipeState::Unknown);
-            stamp_.Reset();
+        if (!ValidBiuEventTime(event.startUs, event.durationUs)) {
+            NoteInvalidTime();
+            return;
         }
-        return ACLPTI_SUCCESS;
+        if (!event.isDfx) {
+            ++stats_.intervalCount;
+        }
+        events_.push_back(std::move(event));
     }
 
-    aclptiResult ProcessDfxWord(uint32_t word, uint8_t ctrl)
+    void ProcessDfxWord(uint32_t word, uint8_t ctrl, double now)
     {
         BiuPipe pipe = BiuPipe::Scalar;
         if (!DfxPipeForControl(ctrl, &pipe)) {
-            return ACLPTI_SUCCESS;
-        }
-        const double now = CurrentTimeUs(anchor_, origin_, cycles_, clocks_.syscntFrequencyHz, coreFrequency_);
-        if (!std::isfinite(now) || now < 0.0) {
-            return ACLPTI_ERROR_ASSEMBLE;
+            return;
         }
         const uint16_t regionId = Events(word);
         UpdateEndMarks(regionId);
         ProcessDfxMark(pipe, regionId, now);
         ProcessDfxStop(pipe, regionId, now);
-        return ACLPTI_SUCCESS;
     }
 
-    aclptiResult ProcessPipeWord(uint32_t word)
+    void ProcessPipeWord(uint32_t word, double now)
     {
-        const double now = CurrentTimeUs(anchor_, origin_, cycles_, clocks_.syscntFrequencyHz, coreFrequency_);
-        if (!std::isfinite(now) || now < 0.0) {
-            return ACLPTI_ERROR_ASSEMBLE;
-        }
         const uint16_t pipeMask = Events(word);
         for (std::size_t index = 0; index < states_.size(); ++index) {
-            const aclptiResult status = UpdatePipe(index, (pipeMask & (1U << index)) != 0, now);
-            if (status != ACLPTI_SUCCESS) {
-                return status;
-            }
+            UpdatePipe(index, (pipeMask & (1U << index)) != 0, now);
         }
-        return ACLPTI_SUCCESS;
     }
 
-    aclptiResult UpdatePipe(std::size_t index, bool busy, double now)
+    void UpdatePipe(std::size_t index, bool busy, double now)
     {
         PipeState& state = states_[index];
         if (state == PipeState::Unknown) {
@@ -308,34 +432,24 @@ private:
             starts_[index] = now;
             state = PipeState::Busy;
         } else if ((state == PipeState::Busy || state == PipeState::BusyUnknownStart) && !busy) {
-            if (state == PipeState::Busy && !AppendPipeEvent(index, now)) {
-                return ACLPTI_ERROR_ASSEMBLE;
+            if (state == PipeState::Busy) {
+                AppendEvent(
+                    {channel_, static_cast<BiuPipe>(index), reader_.Block(), PIPE_DESCRIPTORS[index].name,
+                     PIPE_DESCRIPTORS[index].color, starts_[index], now - starts_[index], false});
             }
             state = PipeState::Idle;
         }
-        return ACLPTI_SUCCESS;
-    }
-
-    bool AppendPipeEvent(std::size_t index, double now)
-    {
-        const double duration = now - starts_[index];
-        if (!std::isfinite(duration) || duration < 0.0) {
-            return false;
-        }
-        events_.push_back(BiuTraceEvent{
-            channel_, static_cast<BiuPipe>(index), blockId_, PIPE_DESCRIPTORS[index].name,
-            PIPE_DESCRIPTORS[index].color, starts_[index], duration, false});
-        ++stats_.intervalCount;
-        return true;
     }
 
     void ProcessDfxMark(BiuPipe pipe, uint16_t regionId, double now)
     {
-        const uint64_t markEndCycles = cycles_ + 1U;
-        const double markEndUs =
-            CurrentTimeUs(anchor_, origin_, markEndCycles, clocks_.syscntFrequencyHz, coreFrequency_);
-        events_.push_back(BiuTraceEvent{
-            channel_, pipe, blockId_, "MarkStamp" + std::to_string(regionId), "", now, markEndUs - now, true});
+        if (reader_.Cycles() == std::numeric_limits<uint64_t>::max()) {
+            NoteInvalidTime();
+        } else {
+            const double end = TimeUs(reader_.Cycles() + 1U);
+            AppendEvent(
+                {channel_, pipe, reader_.Block(), "MarkStamp" + std::to_string(regionId), "", now, end - now, true});
+        }
         if ((regionId & 0x400U) != 0 && (regionId & 0x800U) == 0) {
             regionStarts_[{pipe, static_cast<uint16_t>(regionId & 0x3ffU)}] = RegionStart{now};
         }
@@ -353,9 +467,9 @@ private:
             return;
         }
         const char* regionColor = REGION_COLORS[baseRegionId % REGION_COLORS.size()];
-        events_.push_back(BiuTraceEvent{
-            channel_, pipe, blockId_, "Region" + std::to_string(baseRegionId), regionColor, start->second.startUs,
-            now - start->second.startUs, true});
+        AppendEvent(BiuTraceEvent{
+            channel_, pipe, reader_.Block(), "Region" + std::to_string(baseRegionId), regionColor,
+            start->second.startUs, now - start->second.startUs, true});
         regionStarts_.erase(start);
     }
 
@@ -378,7 +492,7 @@ private:
         }
     }
 
-    void ResetSegment()
+    void ResetPipes()
     {
         for (PipeState& state : states_) {
             if (state == PipeState::Busy) {
@@ -386,33 +500,6 @@ private:
             }
             state = PipeState::Unknown;
         }
-        hasAnchor_ = false;
-        cycles_ = 0;
-        stamp_.Reset();
-    }
-
-    void CountBusyIntervals()
-    {
-        for (PipeState state : states_) {
-            if (state == PipeState::Busy) {
-                ++stats_.incompleteIntervalCount;
-            }
-        }
-    }
-
-    aclptiResult InvalidRecord(aclptiResult status)
-    {
-        ++stats_.invalidRecordCount;
-        return status;
-    }
-
-    aclptiResult Finish()
-    {
-        if (stamp_.size != 0) {
-            return InvalidRecord(ACLPTI_ERROR_TRACE_INCOMPLETE);
-        }
-        CountBusyIntervals();
-        return ACLPTI_SUCCESS;
     }
 
     static bool DfxPipeForControl(uint8_t ctrl, BiuPipe* pipe)
@@ -432,32 +519,29 @@ private:
     }
 
     const std::vector<uint32_t>& words_;
-    uint64_t origin_;
+    ChannelRecordReader reader_;
     const BiuClockConfig& clocks_;
     BiuParseStats& stats_;
     BiuChannelKey channel_;
     std::vector<BiuTraceEvent>& events_;
     std::optional<EndMarkState>& endMark_;
     double coreFrequency_;
-    StampAssembler stamp_;
+    std::size_t wordOffset_ = 0;
     std::array<PipeState, PIPE_COUNT> states_{};
     std::array<double, PIPE_COUNT> starts_{};
-    bool hasAnchor_ = false;
-    bool afterEnd_ = false;
-    uint64_t anchor_ = 0;
-    uint64_t cycles_ = 0;
-    uint16_t blockId_ = 0;
     std::map<std::pair<BiuPipe, uint16_t>, RegionStart> regionStarts_;
 };
 
 aclptiResult ParseChannel(
     uint64_t replayId, int32_t deviceId, const aclptiPipelineKey& pipelineKey, const std::vector<uint32_t>& words,
-    uint64_t origin, const BiuClockConfig& clocks, ParsedChannelEvents* parsed, BiuParseStats* stats)
+    uint64_t origin, const BiuClockConfig& clocks, ParsedChannelEvents* parsed, BiuParseStats* stats,
+    std::size_t* failureWord, const std::vector<std::size_t>* breaks)
 {
-    if (parsed == nullptr) {
+    if (parsed == nullptr || failureWord == nullptr) {
         return ACLPTI_ERROR_INVALID_PARAMETER;
     }
-    return ChannelParser(replayId, deviceId, pipelineKey, words, origin, clocks, *parsed, *stats).Run();
+    return ChannelParser(replayId, deviceId, pipelineKey, words, origin, clocks, *parsed, *stats, breaks)
+        .Run(failureWord);
 }
 
 const char* CoreSuffix(aclptiBiuCoreKind kind)
@@ -516,10 +600,65 @@ aclptiResult PublishParsedChannels(
                ACLPTI_ERROR_TRACE_INCOMPLETE :
                ACLPTI_SUCCESS;
 }
+aclptiResult ParsePipelineChannels(
+    uint64_t replayId, const BiuPipelineReplay& replay, const BiuClockConfig& clocks, uint64_t origin,
+    const BiuTraceEventSink& sink, BiuParseStats* stats)
+{
+    std::vector<ParsedChannelEvents> parsedChannels;
+    parsedChannels.reserve(replay.channels.size());
+    aclptiResult firstError = ACLPTI_SUCCESS;
+    bool hasSuccessfulChannel = false;
+    bool hasRetainedEvents = false;
+    for (const auto& [key, words] : replay.channels) {
+        ParsedChannelEvents parsed;
+        std::size_t failureWord = 0;
+        auto status = ValidateChannel(key, clocks);
+        if (status == ACLPTI_SUCCESS) {
+            status = ParseChannel(
+                replayId, replay.deviceId, key, words, origin, clocks, &parsed, stats, &failureWord,
+                ChannelBreaks(replay, key));
+        }
+        if (status == ACLPTI_SUCCESS) {
+            hasSuccessfulChannel = true;
+        } else {
+            const std::size_t retained =
+                parsed.endMark ? std::min(parsed.events.size(), parsed.endMark->eventStartIndex) : parsed.events.size();
+            stats->channelFailures.push_back({key, status, failureWord, retained});
+            hasRetainedEvents = hasRetainedEvents || retained != 0;
+            if (firstError == ACLPTI_SUCCESS) {
+                firstError = status;
+            }
+        }
+        parsedChannels.push_back(std::move(parsed));
+    }
+    if (!hasSuccessfulChannel && !hasRetainedEvents && firstError != ACLPTI_SUCCESS) {
+        return firstError;
+    }
+    return PublishParsedChannels(parsedChannels, sink, stats);
+}
+
 } // namespace
 
+std::size_t FindIndependentBiuStamp(const uint8_t* bytes, std::size_t size)
+{
+    constexpr std::size_t wordBytes = sizeof(uint32_t);
+    constexpr std::size_t stampBytes = STAMP_WORD_COUNT * wordBytes;
+    std::size_t begin = 0;
+    while (size - begin >= stampBytes) {
+        std::size_t part = 0;
+        while (part < STAMP_WORD_COUNT && bytes[begin + part * wordBytes + wordBytes - 1U] == 0xe0U + part) {
+            ++part;
+        }
+        if (part == STAMP_WORD_COUNT) {
+            return begin;
+        }
+        ++begin;
+    }
+    return size;
+}
+
 aclptiResult ParsePipelineReplay(
-    uint64_t replayId, const aclptiPipelineData& replay, const BiuClockConfig& clocks, const BiuTraceEventSink& sink,
+    uint64_t replayId, const BiuPipelineReplay& replay, const BiuClockConfig& clocks, const BiuTraceEventSink& sink,
     BiuParseStats* stats)
 {
     if (stats == nullptr || !sink) {
@@ -541,30 +680,34 @@ aclptiResult ParsePipelineReplay(
     if (!ValidFrequency(clocks.syscntFrequencyHz)) {
         return ACLPTI_ERROR_RESULT_UNRELIABLE;
     }
+    for (const auto& [key, breaks] : replay.channelBreaks) {
+        const auto channel = replay.channels.find(key);
+        if (channel == replay.channels.end() || !std::is_sorted(breaks.begin(), breaks.end()) ||
+            (!breaks.empty() && breaks.back() > channel->second.size())) {
+            return ACLPTI_ERROR_INVALID_PARAMETER;
+        }
+    }
     uint64_t origin = 0;
-    const aclptiResult originStatus = FindOrigin(replay, &origin, stats);
+    const aclptiResult originStatus = FindOrigin(replay, clocks, &origin, stats);
     if (originStatus != ACLPTI_SUCCESS) {
         return originStatus;
     }
-    std::vector<ParsedChannelEvents> parsedChannels;
-    parsedChannels.reserve(replay.channels.size());
-    for (const auto& [key, words] : replay.channels) {
-        if (key.groupId > 5U || (key.coreKind != aclptiBiuCoreKind::Aic && key.coreKind != aclptiBiuCoreKind::Aiv0 &&
-                                 key.coreKind != aclptiBiuCoreKind::Aiv1)) {
-            return ACLPTI_ERROR_INVALID_PARAMETER;
-        }
-        if (!ValidFrequency(ChannelFrequency(clocks, key.coreKind))) {
-            return ACLPTI_ERROR_RESULT_UNRELIABLE;
-        }
-        ParsedChannelEvents parsed;
-        const aclptiResult status = ParseChannel(replayId, replay.deviceId, key, words, origin, clocks, &parsed, stats);
-        if (status != ACLPTI_SUCCESS) {
-            return status;
-        }
-        parsedChannels.push_back(std::move(parsed));
-    }
-    return PublishParsedChannels(parsedChannels, sink, stats);
+    return ParsePipelineChannels(replayId, replay, clocks, origin, sink, stats);
 }
+
+bool ValidBiuEventTime(double startUs, double durationUs)
+{
+    return std::isfinite(startUs) && startUs >= 0.0 && std::isfinite(durationUs) && durationUs >= 0.0;
+}
+
+std::string BiuTraceProcessId(const BiuChannelKey& channel)
+{
+    return "group" + std::to_string(channel.groupId) + "." + CoreSuffix(channel.coreKind);
+}
+
+const char* BiuTracePipeName(BiuPipe pipe) { return PIPE_DESCRIPTORS.at(static_cast<std::size_t>(pipe)).name; }
+
+const char* BiuTracePipeColor(BiuPipe pipe) { return PIPE_DESCRIPTORS.at(static_cast<std::size_t>(pipe)).color; }
 
 PipeTraceWriter::~PipeTraceWriter() { Abort(); }
 
@@ -608,18 +751,16 @@ aclptiResult PipeTraceWriter::Append(const BiuTraceEvent& event)
 {
     const std::size_t pipe = static_cast<std::size_t>(event.pipe);
     if (state_ != State::Writing || pipe >= PIPE_DESCRIPTORS.size() || event.channel.groupId > 5U ||
-        event.name.empty() || !std::isfinite(event.startUs) || !std::isfinite(event.durationUs) ||
-        event.startUs < 0.0 || event.durationUs < 0.0) {
+        event.name.empty() || !ValidBiuEventTime(event.startUs, event.durationUs)) {
         return ACLPTI_ERROR_INVALID_STATE;
     }
     const PipeDescriptor& descriptor = PIPE_DESCRIPTORS[pipe];
-    std::ostringstream pid;
-    pid << "group" << static_cast<unsigned int>(event.channel.groupId) << "." << CoreSuffix(event.channel.coreKind);
     const std::string eventName = event.isDfx ? event.name : descriptor.name;
     try {
         trace_->Duration(
-            {TraceQuote(pid.str()), TraceQuote(descriptor.name), eventName, TraceNumber(event.startUs),
-             TraceNumber(event.durationUs), event.color.empty() ? descriptor.color : event.color, std::nullopt});
+            {TraceQuote(BiuTraceProcessId(event.channel)), TraceQuote(descriptor.name), eventName,
+             TraceNumber(event.startUs), TraceNumber(event.durationUs),
+             event.color.empty() ? descriptor.color : event.color, std::nullopt});
     } catch (const std::exception&) {
         state_ = State::Failed;
         return ACLPTI_ERROR_TRACE_WRITE;
@@ -699,6 +840,37 @@ aclptiResult CreatePipeTraceProcessStaging(
     return ACLPTI_ERROR_TRACE_WRITE;
 }
 
+namespace {
+bool HasTransportGaps(const std::vector<PipeTraceFragmentInfo>& fragments)
+{
+    for (const auto& fragment : fragments) {
+        for (const auto& channel : fragment.channels) {
+            if (!channel.gapBeforeFragments.empty()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void WriteRawChannelMetadata(std::ostream& json, const BiuRawChannelInfo& channel)
+{
+    json << "{\"groupId\":" << static_cast<unsigned int>(channel.key.groupId)
+         << ",\"coreKind\":" << static_cast<unsigned int>(channel.key.coreKind) << ",\"bytes\":\"" << channel.bytes
+         << "\",\"fragmentCount\":\"" << channel.fragmentCount << "\"";
+    if (!channel.gapBeforeFragments.empty()) {
+        json << ",\"gapBeforeFragments\":[";
+        const char* separator = "";
+        for (const auto index : channel.gapBeforeFragments) {
+            json << separator << '"' << index << '"';
+            separator = ",";
+        }
+        json << ']';
+    }
+    json << '}';
+}
+} // namespace
+
 aclptiResult WritePipeTraceManifest(
     const boost::filesystem::path& processDirectory, const std::string& state, aclptiResult status,
     const std::vector<PipeTraceFragmentInfo>& fragments, const std::string& failureMessage)
@@ -708,13 +880,27 @@ aclptiResult WritePipeTraceManifest(
         return ACLPTI_ERROR_INVALID_PARAMETER;
     }
     std::ostringstream json;
-    json << "{\"version\":1,\"state\":\"" << state << "\",\"status\":" << static_cast<int>(status)
+    json.imbue(std::locale::classic());
+    json << std::setprecision(std::numeric_limits<double>::max_digits10);
+    // Older readers must reject gap metadata instead of silently joining discontinuous bytes.
+    const int version = HasTransportGaps(fragments) ? BIU_MANIFEST_VERSION_WITH_GAPS : BIU_MANIFEST_VERSION_BASE;
+    json << "{\"version\":" << version << ",\"state\":\"" << state << "\",\"status\":" << static_cast<int>(status)
          << ",\"fragments\":[";
     for (std::size_t index = 0; index < fragments.size(); ++index) {
         const PipeTraceFragmentInfo& fragment = fragments[index];
         json << (index == 0 ? "" : ",") << "{\"resultSequence\":\"" << fragment.resultSequence << "\",\"replayId\":\""
              << fragment.replayId << "\",\"deviceId\":" << fragment.deviceId
-             << ",\"file\":" << TraceQuote(fragment.file) << ",\"eventCount\":\"" << fragment.eventCount << "\"}";
+             << ",\"file\":" << TraceQuote(fragment.file)
+             << ",\"biuRaw\":{\"syscntFrequencyHz\":" << fragment.clocks.syscntFrequencyHz
+             << ",\"aicFrequencyHz\":" << fragment.clocks.aicFrequencyHz
+             << ",\"aivFrequencyHz\":" << fragment.clocks.aivFrequencyHz << ",\"channels\":[";
+        const char* separator = "";
+        for (const auto& channel : fragment.channels) {
+            json << separator;
+            WriteRawChannelMetadata(json, channel);
+            separator = ",";
+        }
+        json << "]}}";
     }
     json << "]";
     if (!failureMessage.empty()) {

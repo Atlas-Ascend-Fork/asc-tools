@@ -36,7 +36,7 @@ bool ReadNpubitDevice(std::int32_t deviceId, NpubitDevice& device, std::string& 
 // different companion into a reused device slot corrupts execution (device exceptions or hangs),
 // so companion binaries are deliberately kept loaded until process exit: every replay round then
 // occupies a fresh device slot.
-void RetainNpubitCompanionBinary(aclrtBinHandle binary, std::unique_ptr<std::vector<char>> image);
+std::vector<char>* RetainNpubitCompanionImage(std::unique_ptr<std::vector<char>> image);
 
 } // namespace aclpti::profiling
 

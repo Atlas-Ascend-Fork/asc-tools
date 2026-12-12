@@ -37,6 +37,7 @@ constexpr char kSimtWarpCsvFileName[] = "SimtWarp.csv";
 constexpr std::string_view kDevicePrefix = "device";
 constexpr std::string_view kResultPrefix = "result-";
 constexpr std::string_view kJsonSuffix = ".json";
+constexpr std::string_view kRawBiuSuffix = ".bin";
 constexpr size_t DEFAULT_STRING_BYTES = 128;
 constexpr size_t MAX_SECTION_COUNT = kSupportedSections.size();
 constexpr size_t MAX_ERROR_MESSAGE_BYTES = 4096;
@@ -221,6 +222,11 @@ std::vector<std::string> ArtifactPathComponents(const std::string& name)
     ValidateArtifactPathLayout(components);
     return components;
 }
+bool HasSuffix(std::string_view name, std::string_view suffix)
+{
+    return name.size() >= suffix.size() && name.substr(name.size() - suffix.size()) == suffix;
+}
+
 bool IsPipelineTraceArtifact(const std::vector<std::string>& components, const std::string& name)
 {
     const bool stagingPath = components.size() == STAGING_PATH_COMPONENTS && components.front() == ".biu-staging";
@@ -230,10 +236,11 @@ bool IsPipelineTraceArtifact(const std::vector<std::string>& components, const s
     if (name == kPipeTraceFileName) {
         return components.size() == 1;
     }
-    return stagingPath && (name == kManifestFileName ||
-                           (name.rfind(kResultPrefix, PATH_START_OFFSET) == PATH_START_OFFSET &&
-                            name.size() > kResultPrefix.size() + kJsonSuffix.size() &&
-                            name.compare(name.size() - kJsonSuffix.size(), kJsonSuffix.size(), kJsonSuffix) == 0));
+    return stagingPath &&
+           (name == kManifestFileName ||
+            (name.rfind(kResultPrefix, PATH_START_OFFSET) == PATH_START_OFFSET &&
+             ((name.size() > kResultPrefix.size() + kJsonSuffix.size() && HasSuffix(name, kJsonSuffix)) ||
+              (name.size() > kResultPrefix.size() + kRawBiuSuffix.size() && HasSuffix(name, kRawBiuSuffix)))));
 }
 } // namespace
 
@@ -331,7 +338,7 @@ ArtifactType ArtifactTypeForName(const std::string& name)
         return jsonl ? ArtifactType::Jsonl : ArtifactType::Json;
     }
     if (kind == DataKind::PipelineTrace) {
-        return ArtifactType::Json;
+        return HasSuffix(base, kRawBiuSuffix) ? ArtifactType::Binary : ArtifactType::Json;
     }
     if (base == kSummaryFileName || base == kHardwareInfoFileName) {
         return ArtifactType::Jsonl;

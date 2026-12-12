@@ -110,15 +110,13 @@ bool ReadNpubitDevice(std::int32_t deviceId, NpubitDevice& device, std::string& 
     return true;
 }
 
-void RetainNpubitCompanionBinary(aclrtBinHandle binary, std::unique_ptr<std::vector<char>> image)
+std::vector<char>* RetainNpubitCompanionImage(std::unique_ptr<std::vector<char>> image)
 {
     static std::mutex mutex;
-    static std::vector<std::pair<aclrtBinHandle, std::unique_ptr<std::vector<char>>>> retained;
+    static std::vector<std::unique_ptr<std::vector<char>>> retained;
     const std::lock_guard<std::mutex> lock(mutex);
-    ASCTOOL_DEBUG(
-        "[aclpti] retaining companion binary=%p ELF bytes=%zu until process exit", static_cast<const void*>(binary),
-        image != nullptr ? image->size() : 0U);
-    retained.emplace_back(binary, std::move(image));
+    // Transfer ownership before Runtime receives the ELF address.
+    return retained.emplace_back(std::move(image)).get();
 }
 
 std::optional<double> RooflineVectorOperations(std::uint32_t bitWidth, std::uint64_t instructionCount)
@@ -170,10 +168,6 @@ struct NpubitReplay {
 
     ~NpubitReplay()
     {
-        // Deliberately kept loaded until process exit: the runtime recycles freed device
-        // binary-pool chunks and the AI core may execute stale cached contents of a recycled
-        // slot when a different companion is loaded into it.
-        RetainNpubitCompanionBinary(binary, std::move(image));
         if (trace != nullptr) {
             const auto free = reinterpret_cast<aclrtFreeFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtFree));
             if (free != nullptr && free(trace) != ACL_SUCCESS) {
@@ -313,8 +307,12 @@ bool LoadFunction(const BinarySource& source, NpubitReplay& replay, std::string&
         reinterpret_cast<aclrtBinaryGetFunctionFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtBinaryGetFunction));
     auto options = source.options;
     aclrtBinaryLoadOptions loadOptions{options.data(), options.size()};
-    if (!load || !get ||
-        load(replay.image->data(), replay.image->size(), &loadOptions, &replay.binary) != ACL_SUCCESS ||
+    if (!load || !get) {
+        error = "original binary load/get API is unavailable";
+        return false;
+    }
+    auto* image = RetainNpubitCompanionImage(std::move(replay.image));
+    if (load(image->data(), image->size(), &loadOptions, &replay.binary) != ACL_SUCCESS ||
         get(replay.binary, source.name.c_str(), &replay.function) != ACL_SUCCESS) {
         error = "cannot load/resolve npubit companion";
         return false;

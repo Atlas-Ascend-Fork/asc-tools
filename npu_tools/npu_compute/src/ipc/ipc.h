@@ -72,7 +72,7 @@ enum class DataKind : uint16_t {
     Application = 5,
     Communication = 6
 };
-enum class ArtifactType : uint16_t { Csv = 1, Jsonl = 2, Json = 3, Db = 4, Txt = 5 };
+enum class ArtifactType : uint16_t { Csv = 1, Jsonl = 2, Json = 3, Db = 4, Txt = 5, Binary = 6 };
 struct Config {
     std::vector<std::string> sections;
     std::string replayMode = "kernel";

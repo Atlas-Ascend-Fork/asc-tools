@@ -69,7 +69,8 @@ private:
     KernelMetadata CollectReportMetadata(const ReportConfig& csvConfig, bool frequencyOverride, int32_t deviceId);
     void UpdateCollectionStats(const aclptiProfilingDataResult& result);
     aclptiResult ProcessWarpReport(const aclptiProfilingDataResult& result, const std::string& prefix, bool required);
-    aclptiResult ProcessPipelineReplay(std::uint64_t replayId, const aclptiPipelineData& replay);
+    aclptiResult ProcessPipelineReplay(
+        std::uint64_t replayId, const aclptiPipelineData& replay, const BiuClockConfig& clocks);
     aclptiResult ProcessPipelineData(const aclptiProfilingDataResult& result, const ReportConfig& config);
     aclptiResult PublishPipelineArtifacts();
     // Called with mutex_ held after the PMU consumer has drained.
@@ -94,7 +95,6 @@ private:
     uint64_t pipeline_result_sequence_ = 0;
     SectionConfig section_config_;
     ReportConfig csv_config_;
-    BiuClockConfig biu_clock_config_;
     boost::filesystem::path pipeline_process_directory_;
     boost::filesystem::path pipeline_temporary_root_;
     std::vector<PipeTraceFragmentInfo> pipeline_fragments_;

@@ -36,6 +36,15 @@
 
 namespace data = aclpti::data;
 
+std::vector<std::vector<uint8_t>> BiuBytes(const std::vector<aclptiBiuChunk>& chunks)
+{
+    std::vector<std::vector<uint8_t>> bytes;
+    for (const auto& chunk : chunks) {
+        bytes.push_back(chunk.bytes);
+    }
+    return bytes;
+}
+
 void StoreWord(std::byte* data, std::size_t index, uint32_t value)
 {
     const std::size_t offset = index * sizeof(value);
@@ -709,7 +718,8 @@ TEST(NpuComputePtiDataModule, AuxiliaryDataDoesNotChangeKernelPacketState)
             const auto& replay = result->pipelineData.at(14);
             ASSERT_TRUE(replay.deviceId == 2);
             ASSERT_TRUE(
-                (replay.channels.at({0, aclptiBiuCoreKind::Aic}) == std::vector<uint32_t>{0x04030201U, 0x04030201U}));
+                (BiuBytes(replay.channels.at({0, aclptiBiuCoreKind::Aic})) ==
+                 std::vector<std::vector<uint8_t>>{{1, 2, 3, 4}, {1, 2, 3, 4}}));
             ASSERT_TRUE(result->pcSamplingData.empty());
         } else {
             ASSERT_TRUE(result->pcSamplingData.size() == 2);
@@ -775,7 +785,7 @@ TEST(NpuComputePtiDataModule, OpaqueInstructionChunks)
 
     auto gap = first;
     gap.offset = 4;
-    ASSERT_TRUE(callback(&gap) == static_cast<std::int32_t>(ACLPTI_ERROR_INVALID_RAW_DATA));
+    ASSERT_TRUE(callback(&gap) == static_cast<std::int32_t>(ACLPTI_SUCCESS));
     ASSERT_TRUE(callback(&first) == static_cast<std::int32_t>(ACLPTI_SUCCESS));
 
     const std::array<std::byte, 4> secondBytes{std::byte{0x99}, std::byte{0xaa}, std::byte{0xbb}, std::byte{0xcc}};
@@ -798,7 +808,8 @@ TEST(NpuComputePtiDataModule, OpaqueInstructionChunks)
     auto afterLast = RawData(secondBytes, BIU_PERF_DATA_TYPE, 2);
     afterLast.chunkModule = 4;
     afterLast.offset = 12;
-    ASSERT_TRUE(callback(&afterLast) == static_cast<std::int32_t>(ACLPTI_ERROR_INVALID_RAW_DATA));
+    afterLast.isLastChunk = true;
+    ASSERT_TRUE(callback(&afterLast) == static_cast<std::int32_t>(ACLPTI_SUCCESS));
     ASSERT_TRUE(module.RecordReplayStatus({10, ACLPTI_SUCCESS}).status == ACLPTI_ERROR_PROFILING_FAILED);
     ASSERT_TRUE(module.ReleaseReplay(10) == ACLPTI_SUCCESS);
     ASSERT_TRUE(module.Shutdown() == ACLPTI_SUCCESS);
@@ -813,13 +824,135 @@ TEST(NpuComputePtiDataModule, OpaqueInstructionChunks)
     ASSERT_TRUE(replay->second.channels.size() == 2);
     ASSERT_TRUE(result->pcSamplingData.empty());
     ASSERT_TRUE(
-        (replay->second.channels.at({4, aclptiBiuCoreKind::Aic}) ==
-         std::vector<uint32_t>{0x44332211U, 0x88776655U, 0xccbbaa99U}));
-    ASSERT_TRUE((replay->second.channels.at({5, aclptiBiuCoreKind::Aiv0}) == std::vector<uint32_t>{0x01020304U}));
+        (BiuBytes(replay->second.channels.at({4, aclptiBiuCoreKind::Aic})) ==
+         std::vector<std::vector<uint8_t>>{
+             {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88},
+             {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88},
+             {0x99, 0xaa, 0xbb, 0xcc},
+             {0x99, 0xaa, 0xbb, 0xcc}}));
+    ASSERT_TRUE(
+        (BiuBytes(replay->second.channels.at({5, aclptiBiuCoreKind::Aiv0})) ==
+         std::vector<std::vector<uint8_t>>{{4, 3, 2, 1}}));
     ASSERT_TRUE(replay->second.stats.receivedBytes == 28);
-    ASSERT_TRUE(replay->second.stats.acceptedBytes == 16);
-    ASSERT_TRUE(replay->second.stats.rejectedChunkCount == 5);
-    ASSERT_TRUE(result->stats.failedRecordCount == 5);
+    ASSERT_TRUE(replay->second.stats.acceptedBytes == 28);
+    ASSERT_TRUE(replay->second.stats.rejectedChunkCount == 3);
+    ASSERT_TRUE(result->stats.failedRecordCount == 3);
+}
+
+TEST(NpuComputePtiDataModule, BiuFragmentsRetainBytesAndOrderAcrossPackets)
+{
+    data::DataProcessor processor;
+    processor.Start();
+    ASSERT_EQ(processor.PrepareReplay({101, PmuEvents({}), data::ReplayKind::Pipeline}), ACLPTI_SUCCESS);
+    auto aic = RawData(std::array<std::byte, 2>{std::byte{0x11}, std::byte{0x22}}, BIU_PERF_DATA_TYPE);
+    aic.chunkModule = 0;
+    aic.isLastChunk = true;
+    ASSERT_EQ(processor.ReceiveRawData(&aic), ACLPTI_SUCCESS);
+
+    auto aiv = RawData(std::array<std::byte, 1>{std::byte{0xaa}}, BIU_PERF_AIV0_DATA_TYPE);
+    aiv.chunkModule = 0;
+    ASSERT_EQ(processor.ReceiveRawData(&aiv), ACLPTI_SUCCESS);
+
+    auto aicNext =
+        RawData(std::array<std::byte, 3>{std::byte{0x33}, std::byte{0x44}, std::byte{0x55}}, BIU_PERF_DATA_TYPE);
+    aicNext.chunkModule = 0;
+    aicNext.isLastChunk = true;
+    ASSERT_EQ(processor.ReceiveRawData(&aicNext), ACLPTI_SUCCESS);
+
+    auto aivLast =
+        RawData(std::array<std::byte, 3>{std::byte{0xbb}, std::byte{0xcc}, std::byte{0xdd}}, BIU_PERF_AIV0_DATA_TYPE);
+    aivLast.chunkModule = 0;
+    aivLast.offset = 1;
+    aivLast.isLastChunk = true;
+    ASSERT_EQ(processor.ReceiveRawData(&aivLast), ACLPTI_SUCCESS);
+    const auto stopped = processor.RecordReplayStatus({101, ACLPTI_SUCCESS});
+    ASSERT_EQ(stopped.status, ACLPTI_SUCCESS);
+    EXPECT_EQ(stopped.callbackStats.copiedBytes, 9U);
+    ASSERT_EQ(processor.ReleaseReplay(101), ACLPTI_SUCCESS);
+
+    ASSERT_EQ(processor.PrepareReplay({102, PmuEvents({}), data::ReplayKind::Pipeline}), ACLPTI_SUCCESS);
+    auto nextReplay = RawData(
+        std::array<std::byte, 4>{std::byte{0x66}, std::byte{0x77}, std::byte{0x88}, std::byte{0x99}},
+        BIU_PERF_DATA_TYPE);
+    nextReplay.chunkModule = 0;
+    nextReplay.isLastChunk = true;
+    ASSERT_EQ(processor.ReceiveRawData(&nextReplay), ACLPTI_SUCCESS);
+    ASSERT_EQ(processor.RecordReplayStatus({102, ACLPTI_SUCCESS}).status, ACLPTI_SUCCESS);
+    ASSERT_EQ(processor.ReleaseReplay(102), ACLPTI_SUCCESS);
+
+    const auto result = processor.StopAndTakeResult();
+    ASSERT_TRUE(result.has_value());
+    const auto& first = result->pipelineData.at(101);
+    EXPECT_EQ(first.stats.acceptedBytes, 9U);
+    EXPECT_EQ(first.stats.rejectedChunkCount, 0U);
+    EXPECT_EQ(
+        BiuBytes(first.channels.at({0, aclptiBiuCoreKind::Aic})),
+        (std::vector<std::vector<uint8_t>>{{0x11, 0x22}, {0x33, 0x44, 0x55}}));
+    EXPECT_EQ(
+        BiuBytes(first.channels.at({0, aclptiBiuCoreKind::Aiv0})),
+        (std::vector<std::vector<uint8_t>>{{0xaa}, {0xbb, 0xcc, 0xdd}}));
+    EXPECT_EQ(
+        BiuBytes(result->pipelineData.at(102).channels.at({0, aclptiBiuCoreKind::Aic})),
+        (std::vector<std::vector<uint8_t>>{{0x66, 0x77, 0x88, 0x99}}));
+}
+
+TEST(NpuComputePtiDataModule, BiuOffsetDiscontinuitiesRetainFollowingCallbacks)
+{
+    for (const size_t actualOffset : {6U, 0U, 2U}) {
+        data::DataProcessor processor;
+        processor.Start();
+        ASSERT_EQ(processor.PrepareReplay({104, PmuEvents({}), data::ReplayKind::Pipeline}), ACLPTI_SUCCESS);
+        auto raw = RawData(std::array<std::byte, 4>{std::byte{1}}, BIU_PERF_DATA_TYPE);
+        raw.chunkModule = 0;
+        ASSERT_EQ(processor.ReceiveRawData(&raw), ACLPTI_SUCCESS);
+        raw.offset = actualOffset;
+        std::string output;
+        aclptiResult status = ACLPTI_ERROR_INTERNAL;
+        ASSERT_TRUE(CapturePlog([&] { status = processor.ReceiveRawData(&raw); }, &output));
+        EXPECT_EQ(status, ACLPTI_SUCCESS) << actualOffset;
+        EXPECT_NE(output.find("BIU offset discontinuity"), std::string::npos);
+        EXPECT_EQ(output.find("raw callback invalid chunk"), std::string::npos);
+        raw.offset = actualOffset + 4U;
+        raw.isLastChunk = true;
+        EXPECT_EQ(processor.ReceiveRawData(&raw), ACLPTI_SUCCESS);
+        processor.RecordReplayStatus({104, ACLPTI_SUCCESS});
+        ASSERT_EQ(processor.ReleaseReplay(104), ACLPTI_SUCCESS);
+        const auto result = processor.StopAndTakeResult();
+        ASSERT_TRUE(result.has_value());
+        const auto& replay = result->pipelineData.at(104);
+        EXPECT_EQ(replay.stats.acceptedBytes, 12U);
+        EXPECT_EQ(replay.stats.rejectedChunkCount, 0U);
+        EXPECT_EQ(replay.channels.at({0, aclptiBiuCoreKind::Aic}).size(), 3U);
+        const auto& chunks = replay.channels.at({0, aclptiBiuCoreKind::Aic});
+        EXPECT_FALSE(chunks[0].discontinuity);
+        EXPECT_TRUE(chunks[1].discontinuity);
+        EXPECT_FALSE(chunks[2].discontinuity);
+        EXPECT_EQ(replay.status, ACLPTI_SUCCESS);
+    }
+}
+
+TEST(NpuComputePtiDataModule, BiuReceiverAcceptsMoreThan64MiB)
+{
+    data::DataProcessor processor;
+    processor.Start();
+    ASSERT_EQ(processor.PrepareReplay({103, PmuEvents({}), data::ReplayKind::Pipeline}), ACLPTI_SUCCESS);
+    auto raw = RawData(std::array<std::byte, RAW_DATA_MAXSIZE>{}, BIU_PERF_DATA_TYPE);
+    raw.chunkModule = 0;
+    constexpr size_t packetBytes = 64U * 1024U * 1024U + RAW_DATA_MAXSIZE;
+    for (size_t offset = 0; offset < packetBytes; offset += raw.chunkSize) {
+        raw.offset = offset;
+        raw.isLastChunk = offset + raw.chunkSize == packetBytes;
+        ASSERT_EQ(processor.ReceiveRawData(&raw), ACLPTI_SUCCESS) << offset;
+    }
+    ASSERT_EQ(processor.RecordReplayStatus({103, ACLPTI_SUCCESS}).status, ACLPTI_SUCCESS);
+    ASSERT_EQ(processor.ReleaseReplay(103), ACLPTI_SUCCESS);
+    const auto result = processor.StopAndTakeResult();
+    ASSERT_TRUE(result.has_value());
+    const auto& replay = result->pipelineData.at(103);
+    EXPECT_EQ(replay.stats.acceptedBytes, packetBytes);
+    const auto& chunks = replay.channels.at({0, aclptiBiuCoreKind::Aic});
+    ASSERT_EQ(chunks.size(), packetBytes / RAW_DATA_MAXSIZE);
+    EXPECT_EQ(chunks.back().bytes.size(), RAW_DATA_MAXSIZE);
 }
 
 TEST(NpuComputePtiDataModule, OpaquePcSamplingChunk)

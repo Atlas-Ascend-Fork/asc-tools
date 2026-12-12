@@ -15,10 +15,13 @@
 
 #include <boost/filesystem/path.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <optional>
 #include <vector>
 
 namespace npucompute {
@@ -52,6 +55,20 @@ struct BiuTraceEvent {
 
 using BiuTraceEventSink = std::function<aclptiResult(const BiuTraceEvent&)>;
 
+// On a framing error, the channel resumes at resumeWordOffset if an independent stamp is available.
+struct BiuChannelFailure {
+    aclptiPipelineKey key;
+    aclptiResult status = ACLPTI_SUCCESS;
+    std::size_t wordOffset = 0;
+    std::size_t retainedEvents = 0;
+    std::optional<std::size_t> resumeWordOffset = std::nullopt;
+};
+
+struct BiuInvalidEventTimes {
+    std::size_t firstWordOffset = 0;
+    uint64_t count = 0;
+};
+
 struct BiuParseStats {
     uint64_t payloadBytes = 0;
     uint64_t paddingBytes = 0;
@@ -59,11 +76,32 @@ struct BiuParseStats {
     uint64_t dfxEventCount = 0;
     uint64_t invalidRecordCount = 0;
     uint64_t incompleteIntervalCount = 0;
+    std::vector<BiuChannelFailure> channelFailures;
+    std::map<aclptiPipelineKey, BiuInvalidEventTimes> invalidEventTimes;
 };
 
+// Decoded words for a single replay, kept separate from the collection callback data.
+struct BiuPipelineReplay {
+    int32_t deviceId = -1;
+    aclptiResult status = ACLPTI_SUCCESS;
+    aclptiBiuFormat format = aclptiBiuFormat::Unknown;
+    std::map<aclptiPipelineKey, std::vector<uint32_t>> channels;
+    // Word positions that cannot be crossed by a record, clock or open event state.
+    std::map<aclptiPipelineKey, std::vector<std::size_t>> channelBreaks;
+};
+
+// Return size if no complete ordered stamp exists. A transport gap can change the byte phase.
+std::size_t FindIndependentBiuStamp(const uint8_t* bytes, std::size_t size);
+
 aclptiResult ParsePipelineReplay(
-    uint64_t replayId, const aclptiPipelineData& replay, const BiuClockConfig& clocks, const BiuTraceEventSink& sink,
+    uint64_t replayId, const BiuPipelineReplay& replay, const BiuClockConfig& clocks, const BiuTraceEventSink& sink,
     BiuParseStats* stats);
+
+// Trace fields shared by the writer and CLI finalizer.
+bool ValidBiuEventTime(double startUs, double durationUs);
+std::string BiuTraceProcessId(const BiuChannelKey& channel);
+const char* BiuTracePipeName(BiuPipe pipe);
+const char* BiuTracePipeColor(BiuPipe pipe);
 
 class PipeTraceWriter {
 public:
@@ -88,12 +126,24 @@ private:
     uint64_t eventCount_ = 0;
 };
 
+// A raw BIU artifact stores each callback fragment with a little-endian uint16_t length prefix.
+inline constexpr size_t BIU_FRAGMENT_HEADER_BYTES = sizeof(uint16_t);
+inline constexpr int BIU_MANIFEST_VERSION_BASE = 1;
+inline constexpr int BIU_MANIFEST_VERSION_WITH_GAPS = 2;
+struct BiuRawChannelInfo {
+    aclptiPipelineKey key;
+    uint64_t bytes = 0;
+    uint64_t fragmentCount = 0;
+    std::vector<uint64_t> gapBeforeFragments;
+};
+
 struct PipeTraceFragmentInfo {
     uint64_t resultSequence = 0;
     uint64_t replayId = 0;
     int32_t deviceId = -1;
     std::string file;
-    uint64_t eventCount = 0;
+    BiuClockConfig clocks;
+    std::vector<BiuRawChannelInfo> channels;
 };
 
 aclptiResult CreatePipeTraceProcessStaging(

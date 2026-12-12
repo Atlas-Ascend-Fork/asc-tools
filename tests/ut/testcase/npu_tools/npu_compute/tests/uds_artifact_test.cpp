@@ -133,19 +133,21 @@ TEST(NpuComputeUdsArtifact, RoundTripAndManifest)
     Begin(receiver, 4, ".biu-staging/process-uds/manifest.json");
     TypedChunk(receiver, 4, DataKind::PipelineTrace, "{}\n");
     End(receiver, 4, 3);
-    Begin(receiver, 5, ".biu-staging/process-uds/result-0-device-0-replay-0.json");
-    TypedChunk(receiver, 5, DataKind::PipelineTrace, "{}\n");
-    End(receiver, 5, 3);
+    const std::string rawName = ".biu-staging/process-uds/result-0-device-0-replay-0.bin";
+    const std::string rawBytes("\0\xe8\xff", 3);
+    EXPECT_EQ(ArtifactTypeForName(rawName), ArtifactType::Binary);
+    Begin(receiver, 5, rawName);
+    TypedChunk(receiver, 5, DataKind::PipelineTrace, rawBytes);
+    End(receiver, 5, rawBytes.size());
+    EXPECT_EQ(ReadFile(fs::path(temporary.Path()) / rawName), rawBytes);
     Config config;
     config.sections = {"MemoryL0", "Pipeline"};
     Result result;
     result.sections = config.sections;
     result.manifest = {
-        {1, "MemoryL0.csv", data.size()},
-        {2, "HardwareInfo.jsonl", 3},
-        {3, "summary.jsonl", 3},
-        {4, ".biu-staging/process-uds/manifest.json", 3},
-        {5, ".biu-staging/process-uds/result-0-device-0-replay-0.json", 3},
+        {1, "MemoryL0.csv", data.size()}, {2, "HardwareInfo.jsonl", 3},
+        {3, "summary.jsonl", 3},          {4, ".biu-staging/process-uds/manifest.json", 3},
+        {5, rawName, rawBytes.size()},
     };
     std::vector<std::string> issues;
     EXPECT_TRUE(receiver.Validate(result, config, &issues));
