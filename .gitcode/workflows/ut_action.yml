@@ -62,6 +62,7 @@ jobs:
           bash ut.sh
       -
         name: ut_cov
+        if: env.TARGET_BRANCH == 'master'
         identifier: ut_cov
         uses: cann/.gitcode/actions/ut-cov-report@master
         with:
