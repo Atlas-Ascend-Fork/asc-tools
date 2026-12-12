@@ -12,7 +12,7 @@
 
 #include "injection/injection_hook.h"
 #include "simt_warp_source_registry.h"
-#include "aclpti/aclpti_types.h"
+#include "aclpti/aclpti_data.h"
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -80,7 +80,8 @@ public:
     bool GetPmSamplingSnapshot(aclrtFuncHandle original, PmSamplingBinarySnapshot& snapshot) const;
     bool GetSimtWarpSource(aclrtFuncHandle function, SimtWarpBinarySource& source) const;
     // Null means the function was not loaded with instrumentation enabled.
-    aclrtFuncHandle FindInstrumentedFunction(aclrtFuncHandle original) const;
+    aclrtFuncHandle FindInstrumentedFunction(
+        aclrtFuncHandle original, std::shared_ptr<const aclptiTraceRegionNames>* traceRegionNames = nullptr) const;
     // Returns the independent sampling companion, or the original for a non-SIMT kernel.
     aclrtFuncHandle FindPmSamplingFunction(aclrtFuncHandle original) const;
     bool NeedsPmSamplingProbeBuffer(aclrtFuncHandle function) const;
@@ -98,6 +99,7 @@ private:
         std::unordered_map<aclrtFuncHandle, std::uint64_t> elfEntries;
         std::uint32_t traceArgumentOffset = 0;
         BinarySource source;
+        std::shared_ptr<const aclptiTraceRegionNames> traceRegionNames;
         std::unordered_map<aclrtFuncHandle, std::string> names;
         std::unordered_map<aclrtFuncHandle, std::uint64_t> originalEntries;
     };

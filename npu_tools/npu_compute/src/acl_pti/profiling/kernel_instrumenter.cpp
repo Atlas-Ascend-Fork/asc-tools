@@ -9,6 +9,7 @@
  */
 #include "npu_compute_log.h"
 #include "kernel_instrumenter.h"
+#include "device_elf_sections.h"
 #include "file_io.h"
 #include <sys/stat.h>
 
@@ -134,7 +135,6 @@ constexpr std::uint16_t PARAM_INFO = 17;
 constexpr std::size_t SUMMARY_SIZE = 12;
 constexpr std::size_t PARAM_INFO_SIZE = 36;
 constexpr std::uint32_t POINTER_SIZE = 8;
-constexpr size_t BITS_PER_BYTE = std::numeric_limits<uint8_t>::digits;
 constexpr size_t TLV_LENGTH_OFFSET = sizeof(uint16_t);
 constexpr size_t TLV_HEADER_BYTES = sizeof(uint16_t) * 2;
 constexpr size_t PARAM_ORDINAL_OFFSET = sizeof(uint32_t);
@@ -147,29 +147,11 @@ constexpr uint16_t POINTER_PARAMETER_TYPE = 2;
 
 constexpr char KERNEL_METADATA_PREFIX[] = ".ascend.meta.";
 
-void Require(bool condition, const std::string& message)
-{
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
-
-bool InRange(std::size_t size, std::uint64_t offset, std::uint64_t length)
-{
-    return offset <= size && length <= static_cast<std::uint64_t>(size) - offset;
-}
-
-std::uint64_t ReadValue(const std::string& data, std::uint64_t offset, std::size_t size)
-{
-    Require(size <= sizeof(std::uint64_t), "ELF value is too large");
-    Require(InRange(data.size(), offset, size), "truncated ELF or parameter metadata");
-    std::uint64_t value = 0;
-    const auto start = static_cast<std::size_t>(offset);
-    for (std::size_t index = 0; index < size; ++index) {
-        value |= static_cast<std::uint64_t>(static_cast<unsigned char>(data[start + index])) << (index * BITS_PER_BYTE);
-    }
-    return value;
-}
+using elf::BITS_PER_BYTE;
+using elf::ElfSection;
+using elf::InRange;
+using elf::ReadValue;
+using elf::Require;
 
 void WriteValue(std::string& data, std::uint64_t offset, std::uint64_t value, std::size_t size)
 {
@@ -181,92 +163,17 @@ void WriteValue(std::string& data, std::uint64_t offset, std::uint64_t value, st
     }
 }
 
-struct ElfSection {
-    std::size_t header;
-    std::uint32_t type;
-    std::uint64_t offset;
-    std::uint64_t size;
-    std::uint64_t alignment;
-    std::string name;
-};
-
 struct ParsedElf {
     std::vector<ElfSection> sections;
     std::map<std::string, std::size_t> metadataSections;
 };
 
-struct ElfSectionTable {
-    std::uint64_t offset;
-    std::uint64_t count;
-    std::uint64_t namesOffset;
-    std::uint64_t namesSize;
-};
-
-ElfSectionTable ReadElfSectionTable(const std::string& data)
+void AddMetadataSection(ParsedElf& result, const ElfSection& section, const std::string& data)
 {
-    Require(data.size() >= sizeof(Elf64_Ehdr), "Device ELF header is missing");
-    Require(
-        data.compare(0, SELFMAG, ELFMAG) == 0 && ReadValue(data, EI_CLASS, 1) == static_cast<uint64_t>(ELFCLASS64) &&
-            ReadValue(data, EI_DATA, 1) == static_cast<uint64_t>(ELFDATA2LSB) &&
-            ReadValue(data, EI_VERSION, 1) == static_cast<uint64_t>(EV_CURRENT) &&
-            ReadValue(data, offsetof(Elf64_Ehdr, e_version), sizeof(Elf64_Ehdr::e_version)) ==
-                static_cast<uint64_t>(EV_CURRENT) &&
-            ReadValue(data, offsetof(Elf64_Ehdr, e_ehsize), sizeof(Elf64_Ehdr::e_ehsize)) == sizeof(Elf64_Ehdr),
-        "expected ELF64 little-endian version 1");
-
-    const std::uint64_t sectionTable = ReadValue(data, offsetof(Elf64_Ehdr, e_shoff), sizeof(Elf64_Ehdr::e_shoff));
-    const std::uint64_t sectionCount = ReadValue(data, offsetof(Elf64_Ehdr, e_shnum), sizeof(Elf64_Ehdr::e_shnum));
-    const std::uint64_t sectionNamesIndex =
-        ReadValue(data, offsetof(Elf64_Ehdr, e_shstrndx), sizeof(Elf64_Ehdr::e_shstrndx));
-    Require(
-        ReadValue(data, offsetof(Elf64_Ehdr, e_shentsize), sizeof(Elf64_Ehdr::e_shentsize)) == sizeof(Elf64_Shdr) &&
-            sectionCount > 0 && sectionNamesIndex > 0 && sectionNamesIndex < sectionCount &&
-            sectionTable >= sizeof(Elf64_Ehdr) && InRange(data.size(), sectionTable, sectionCount * sizeof(Elf64_Shdr)),
-        "invalid or unsupported ELF section table");
-
-    const std::uint64_t sectionNamesHeader = sectionTable + sectionNamesIndex * sizeof(Elf64_Shdr);
-    const std::uint64_t sectionNamesOffset =
-        ReadValue(data, sectionNamesHeader + offsetof(Elf64_Shdr, sh_offset), sizeof(Elf64_Shdr::sh_offset));
-    const std::uint64_t sectionNamesSize =
-        ReadValue(data, sectionNamesHeader + offsetof(Elf64_Shdr, sh_size), sizeof(Elf64_Shdr::sh_size));
-    Require(
-        ReadValue(data, sectionNamesHeader + offsetof(Elf64_Shdr, sh_type), sizeof(Elf64_Shdr::sh_type)) ==
-                SHT_STRTAB &&
-            InRange(data.size(), sectionNamesOffset, sectionNamesSize),
-        "invalid ELF section names");
-    return {sectionTable, sectionCount, sectionNamesOffset, sectionNamesSize};
-}
-
-ElfSection ReadElfSection(const std::string& data, const ElfSectionTable& table, std::uint64_t index)
-{
-    const std::uint64_t headerOffset = table.offset + index * sizeof(Elf64_Shdr);
-    const std::uint64_t nameOffset =
-        ReadValue(data, headerOffset + offsetof(Elf64_Shdr, sh_name), sizeof(Elf64_Shdr::sh_name));
-    const std::uint32_t type = static_cast<std::uint32_t>(
-        ReadValue(data, headerOffset + offsetof(Elf64_Shdr, sh_type), sizeof(Elf64_Shdr::sh_type)));
-    ElfSection section{
-        static_cast<std::size_t>(headerOffset),
-        type,
-        ReadValue(data, headerOffset + offsetof(Elf64_Shdr, sh_offset), sizeof(Elf64_Shdr::sh_offset)),
-        ReadValue(data, headerOffset + offsetof(Elf64_Shdr, sh_size), sizeof(Elf64_Shdr::sh_size)),
-        ReadValue(data, headerOffset + offsetof(Elf64_Shdr, sh_addralign), sizeof(Elf64_Shdr::sh_addralign)),
-        {},
-    };
-    Require(
-        type == static_cast<uint32_t>(SHT_NOBITS) || InRange(data.size(), section.offset, section.size),
-        "ELF section exceeds file bounds");
-    Require(nameOffset < table.namesSize, "invalid ELF section name offset");
-    const std::uint64_t nameStart = table.namesOffset + nameOffset;
-    const std::size_t nameEnd = data.find('\0', static_cast<std::size_t>(nameStart));
-    Require(
-        nameEnd != std::string::npos && static_cast<std::uint64_t>(nameEnd) < table.namesOffset + table.namesSize,
-        "unterminated ELF section name");
-    section.name = data.substr(static_cast<std::size_t>(nameStart), nameEnd - static_cast<std::size_t>(nameStart));
-    return section;
-}
-
-void AddMetadataSection(ParsedElf& elf, const ElfSection& section, const std::string& data)
-{
+    // This named section holds JSON arrays, never kernel parameter TLVs.
+    if (section.name == elf::TRACE_REGION_SECTION) {
+        return;
+    }
     const auto flags = ReadValue(data, section.header + offsetof(Elf64_Shdr, sh_flags), sizeof(Elf64_Shdr::sh_flags));
     if (section.name.compare(0, sizeof(KERNEL_METADATA_PREFIX) - 1, KERNEL_METADATA_PREFIX) == 0) {
         Require(
@@ -277,21 +184,19 @@ void AddMetadataSection(ParsedElf& elf, const ElfSection& section, const std::st
                 ((section.alignment & (section.alignment - 1U)) == 0U && section.alignment <= data.size()),
             "invalid metadata alignment");
         Require(
-            elf.metadataSections.emplace(section.name, elf.sections.size()).second,
+            result.metadataSections.emplace(section.name, result.sections.size()).second,
             "duplicate kernel metadata section");
     }
 }
 
 ParsedElf ReadElfSections(const std::string& data)
 {
-    const ElfSectionTable table = ReadElfSectionTable(data);
-    ParsedElf elf;
-    for (std::uint64_t index = 0; index < table.count; ++index) {
-        ElfSection section = ReadElfSection(data, table, index);
-        AddMetadataSection(elf, section, data);
-        elf.sections.push_back(std::move(section));
-    }
-    return elf;
+    ParsedElf result;
+    elf::ForEachSection(data, [&result, &data](const ElfSection& section) {
+        AddMetadataSection(result, section, data);
+        result.sections.push_back(section);
+    });
+    return result;
 }
 
 struct Tlv {

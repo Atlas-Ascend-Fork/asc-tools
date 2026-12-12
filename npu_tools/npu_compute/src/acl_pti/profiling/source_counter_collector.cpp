@@ -115,10 +115,6 @@ struct DeviceRound {
     DeviceRound& operator=(const DeviceRound&) = delete;
     ~DeviceRound()
     {
-        // Deliberately kept loaded until process exit: the runtime recycles freed device
-        // binary-pool chunks and the AI core may execute stale cached contents of a recycled
-        // slot when a different companion is loaded into it.
-        RetainNpubitCompanionBinary(binary, std::move(image));
         if (!streamDrained) {
             ASCTOOL_WARNING("[aclpti] SourceCounter retaining buffers for a companion with an undrained stream");
             return;
@@ -232,7 +228,8 @@ aclrtFuncHandle LoadRound(
     auto options = source.options;
     aclrtBinaryLoadOptions loadOptions{options.data(), options.size()};
     aclrtFuncHandle function = nullptr;
-    const auto loadStatus = round.runtime.load(round.image->data(), bytes, &loadOptions, &round.binary);
+    auto* image = RetainNpubitCompanionImage(std::move(round.image));
+    const auto loadStatus = round.runtime.load(image->data(), bytes, &loadOptions, &round.binary);
     if (loadStatus != ACL_SUCCESS || round.binary == nullptr) {
         error = "cannot load SourceCounter companion ELF";
         return nullptr;

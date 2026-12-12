@@ -59,12 +59,13 @@ bool Write(const boost::filesystem::path& path, const std::string& content)
     return output.good();
 }
 
-std::string Fragment(const std::string& pid, const std::string& name, double timestamp)
+std::string Fragment(
+    const std::string& pid, const std::string& name, const std::string& timestamp, const std::string& extra = {})
 {
     return "{\"displayTimeUnit\":\"ns\",\"profilingType\":\"op\",\"schemaVersion\":1,\"traceEvents\":["
            "{\"cname\":\"startup\",\"dur\":0.5,\"name\":\"" +
-           name + "\",\"ph\":\"X\",\"pid\":\"" + pid + "\",\"tid\":\"" + name +
-           "\",\"ts\":" + std::to_string(timestamp) + "}]}\n";
+           name + "\",\"ph\":\"X\",\"pid\":\"" + pid + "\",\"tid\":\"" + name + "\",\"ts\":" + timestamp + extra +
+           "}]}\n";
 }
 
 int TestMultipleFragments()
@@ -75,8 +76,11 @@ int TestMultipleFragments()
     const auto process1 = staging / "process-bbbb";
     CHECK(boost::filesystem::create_directories(process0));
     CHECK(boost::filesystem::create_directories(process1));
-    CHECK(Write(process0 / "a.json", Fragment("group0.cubecore", "SCALAR", 1.0)));
-    CHECK(Write(process1 / "b.json", Fragment("group2.veccore1", "VECTOR", 2.0)));
+    CHECK(Write(process0 / "a.json", Fragment("group0.cubecore", "SCALAR", "1.0")));
+    CHECK(Write(
+        process1 / "b.json",
+        Fragment(
+            "group2.veccore1", "VECTOR", "0.11764705882352941", R"(,"args":{"trace_id":9,"pipe_type":"PIPE_V"})")));
     CHECK(Write(
         process0 / "manifest.json",
         "{\"version\":1,\"state\":\"complete\",\"status\":0,\"fragments\":[{\"resultSequence\":\"0\","
@@ -98,6 +102,9 @@ int TestMultipleFragments()
     const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     CHECK(json.find("process0.result0.device0.replay7.group0.cubecore") != std::string::npos);
     CHECK(json.find("process1.result3.device1.replay9.group2.veccore1") != std::string::npos);
+    CHECK(json.find(R"("ts":0.11764705882352941)") != std::string::npos);
+    CHECK(json.find(R"("trace_id":9)") != std::string::npos);
+    CHECK(json.find(R"("pipe_type":"PIPE_V")") != std::string::npos);
     return 0;
 }
 
@@ -132,7 +139,7 @@ TEST(NpuComputePipeTraceFinalizer, KeepsCompletedFragmentFromFailedCollection)
     TestDirectory directory;
     const auto process = directory.Path() / ".biu-staging/process-uds";
     ASSERT_TRUE(boost::filesystem::create_directories(process));
-    ASSERT_TRUE(Write(process / "good.json", Fragment("cube", "SCALAR", 1.0)));
+    ASSERT_TRUE(Write(process / "good.json", Fragment("cube", "SCALAR", "1.0")));
     ASSERT_TRUE(Write(process / "bad.json", "{broken"));
     ASSERT_TRUE(Write(
         process / "manifest.json",
@@ -143,6 +150,29 @@ TEST(NpuComputePipeTraceFinalizer, KeepsCompletedFragmentFromFailedCollection)
     const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     EXPECT_NE(json.find("SCALAR"), std::string::npos);
     EXPECT_EQ(json.find("broken"), std::string::npos);
+}
+
+TEST(NpuComputePipeTraceFinalizer, KeepsEventsWithLegacyOrMissingChromeColors)
+{
+    TestDirectory directory;
+    const auto process = directory.Path() / ".biu-staging/process-legacy";
+    ASSERT_TRUE(boost::filesystem::create_directories(process));
+    ASSERT_TRUE(Write(
+        process / "colors.json",
+        R"({"displayTimeUnit":"ns","profilingType":"op","schemaVersion":1,"traceEvents":[)"
+        R"({"cname":"red","dur":1,"name":"Region8","ph":"X","pid":"core","tid":"VECTOR","ts":1},)"
+        R"({"dur":1,"name":"MarkStamp865","ph":"X","pid":"core","tid":"VECTOR","ts":2}]})"));
+    ASSERT_TRUE(Write(
+        process / "manifest.json",
+        R"({"version":1,"state":"complete","status":0,"fragments":[{"resultSequence":"0","replayId":"0",)"
+        R"("deviceId":0,"file":"colors.json","eventCount":"2"}]})"));
+    std::string error;
+    ASSERT_TRUE(npucompute::cli::FinalizePipeTrace(directory.Path(), true, &error)) << error;
+    std::ifstream input((directory.Path() / "PipeTrace.json").string());
+    const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    EXPECT_NE(json.find("\"name\":\"Region8\""), std::string::npos);
+    EXPECT_NE(json.find("\"name\":\"MarkStamp865\""), std::string::npos);
+    EXPECT_EQ(json.find("\"cname\""), std::string::npos);
 }
 
 namespace {
@@ -252,7 +282,7 @@ TEST(NpuComputePipeTraceFinalizer, TransportGapResynchronizesEveryBytePhaseAndCl
         const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
         EXPECT_EQ(json.find("\"Region1\""), std::string::npos);
         EXPECT_NE(json.find("\"Region2\""), std::string::npos) << phase;
-        EXPECT_NE(json.find("\"MarkStamp1025\""), std::string::npos);
+        EXPECT_NE(json.find("\"id:1\""), std::string::npos);
         EXPECT_NE(json.find("group0.veccore0"), std::string::npos);
     }
 }
@@ -361,7 +391,9 @@ TEST(NpuComputePipeTraceFinalizer, DropsBackwardRegionButPublishesBothMarksAndLa
     std::ifstream input((directory.Path() / "PipeTrace.json").string());
     const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     EXPECT_EQ(json.find("\"Region1\""), std::string::npos);
-    for (const char* name : {"MarkStamp1025", "MarkStamp3073", "Region2", "group0.veccore0"}) {
+    for (const char* name :
+         {"id:1", "\"markstamp\":3073", "\"trace_type\":\"STOP\"", "\"trace_name\":\"id:1\"", "Region2",
+          "group0.veccore0"}) {
         EXPECT_NE(json.find(name), std::string::npos) << name;
     }
 }

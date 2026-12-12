@@ -81,7 +81,7 @@ aclptiResult DataProcessor::PrepareReplay(const ReplayPrepareInfo& info)
         return ACLPTI_ERROR_REPLAY_ACTIVE;
     }
     try {
-        if (!PrepareReplayResult(info.replayId, info.kind)) {
+        if (!PrepareReplayResult(info)) {
             return ACLPTI_ERROR_INVALID_PARAMETER;
         }
         // Keep parsing context for the complete result, independently of per-round data.

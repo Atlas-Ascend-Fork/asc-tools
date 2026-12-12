@@ -34,6 +34,7 @@ add_library(acl_pti SHARED
   profiling/application_profiler.cpp
   profiling/binary_registry.cpp
   profiling/kernel_instrumenter.cpp
+  profiling/trace_region_names.cpp
   profiling/pm_sampling_instruction_map.cpp
   profiling/npubit_simt_warp_collector.cpp
   profiling/simt_warp_source_registry.cpp
@@ -42,7 +43,8 @@ add_library(acl_pti SHARED
 target_include_directories(acl_pti PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/..
 )
-target_link_options(acl_pti PRIVATE "LINKER:-z,nodelete")
+set(ACL_PTI_VERSION_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/libacl_pti.map")
+target_link_options(acl_pti PRIVATE "LINKER:-z,nodelete" "LINKER:--version-script=${ACL_PTI_VERSION_SCRIPT}")
 target_link_libraries(acl_pti PRIVATE c_sec_static)
 target_link_libraries(acl_pti
   PUBLIC npu_compute_backend_headers
@@ -59,6 +61,7 @@ target_link_libraries(acl_pti
 )
 set_target_properties(acl_pti PROPERTIES
   OUTPUT_NAME acl_pti
+  LINK_DEPENDS "${ACL_PTI_VERSION_SCRIPT}"
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN YES
 )

@@ -13,11 +13,14 @@
 #include <boost/filesystem.hpp>
 #include <boost/system/error_code.hpp>
 
+#include <algorithm>
 #include <fcntl.h>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <unistd.h>
 
 namespace npucompute {
@@ -170,13 +173,46 @@ void TraceWriter::Event(const std::string& event)
     first_ = false;
 }
 
+namespace {
+std::string PipelineColorField(const std::optional<std::string>& color)
+{
+    // Older BIU fragments used CSS color names. Omit unsupported names so Chrome chooses a color.
+    static constexpr std::string_view reserved[] = {
+        "thread_state_uninterruptible",
+        "thread_state_iowait",
+        "thread_state_running",
+        "thread_state_runnable",
+        "thread_state_sleeping",
+        "thread_state_unknown",
+        "background_memory_dump",
+        "light_memory_dump",
+        "detailed_memory_dump",
+        "good",
+        "bad",
+        "terrible",
+        "rail_response",
+        "rail_animation",
+        "rail_idle",
+        "rail_load",
+        "startup",
+        "heap_dump_object_type",
+        "cq_build_attempt_passed",
+    };
+    if (!color || std::find(std::begin(reserved), std::end(reserved), *color) == std::end(reserved)) {
+        return {};
+    }
+    return "\"cname\":" + TraceQuote(*color) + ",";
+}
+} // namespace
+
 void TraceWriter::Duration(const TraceDurationEvent& event)
 {
     const std::string identity = "\"pid\":" + event.pidJson + ",\"tid\":" + event.tidJson;
     if (layout_ == TraceLayout::Pipeline) {
         Event(
-            "{\"cname\":" + TraceQuote(event.color.value_or("")) + ",\"dur\":" + event.durationUsJson + ",\"name\":" +
-            TraceQuote(event.name) + ",\"ph\":\"X\"," + identity + ",\"ts\":" + event.timestampUsJson + "}");
+            "{" + PipelineColorField(event.color) + "\"dur\":" + event.durationUsJson +
+            ",\"name\":" + TraceQuote(event.name) + ",\"ph\":\"X\"," + identity + ",\"ts\":" + event.timestampUsJson +
+            (event.argsJson ? ",\"args\":" + *event.argsJson : "") + "}");
         return;
     }
     Event(

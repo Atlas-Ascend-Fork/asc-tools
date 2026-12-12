@@ -67,6 +67,7 @@ add_library(acl_pti_unit STATIC
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/handler/application_runtime_handlers.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/application_profiler.cpp
   binary_instrumenter_stub.cpp
+  ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/trace_region_names.cpp
 )
 target_compile_definitions(acl_pti_unit PRIVATE NPU_COMPUTE_ENABLE_TEST_CONTROLS=1)
 target_include_directories(acl_pti_unit PRIVATE "${NPU_COMPUTE_SOURCE_DIR}/src")
@@ -98,6 +99,7 @@ add_test(NAME npu_compute.binary_registry COMMAND npu_compute_binary_registry_te
 
 add_executable(npu_compute_binary_instrumenter_test binary_instrumenter_test.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/kernel_instrumenter.cpp
+  ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/trace_region_names.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/pm_sampling_instruction_map.cpp)
 target_compile_definitions(npu_compute_binary_instrumenter_test PRIVATE _GLIBCXX_USE_CXX11_ABI=0)
 target_include_directories(npu_compute_binary_instrumenter_test PRIVATE "${NPU_COMPUTE_SOURCE_DIR}/src")
@@ -141,6 +143,7 @@ add_library(acl_pti_test SHARED
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/handler/application_runtime_handlers.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/application_profiler.cpp
   binary_instrumenter_stub.cpp
+  ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/trace_region_names.cpp
 )
 target_compile_definitions(acl_pti_test PRIVATE
   NPU_COMPUTE_ENABLE_TEST_CONTROLS=1
@@ -152,7 +155,10 @@ target_link_libraries(acl_pti_test
   PUBLIC npu_compute_test_headers
   PRIVATE npu_bit c_sec_static acl_tool_injection_test acl_prof_api_stub Threads::Threads Boost::filesystem
 )
+set(ACL_PTI_TEST_VERSION_SCRIPT "${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/libacl_pti.map")
+target_link_options(acl_pti_test PRIVATE "LINKER:--version-script=${ACL_PTI_TEST_VERSION_SCRIPT}")
 set_target_properties(acl_pti_test PROPERTIES
+  LINK_DEPENDS "${ACL_PTI_TEST_VERSION_SCRIPT}"
   OUTPUT_NAME acl_pti_test
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN YES

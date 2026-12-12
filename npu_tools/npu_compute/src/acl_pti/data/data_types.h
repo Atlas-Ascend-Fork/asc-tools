@@ -34,6 +34,7 @@ struct ReplayPrepareInfo {
     PmuSlots pmuEventIds;
     ReplayKind kind = ReplayKind::Pmu;
     std::shared_ptr<const aclptiPmSamplingContext> pmSamplingContext;
+    std::shared_ptr<const aclptiTraceRegionNames> traceRegionNames{};
 };
 
 struct ReplayStopInfo {

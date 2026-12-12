@@ -392,6 +392,9 @@ aclptiResult BinaryRegistry::RegisterNewBinary(
     bool pipeline, bool sourceCounter, aclrtBinaryLoadFromDataFunc load)
 {
     Binary state;
+    if (pipeline) {
+        state.traceRegionNames = ReadTraceRegionNames(data, size);
+    }
     if ((pmSampling || pipeline) && !BuildInstrumentedBinaryState(state, data, size, pmSampling, pipeline)) {
         return ACLPTI_ERROR_PROFILING_FAILED;
     }
@@ -628,8 +631,12 @@ bool BinaryRegistry::GetSimtWarpSource(aclrtFuncHandle function, SimtWarpBinaryS
     return simtWarpSources_.GetSource(function, source);
 }
 
-aclrtFuncHandle BinaryRegistry::FindInstrumentedFunction(aclrtFuncHandle original) const
+aclrtFuncHandle BinaryRegistry::FindInstrumentedFunction(
+    aclrtFuncHandle original, std::shared_ptr<const aclptiTraceRegionNames>* traceRegionNames) const
 {
+    if (traceRegionNames != nullptr) {
+        traceRegionNames->reset();
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& binary : binaries_) {
         if (binary.second.pmSamplingImage && !binary.second.pipeline) {
@@ -638,6 +645,9 @@ aclrtFuncHandle BinaryRegistry::FindInstrumentedFunction(aclrtFuncHandle origina
         const auto& state = binary.second.pipeline ? *binary.second.pipeline : binary.second;
         const auto found = state.functions.find(original);
         if (found != state.functions.end()) {
+            if (traceRegionNames != nullptr) {
+                *traceRegionNames = binary.second.traceRegionNames;
+            }
             ASCTOOL_DEBUG(
                 "[aclpti] instrumented function mapping selected: binary=%p original=%p companion=%p", binary.first,
                 original, found->second);

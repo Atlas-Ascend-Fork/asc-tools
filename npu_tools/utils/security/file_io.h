@@ -11,6 +11,8 @@
 #define ASC_TOOLS_UTILS_SECURITY_FILE_IO_H
 
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <string>
 #include <string_view>
 #include <sys/types.h>
@@ -22,6 +24,9 @@ enum class PathKind {
     FileOrNew,
 };
 
+enum class BinaryFileMode : std::uint8_t { Read, CreateExclusive };
+// Caller owns the stream and must close it.
+std::FILE* OpenBinaryFile(const std::string& path, BinaryFileMode mode);
 int OpenDirectory(const std::string& path);
 int OpenFile(const std::string& path, int flags, mode_t mode = 0666);
 // 将已存在的父目录解析为实际绝对路径（解析其中的符号链接、. 和 ..），并校验目标类型。

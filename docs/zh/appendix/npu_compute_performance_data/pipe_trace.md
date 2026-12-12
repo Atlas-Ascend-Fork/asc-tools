@@ -22,12 +22,13 @@
 | 字段 | JSON类型 | 含义 |
 |---|---|---|
 | `ph` | string | 固定为`"X"`，表示完整区间。 |
-| `name` | string | 区间名称，取流水名称、`MarkStamp<regionId>`或`Region<baseRegionId>`。 |
+| `name` | string | 区间名称，取流水名称、用户定义的区间名称、`MarkStamp<regionId>`或`Region<baseRegionId>`。 |
 | `pid` | string | 轨道组标识。 |
 | `tid` | string | 组内轨道标识。取对应的流水名称，普通事件中与`name`相同。 |
 | `ts` | number | 区间起点，单位为微秒。数值有限且非负。 |
 | `dur` | number | 区间时长，单位为微秒。数值有限且非负。 |
-| `cname` | string | 事件颜色，由对应流水或DFX Region编号决定。 |
+| `cname` | string | 可选，Chrome Trace 支持的预留颜色名。 |
+| `args` | object | 命名区间包含数值 `trace_id` 和 ELF 中的 `pipe_type`，例如 `PIPE_M`。 |
 
 <a name="流水和轨道"></a>
 <a name="分组和轨道"></a>
@@ -42,7 +43,7 @@
 | VECTOR | rail_idle | 向量流水的忙碌区间。 |
 | CUBE | rail_response | Cube流水的忙碌区间。 |
 | MTE1 | thread_state_iowait | MTE1搬运流水的忙碌区间。 |
-| MTE2 | yellow | MTE2搬运流水的忙碌区间。 |
+| MTE2 | thread_state_runnable | MTE2搬运流水的忙碌区间。 |
 | MTE3 | rail_animation | MTE3搬运流水的忙碌区间。 |
 | FIXP | thread_state_unknown | Fixpipe流水的忙碌区间。 |
 
@@ -55,6 +56,12 @@ process<process_ordinal>.result<result_sequence>.device<device_id>.replay<replay
 ```
 
 `process_ordinal`为来源进程目录的排序序号，`result_sequence`为结果序号，`device_id`和`replay_id`区分设备和Replay。`core`取`cubecore`、`veccore0`或`veccore1`。`group_id`表示硬件采样组编号（0～5），据此无法推断逻辑Block、物理Core或实际启用核数。
+
+## 用户定义的 TraceID 区间
+
+运行 `npu-compute --section Pipeline -- ./app` 时，工具从加载的设备 ELF 中读取 `.ascend.meta.cannbotdslprofile`。DSL 在该节写入 UTF-8 JSON 数组，每项包含 `name`、`pipe_type` 和数值 `trace_id`（0～1023）。多个以 NUL 分隔的相同条目会去重。
+
+例如，若表中有 `{"pipe_type":"PIPE_M","trace_id":3,"name":"load3d_mmad"}`，同一 block 的 CUBE 流水采到 START(3) 和 STOP(3) 时，图上显示一个 `load3d_mmad` 区间。两端时间取自采样打点。未配对的用户标记以及普通 MarkStamp 仍独立显示。缺表、表损坏或对应键冲突时，已配对的区间沿用 `Region3` 等数值名称。工具按实际收到的标记作图，不插入 padding MarkStamp。
 
 ## 时间基准和解读
 

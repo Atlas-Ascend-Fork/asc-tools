@@ -170,11 +170,12 @@ void FinishRows(std::map<aclptiBlockKey, aclptiPmuDataRow>& rows)
 }
 } // namespace
 
-bool DataProcessor::PrepareReplayResult(uint64_t replayId, ReplayKind kind)
+bool DataProcessor::PrepareReplayResult(const ReplayPrepareInfo& info)
 {
-    auto [it, inserted] = replays_.try_emplace(replayId);
+    auto [it, inserted] = replays_.try_emplace(info.replayId);
     if (inserted) {
-        it->second.kind = kind;
+        it->second.kind = info.kind;
+        it->second.traceRegionNames = info.traceRegionNames;
     }
     return inserted;
 }
@@ -304,9 +305,9 @@ void DataProcessor::AssembleProfilingResult()
         }
         if (replay.kind == ReplayKind::Pipeline) {
             result_.pipelineData.emplace(
-                replayId,
-                aclptiPipelineData{
-                    replay.deviceId, replay.status, replay.stats, replay.format, std::move(replay.pipelineData)});
+                replayId, aclptiPipelineData{
+                              replay.deviceId, replay.status, replay.stats, replay.format,
+                              std::move(replay.pipelineData), std::move(replay.traceRegionNames)});
         }
         result_.pcSamplingData.insert(
             result_.pcSamplingData.end(), std::make_move_iterator(replay.pcSamplingData.begin()),

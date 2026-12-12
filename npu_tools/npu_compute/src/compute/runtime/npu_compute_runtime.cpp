@@ -576,8 +576,10 @@ aclptiResult StageRawPipeline(
     const boost::filesystem::path& path, const aclptiBiuChannelChunks& channels,
     std::vector<BiuRawChannelInfo>& channelInfo)
 {
-    std::ofstream output(path.string(), std::ios::binary | std::ios::trunc);
-    if (!output.is_open()) {
+    std::unique_ptr<std::FILE, int (*)(std::FILE*)> output(
+        asctools::security::OpenBinaryFile(path.string(), asctools::security::BinaryFileMode::CreateExclusive),
+        &std::fclose);
+    if (!output) {
         return ACLPTI_ERROR_TRACE_WRITE;
     }
     for (const auto& [key, chunks] : channels) {
@@ -591,9 +593,8 @@ aclptiResult StageRawPipeline(
             }
             const std::array<unsigned char, BIU_FRAGMENT_HEADER_BYTES> header{
                 static_cast<unsigned char>(chunk.size() & 0xffU), static_cast<unsigned char>(chunk.size() >> 8U)};
-            output.write(reinterpret_cast<const char*>(header.data()), header.size());
-            output.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
-            if (!output) {
+            if (std::fwrite(header.data(), 1, header.size(), output.get()) != header.size() ||
+                std::fwrite(chunk.data(), 1, chunk.size(), output.get()) != chunk.size()) {
                 return ACLPTI_ERROR_TRACE_WRITE;
             }
             totalBytes += chunk.size();
@@ -604,8 +605,7 @@ aclptiResult StageRawPipeline(
         info.bytes = totalBytes;
         channelInfo.push_back(std::move(info));
     }
-    output.close();
-    return output ? ACLPTI_SUCCESS : ACLPTI_ERROR_TRACE_WRITE;
+    return std::fclose(output.release()) == 0 ? ACLPTI_SUCCESS : ACLPTI_ERROR_TRACE_WRITE;
 }
 
 void CopyArtifactBytes(std::istream& input, ArtifactSink& sink, const char* readError)
@@ -1154,14 +1154,14 @@ aclptiResult NpuComputeRuntime::ProcessPipelineReplay(
     }
     const std::string fragmentName = "result-" + std::to_string(pipeline_result_sequence_) + "-device-" +
                                      std::to_string(replay.deviceId) + "-replay-" + std::to_string(replayId) + ".bin";
-    PipeTraceFragmentInfo fragment{pipeline_result_sequence_, replayId, replay.deviceId, fragmentName, clocks, {}};
+    PipeTraceFragmentInfo fragment{pipeline_result_sequence_, replayId, replay.deviceId, fragmentName, clocks, {},
+                                   replay.traceRegionNames};
     const auto path = pipeline_process_directory_ / fragmentName;
     const auto status = StageRawPipeline(path, replay.channels, fragment.channels);
     if (status == ACLPTI_SUCCESS) {
         pipeline_fragments_.push_back(std::move(fragment));
     } else {
-        boost::system::error_code ignored;
-        boost::filesystem::remove(path, ignored);
+        // The private staging directory owns partial files and is removed during finalization.
         ASCTOOL_ERROR(
             "[npu-compute] BIU staging failed: device=%d replay=%llu status=%d code=%u", replay.deviceId,
             static_cast<unsigned long long>(replayId), status, static_cast<unsigned>(status));

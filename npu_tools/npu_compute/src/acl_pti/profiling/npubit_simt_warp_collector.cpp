@@ -67,11 +67,6 @@ struct WarpResources {
 
     ~WarpResources()
     {
-        // Deliberately kept loaded until process exit: the runtime recycles freed device
-        // binary-pool chunks and the AI core may execute stale cached contents of a recycled
-        // slot when a different companion is loaded into it.
-        RetainNpubitCompanionBinary(binary, std::move(patchedObject));
-
         const auto freeDevice = reinterpret_cast<aclrtFreeFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtFree));
         if (freeDevice != nullptr) {
             if (traceDevice != nullptr) {
@@ -185,8 +180,8 @@ bool LoadInstrumentedFunction(const SimtWarpBinarySource& source, WarpResources&
     // Runtime 的 options 字段是非 const 指针；保留 source 不变，使用局部副本。
     auto copiedOptions = source.options;
     aclrtBinaryLoadOptions loadOptions{copiedOptions.data(), copiedOptions.size()};
-    if (load(resources.patchedObject->data(), resources.patchedObject->size(), &loadOptions, &resources.binary) !=
-            ACL_SUCCESS ||
+    auto* image = RetainNpubitCompanionImage(std::move(resources.patchedObject));
+    if (load(image->data(), image->size(), &loadOptions, &resources.binary) != ACL_SUCCESS ||
         get(resources.binary, source.name.c_str(), &resources.function) != ACL_SUCCESS ||
         resources.function == nullptr) {
         error = "instrumented binary load or function lookup failed";
