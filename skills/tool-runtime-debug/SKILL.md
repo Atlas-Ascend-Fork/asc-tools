@@ -106,7 +106,7 @@ license: CANN-2.0
 schema_version: runtime-result/2.0
 status: UNRESOLVED
 first_failure: "记录最早失败的证据，以及尚缺的信息。"
-hypothesis_id: H001
+hypothesis_id: null
 minimal_change: "未修改；说明下一步最小检查及否证条件。"
 verification:
   verifier_integrity: UNVERIFIED
@@ -117,7 +117,7 @@ next_route: null
 evidence_refs: []
 ```
 
-`first_failure` 和 `minimal_change` 使用字符串、对象或 `null`，不得使用列表；需要多行说明时可用 YAML 块字符串。`hypothesis_id` 为非空字符串，`evidence_refs` 为字符串列表，只列实际查阅的证据。最终回复须符合 [runtime-result/2.0 schema](schemas/runtime-result.schema.json)。
+`first_failure` 和 `minimal_change` 使用字符串、对象或 `null`，不得使用列表；需要多行说明时可用 YAML 块字符串。`status` 为 `PASS` 时 `hypothesis_id` 必须为非空字符串；非 `PASS` 且尚未形成有效假设时应输出 `null`，已形成假设时输出非空字符串。`evidence_refs` 为字符串列表，只列实际查阅的证据。最终回复须符合 [runtime-result/2.0 schema](schemas/runtime-result.schema.json)。
 
 `status` 只能为 `PASS`、`FAIL`、`UNVERIFIED` 或 `UNRESOLVED`；`verification` 的前三项只能为 `PASS`、`FAIL` 或 `UNVERIFIED`。未执行验证时，三项均为 `UNVERIFIED`，`stable_runs` 为整数 `0`，不得把用户描述、参考资料或静态检查当作本次验证通过。`FAIL` 需要实际验证失败的证据；缺少定位依据或下游处理结果时使用 `UNRESOLVED`。
 

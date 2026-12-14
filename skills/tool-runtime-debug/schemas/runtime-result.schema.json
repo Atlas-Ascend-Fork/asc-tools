@@ -43,8 +43,16 @@
       ]
     },
     "hypothesis_id": {
-      "type": "string",
-      "minLength": 1
+      "description": "Identifier of the confirmed or tested hypothesis; null is allowed for non-PASS states when no valid hypothesis is formed.",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "minimal_change": {
       "description": "The smallest source change made or proposed.",
@@ -78,9 +86,18 @@
       }
     },
     "next_route": {
+      "description": "Standard lowercase target domain name for retriage/handoff, or null when no handoff is needed.",
       "oneOf": [
         {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "compile",
+            "runtime",
+            "aicore",
+            "tiling",
+            "multi_card",
+            "precision"
+          ]
         },
         {
           "type": "null"
@@ -98,6 +115,7 @@
   "allOf": [{
     "if": {"properties": {"status": {"const": "PASS"}}, "required": ["status"]},
     "then": {"properties": {
+      "hypothesis_id": {"type": "string", "minLength": 1},
       "verification": {"properties": {
         "verifier_integrity": {"const": "PASS"},
         "build": {"const": "PASS"},
