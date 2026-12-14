@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import hashlib
 import itertools
 import json
@@ -529,17 +530,17 @@ def _workspace_hygiene(
     except OSError:
         had_os_error = True
         truncation_reason = "os_error"
-        pending_dirs: list[tuple[Path, str]] = []
+        pending_dirs: deque[tuple[Path, str]] = deque()
     else:
         if stat.S_ISLNK(root_stat.st_mode):
             symlinks.append(".")
-            pending_dirs = []
+            pending_dirs = deque()
         elif not stat.S_ISDIR(root_stat.st_mode):
             had_os_error = True
             truncation_reason = "os_error"
-            pending_dirs = []
+            pending_dirs = deque()
         else:
-            pending_dirs = [(case_dir, "")]
+            pending_dirs = deque([(case_dir, "")])
 
     artifact_dir_names = {
         "build_out",
@@ -555,7 +556,7 @@ def _workspace_hygiene(
         if remaining <= 0:
             truncation_reason = truncation_reason or "entry_budget_exceeded"
             break
-        current_dir, rel_prefix = pending_dirs.pop(0)
+        current_dir, rel_prefix = pending_dirs.popleft()
         dirs_scanned += 1
         try:
             with os.scandir(current_dir) as it:

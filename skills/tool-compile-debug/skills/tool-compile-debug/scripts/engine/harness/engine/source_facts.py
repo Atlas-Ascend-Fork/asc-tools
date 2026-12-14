@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import hashlib
 import re
 from pathlib import Path
@@ -115,11 +116,11 @@ class SourceReader:
 
         This is a lexical candidate graph, not a preprocessor visibility proof.
         """
-        queue = [(source, 0)]
+        queue = deque([(source, 0)])
         visited = set()
         edges = []
         while queue:
-            current, depth = queue.pop(0)
+            current, depth = queue.popleft()
             path = self.resolve(current)
             if path is None or path in visited:
                 continue
