@@ -145,6 +145,7 @@ void RecordTraceBinaryFunctionLookup(
     aclrtBinHandle binary, aclrtFuncHandle function, const char* functionName,
     std::optional<uint64_t> functionEntry = std::nullopt) noexcept;
 void RecordTraceFunctionLookup(aclrtFuncHandle function) noexcept;
+uint64_t ReserveTraceLaunchId();
 aclError PrepareTraceLaunch(
     aclrtFuncHandle function, uint32_t blockCount, const void* hostArgs, size_t argsSize,
     const aclrtPlaceHolderInfo* placeholders, size_t placeholderCount, TraceArgumentMode argumentMode,
@@ -161,7 +162,8 @@ uint64_t TraceStreamFrontier(aclrtStream stream) noexcept;
 std::vector<TraceStreamBoundary> TraceDeviceFrontiers() noexcept;
 aclError MaterializeTraceHostInputs(PreparedTraceLaunch& prepared) noexcept;
 // 按 stream 收尾尚未由 completion 事件路径发布完成的 launch；同步成功后的兜底，避免遗留 launch 阻塞同流后续 launch。
-TraceCollectionResult CollectTraceStream(aclrtStream stream, bool executionComplete = true) noexcept;
+TraceCollectionResult CollectTraceStream(
+    aclrtStream stream, bool executionComplete = true, uint64_t frontier = UINT64_MAX) noexcept;
 void CollectTraceAfterExecutionException(aclrtStream stream, uint64_t frontier) noexcept;
 void ResetTraceRuntimeState() noexcept;
 bool GetTraceFunctionUbMetadata(aclrtFuncHandle function, uint32_t& type, uint64_t& compilerBytes) noexcept;

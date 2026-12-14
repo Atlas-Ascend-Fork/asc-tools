@@ -23,10 +23,12 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <iosfwd>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace npucheck {
@@ -63,21 +65,49 @@ private:
     void LeaveCallback();
     void QueueSynchronization(const void* cbdata) noexcept;
     void DrainSynchronizations(CheckerReportList& reports);
+    void WaitForSynchronizationAnalysis(const void* cbdata);
     void CountDeviceCallbackLocked(AclsanCallbackId cbid, const void* cbdata);
-    void ProcessCallbackLocked(
-        AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata, CheckerReportList& reports);
+    bool ProcessCallbackLocked(
+        AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata, CheckerReportList& reports,
+        bool* launchIncomplete = nullptr);
     void NotifyCheckersLocked(
         AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata, CheckerReportList& reports);
-    void DrainOperatorExecutions(CheckerReportList& reports);
+    struct LaunchCompletion {
+        uint64_t id;
+        void* stream;
+        uint32_t deviceId;
+        std::map<ReportTool, bool> checks;
+        std::string initcheckUncertainty;
+        std::string failureReason;
+        bool internalFailure = false;
+        std::map<ReportTool, std::string> checkerFailures;
+    };
+    void CompleteOperatorLocked(
+        const AclsanOperatorExecutionData& event, CheckerReportList& reports,
+        std::vector<LaunchCompletion>& completions);
+    void DrainOperatorExecutions(CheckerReportList& reports, std::vector<LaunchCompletion>& completions);
     bool DeferOperatorCompletionLocked(AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata);
     void FinalizeCheckers();
     bool RenderSessionReport(std::string& analysisNotice, bool& hasDiagnosticRecords);
+    ipc::ReportStatus BuildSessionStatus(AclsanStatus unsubscribeStatus, bool& hasFrameworkDiagnostics);
+    void AppendFrameworkErrors(std::ostream& report);
     bool FinalizeSessionReport(AclsanStatus unsubscribeStatus);
+    void HandleLaunchLifecycleCallback(AclsanCallbackId cbid, const AclsanCallbackCommonData& error);
+    void HandleErrorCallback(AclsanCallbackId cbid, const AclsanCallbackCommonData& common);
+    uint64_t PublishCommonLaunch(
+        uint64_t launchId, std::optional<bool> complete, const std::string& reason, bool internalFailure);
+    void PublishFailedLaunch(uint64_t launchId, const char* reason);
+    static void SetLaunchTimeout(uint32_t timeoutSeconds);
     bool ConfigureSanitizer(std::string& error);
     bool EnableCallbacks(std::string& error);
     void RollbackSanitizer();
     static void LogHandshakeFailure(const std::string& reason) noexcept;
-    void StoreReports(CheckerReportList reports);
+    void StoreReportsLocked(CheckerReportList& reports);
+    bool PublishReports(
+        uint64_t launchId, const std::vector<ReportRecord>& records, const ReportTemplateOverrides& templates,
+        uint64_t& ticket, const std::map<ReportTool, bool>& checks = {}, const std::string& initcheckUncertainty = {},
+        const std::map<ReportTool, std::string>& checkerFailures = {});
+    void PublishLaunchReportsLocked(const std::vector<LaunchCompletion>& completions);
     void LogMalformed(AclsanCallbackDomain domain, AclsanCallbackId cbid, const char* reason);
     void LogCallback(AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata);
     std::string BuildToolNames() const;
@@ -89,6 +119,7 @@ private:
     std::mutex callbackMutex_;
     std::condition_variable callbacksDrained_;
     mutable std::mutex stateMutex_;
+    std::condition_variable launchAnalysisFinished_;
     struct DeferredSynchronization {
         AclsanSynchronizeData data;
         std::thread::id thread;
@@ -103,6 +134,7 @@ private:
     bool initialized_ = false;
     bool subscribed_ = false;
     bool bishengInstrumentationFailed_ = false;
+    bool reportDeliveryFailed_ = false;
 
     // 本次会话启用的工具及其子选项，按 toolId 升序。多个工具可以同时启用。
     npucheck::ipc::ConfigureRequest configure_{};
@@ -112,8 +144,16 @@ private:
     ipc::UdsServer server_{};
     // 权威报告的聚合缓冲。Finalize 一次性写入已渲染的完整 bundle 后取走发出。
     diagnostic::ReportBuffer report_{};
-    // callback 线程即时标准化的拥有型记录；Finalize 渲染它们以及工具级汇总。
-    std::vector<npucheck::ReportRecord> reportRecords_;
+    std::vector<ReportRecord> sessionRecords_;
+    std::unordered_map<uint64_t, std::vector<ReportRecord>> launchRecords_;
+    std::unordered_map<uint64_t, std::map<ReportTool, std::string>> checkerFailures_;
+    struct LaunchDelivery {
+        void* stream;
+        uint32_t deviceId;
+        uint64_t ticket;
+        bool failed;
+    };
+    std::map<uint64_t, LaunchDelivery> completedLaunches_;
     AclsanSubscriberHandle subscriber_ = nullptr;
     std::shared_ptr<MemoryAnalysis> memoryAnalysis_;
     std::vector<std::unique_ptr<Checker>> checkers_;

@@ -8,8 +8,10 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "diagnostic/report/report_summary.h"
 #include "tool_manager/tool_manager.h"
 #include <sstream>
+#include <unistd.h>
 #include "checker/memory_analysis.h"
 #include "acl_san/aclsan_cbdata_common.h"
 #include "aclsan_simt_ub_access.h"
@@ -17,11 +19,13 @@
 #include "diagnostic/report/report_assembler.h"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <cstdlib>
 #include "npu_tool_log.h"
 #include <memory>
 #include <sstream>
+#include <unistd.h>
 #include "acl/acl_rt.h"
 
 namespace npucheck {
@@ -29,6 +33,25 @@ namespace {
 
 constexpr size_t MAX_DEFERRED_SYNCHRONIZATIONS = SIZE_MAX;
 constexpr size_t MAX_DEFERRED_OPERATORS = SIZE_MAX;
+
+uint64_t CallbackLaunchId(AclsanCallbackDomain domain, const void* data)
+{
+    if (domain == ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION) {
+        const auto& header = *static_cast<const AclsanDeviceEventHeader*>(data);
+        return header.version == ACLSAN_API_VERSION && header.size >= sizeof(header) ? header.launchId : 0;
+    }
+    const auto& common = *static_cast<const AclsanCallbackCommonData*>(data);
+    if (common.version != ACLSAN_API_VERSION) {
+        return 0;
+    }
+    if (domain == ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION && common.size >= sizeof(AclsanOperatorExecutionData)) {
+        return static_cast<const AclsanOperatorExecutionData*>(data)->launchId;
+    }
+    if (domain == ACLSAN_CB_DOMAIN_LAUNCH && common.size >= sizeof(AclsanLaunchData)) {
+        return static_cast<const AclsanLaunchData*>(data)->launchId;
+    }
+    return 0;
+}
 
 std::string StatusMessage(const char* operation, AclsanStatus status)
 {
@@ -198,10 +221,11 @@ void ToolManager::RollbackSanitizer()
 void ToolManager::FinalizeCheckers()
 {
     CheckerReportList finalReports;
+    std::vector<LaunchCompletion> completions;
     {
         std::lock_guard<std::mutex> stateLock(stateMutex_);
         DrainSynchronizations(finalReports);
-        DrainOperatorExecutions(finalReports);
+        DrainOperatorExecutions(finalReports, completions);
         if (!deferredOperators_.empty()) {
             ++frameworkErrors_;
             ASCTOOL_ERROR("operator completion dependencies unresolved: count=%zu", deferredOperators_.size());
@@ -214,8 +238,9 @@ void ToolManager::FinalizeCheckers()
                 ++frameworkErrors_;
             }
         }
+        StoreReportsLocked(finalReports);
+        PublishLaunchReportsLocked(completions);
     }
-    StoreReports(std::move(finalReports));
 }
 
 bool ToolManager::RenderSessionReport(std::string& analysisNotice, bool& hasDiagnosticRecords)
@@ -223,12 +248,16 @@ bool ToolManager::RenderSessionReport(std::string& analysisNotice, bool& hasDiag
     std::vector<npucheck::ReportRecord> reportRecords;
     {
         std::lock_guard<std::mutex> stateLock(stateMutex_);
-        reportRecords.swap(reportRecords_);
+        reportRecords.swap(sessionRecords_);
+        for (auto& entry : launchRecords_) {
+            for (auto& record : entry.second) {
+                reportRecords.push_back(std::move(record));
+            }
+        }
         for (auto& checker : checkers_) {
             analysisNotice += checker->FinalizeReport(reportRecords);
         }
     }
-    std::string renderedReport;
     npucheck::ReportTemplateOverrides templates;
     for (const auto toolId : configure_.tools) {
         if (toolId != npucheck::ipc::ToolId::INITCHECK && toolId != npucheck::ipc::ToolId::RACECHECK) {
@@ -251,19 +280,8 @@ bool ToolManager::RenderSessionReport(std::string& analysisNotice, bool& hasDiag
         }
     }
     hasDiagnosticRecords = !reportRecords.empty();
-    const auto renderStatus = npucheck::RenderReportBundle(reportRecords, templates, &renderedReport);
-    if (renderStatus != npucheck::ReportRenderStatus::SUCCESS) {
-        {
-            std::lock_guard<std::mutex> stateLock(stateMutex_);
-            ++frameworkErrors_;
-        }
-        ASCTOOL_ERROR("failed to render the session report bundle status=%d", static_cast<int>(renderStatus));
-        return false;
-    }
-    if (!report_.Append(renderedReport) && !report_.Truncated()) {
-        ASCTOOL_ERROR("failed to record the rendered session report bundle");
-    }
-    return true;
+    uint64_t ticket = 0;
+    return PublishReports(0, reportRecords, templates, ticket);
 }
 
 void ToolManager::Finalize()
@@ -288,8 +306,6 @@ void ToolManager::Finalize()
     bool reportAvailable = false;
     try {
         FinalizeCheckers();
-        // 停掉 publisher 后，Result 独占后续线路，dropped_messages 才是最终值。
-        server_.StopPublisher();
         reportAvailable = FinalizeSessionReport(unsubscribeStatus);
     } catch (const std::exception& error) {
         ASCTOOL_ERROR("failed to finalize the session report: %s", error.what());
@@ -307,6 +323,30 @@ void ToolManager::Finalize()
     initialized_ = false;
 }
 
+ipc::ReportStatus ToolManager::BuildSessionStatus(AclsanStatus unsubscribeStatus, bool& hasFrameworkDiagnostics)
+{
+    // 多工具时取"全部工具都分析完整"，任一工具留有在途或被丢弃的事件，整份报告就
+    // 不能声称完整 —— 这里必须是与，不是二选一。
+    ipc::ReportStatus status;
+    std::lock_guard<std::mutex> stateLock(stateMutex_);
+    status.instrumentationFailed = bishengInstrumentationFailed_;
+    status.reportDeliveryFailed = reportDeliveryFailed_;
+    hasFrameworkDiagnostics = malformedCallbacks_ != 0 || frameworkErrors_ != 0;
+    const bool toolsComplete = std::all_of(
+        checkers_.begin(), checkers_.end(), [](const auto& checker) { return checker->AnalysisComplete(); });
+    status.analysisComplete = unsubscribeStatus == ACLSAN_STATUS_SUCCESS && toolsComplete &&
+                              memoryAnalysis_->Complete() && !hasFrameworkDiagnostics && !status.instrumentationFailed;
+    return status;
+}
+
+void ToolManager::AppendFrameworkErrors(std::ostream& report)
+{
+    std::lock_guard<std::mutex> stateLock(stateMutex_);
+    for (const auto& reason : frameworkErrorReasons_) {
+        report << "framework error: " << reason << '\n';
+    }
+}
+
 bool ToolManager::FinalizeSessionReport(AclsanStatus unsubscribeStatus)
 {
     std::string analysisNotice;
@@ -315,21 +355,10 @@ bool ToolManager::FinalizeSessionReport(AclsanStatus unsubscribeStatus)
         return false;
     }
 
+    server_.StopPublisher();
     const std::string summary = BuildAndLogSummaryMessage();
-    // 多工具时取"全部工具都分析完整"，任一工具留有在途或被丢弃的事件，整份报告就
-    // 不能声称完整 —— 这里必须是与，不是二选一。
-    ipc::ReportStatus status;
     bool hasFrameworkDiagnostics = false;
-    {
-        std::lock_guard<std::mutex> stateLock(stateMutex_);
-        status.instrumentationFailed = bishengInstrumentationFailed_;
-        hasFrameworkDiagnostics = malformedCallbacks_ != 0 || frameworkErrors_ != 0;
-        const bool toolsComplete = std::all_of(
-            checkers_.begin(), checkers_.end(), [](const auto& checker) { return checker->AnalysisComplete(); });
-        status.analysisComplete = unsubscribeStatus == ACLSAN_STATUS_SUCCESS && toolsComplete &&
-                                  memoryAnalysis_->Complete() && !hasFrameworkDiagnostics &&
-                                  !status.instrumentationFailed;
-    }
+    auto status = BuildSessionStatus(unsubscribeStatus, hasFrameworkDiagnostics);
     std::ostringstream sessionEnd;
     const bool transportComplete = server_.TransportComplete() && server_.DroppedMessages() == 0;
     const char* completionStatus = transportComplete && status.analysisComplete ? "complete" : "incomplete";
@@ -342,13 +371,8 @@ bool ToolManager::FinalizeSessionReport(AclsanStatus unsubscribeStatus)
     // 汇总与完整性信息进报告正文，而不是单独的消息类型：CLI 不解析报告内容，能不能
     // 信任这份结论由 Result 末帧的标志位表达，正文只负责让人读懂发生了什么。
     std::ostringstream trailer;
-    trailer << "===== npu_check summary =====\n" << summary << '\n' << sessionEnd.str() << '\n';
-    {
-        std::lock_guard<std::mutex> stateLock(stateMutex_);
-        for (const auto& reason : frameworkErrorReasons_) {
-            trailer << "framework error: " << reason << '\n';
-        }
-    }
+    trailer << "===== NPU-CHECK SUMMARY =====\n" << summary << '\n' << sessionEnd.str() << '\n';
+    AppendFrameworkErrors(trailer);
     trailer << analysisNotice;
     status.hasAnalysisNotice = report_.Append(trailer.str()) && !analysisNotice.empty();
     status.truncated = report_.Truncated();
@@ -363,7 +387,7 @@ bool ToolManager::FinalizeSessionReport(AclsanStatus unsubscribeStatus)
                          transportComplete && !status.truncated && !status.hasErrors;
     const std::string reportText = report_.Take();
     std::string sendError;
-    if (!server_.SendResult(reportText, status, sendError)) {
+    if (!server_.SendSessionStats(reportText, status, sendError)) {
         ASCTOOL_ERROR("failed to deliver the session report: %s", sendError.c_str());
     }
     ASCTOOL_INFO(
@@ -452,6 +476,48 @@ void ToolManager::QueueSynchronization(const void* cbdata) noexcept
     }
 }
 
+void ToolManager::WaitForSynchronizationAnalysis(const void* cbdata)
+{
+    if (cbdata == nullptr) {
+        return;
+    }
+    const auto& common = *static_cast<const AclsanCallbackCommonData*>(cbdata);
+    if (common.version != ACLSAN_API_VERSION || common.size < sizeof(AclsanSynchronizeData) ||
+        common.result != ACL_SUCCESS || common.correlationId == 0) {
+        return;
+    }
+    const auto& sync = *static_cast<const AclsanSynchronizeData*>(cbdata);
+    const bool reset = common.apiName != nullptr && std::string_view(common.apiName) == "aclrtResetDevice";
+    std::unique_lock<std::mutex> lock(stateMutex_);
+    launchAnalysisFinished_.wait(lock, [this, &sync, reset] {
+        if (!reset) {
+            return !memoryAnalysis_->HasPendingLaunches(sync.stream, sync.common.correlationId);
+        }
+        return std::none_of(deferredOperators_.begin(), deferredOperators_.end(), [&sync](const auto& event) {
+            return event.deviceId == sync.common.correlationId - 1;
+        });
+    });
+    uint64_t ticket = 0;
+    bool failed = false;
+    const auto end = reset ? completedLaunches_.end() : completedLaunches_.upper_bound(common.correlationId);
+    for (auto it = completedLaunches_.begin(); it != end; ++it) {
+        const auto& delivery = it->second;
+        const bool covered = reset ? delivery.deviceId == common.correlationId - 1 : delivery.stream == sync.stream;
+        if (covered) {
+            ticket = std::max(ticket, delivery.ticket);
+            failed = failed || delivery.failed;
+        }
+    }
+    lock.unlock();
+    if (!server_.WaitForLaunchReportWrites(ticket) || failed) {
+        lock.lock();
+        ++frameworkErrors_;
+        reportDeliveryFailed_ = true;
+        frameworkErrorReasons_.emplace_back("synchronization_report_write_incomplete");
+        ASCTOOL_ERROR("failed to deliver reports covered by synchronization");
+    }
+}
+
 void ToolManager::DrainSynchronizations(CheckerReportList& reports)
 {
     std::vector<DeferredSynchronization> pending;
@@ -473,7 +539,57 @@ void ToolManager::DrainSynchronizations(CheckerReportList& reports)
     }
 }
 
-void ToolManager::DrainOperatorExecutions(CheckerReportList& reports)
+void ToolManager::CompleteOperatorLocked(
+    const AclsanOperatorExecutionData& event, CheckerReportList& reports, std::vector<LaunchCompletion>& completions)
+{
+    bool ingressIncomplete = false;
+    if (ProcessCallbackLocked(
+            ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE, &event, reports,
+            &ingressIncomplete)) {
+        LaunchCompletion completion{event.launchId, event.stream, event.deviceId, {}, {}, {}, false, {}};
+        if (ingressIncomplete || event.common.result != ACL_SUCCESS ||
+            event.flags != ACLSAN_OPERATOR_EXECUTION_FLAG_NONE) {
+            completion.failureReason =
+                ingressIncomplete ?
+                    "invalid_trace_record" :
+                    (event.common.apiName == nullptr ? "trace_collection_incomplete" : event.common.apiName);
+            completion.internalFailure = event.common.result == ACL_ERROR_FAILURE;
+        }
+        auto failures = checkerFailures_.extract(event.launchId);
+        if (!failures.empty()) {
+            completion.checkerFailures = std::move(failures.mapped());
+        }
+        for (size_t index = 0; index < checkers_.size(); ++index) {
+            const auto tool = configure_.tools[index];
+            const auto reportTool = ipc::ToReportTool(tool);
+            const bool checkerIncomplete = checkers_[index]->TakeLaunchIncomplete(event.launchId) ||
+                                           completion.checkerFailures.count(reportTool) != 0;
+            const bool complete = !ingressIncomplete && event.common.result == ACL_SUCCESS &&
+                                  event.flags == ACLSAN_OPERATOR_EXECUTION_FLAG_NONE && !checkerIncomplete;
+            if (checkerIncomplete && completion.failureReason.empty()) {
+                completion.checkerFailures.emplace(reportTool, "checker_analysis_incomplete");
+            }
+            switch (tool) {
+                case ipc::ToolId::MEMCHECK:
+                    completion.checks.emplace(ReportTool::MEMCHECK, complete);
+                    break;
+                case ipc::ToolId::INITCHECK:
+                    completion.checks.emplace(ReportTool::INITCHECK, complete);
+                    completion.initcheckUncertainty = checkers_[index]->TakeLaunchUncertainty(event.launchId);
+                    break;
+                case ipc::ToolId::RACECHECK:
+                    completion.checks.emplace(ReportTool::RACECHECK, complete);
+                    break;
+                case ipc::ToolId::SYNCCHECK:
+                    completion.checks.emplace(ReportTool::SYNCCHECK, complete);
+                    break;
+            }
+        }
+        completions.push_back(std::move(completion));
+    }
+}
+
+void ToolManager::DrainOperatorExecutions(CheckerReportList& reports, std::vector<LaunchCompletion>& completions)
 {
     bool progressed = true;
     while (progressed) {
@@ -483,8 +599,7 @@ void ToolManager::DrainOperatorExecutions(CheckerReportList& reports)
                 continue;
             const auto data = deferredOperators_[index];
             deferredOperators_.erase(deferredOperators_.begin() + static_cast<std::ptrdiff_t>(index));
-            ProcessCallbackLocked(
-                ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE, &data, reports);
+            CompleteOperatorLocked(data, reports, completions);
             progressed = true;
             break;
         }
@@ -525,8 +640,9 @@ void ToolManager::CountDeviceCallbackLocked(AclsanCallbackId cbid, const void* c
     }
 }
 
-void ToolManager::ProcessCallbackLocked(
-    AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata, CheckerReportList& reports)
+bool ToolManager::ProcessCallbackLocked(
+    AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata, CheckerReportList& reports,
+    bool* launchIncomplete)
 {
     if (domain == ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION) {
         // Count arrivals before analysis or fan-out. Rejected records are also reported as malformed.
@@ -534,7 +650,7 @@ void ToolManager::ProcessCallbackLocked(
     }
     if (IsSimtUbMemcheckCallback(domain, cbid, cbdata)) {
         NotifyCheckersLocked(domain, cbid, cbdata, reports);
-        return;
+        return true;
     }
     struct EventGuard {
         MemoryAnalysis& analysis;
@@ -542,26 +658,44 @@ void ToolManager::ProcessCallbackLocked(
     } eventGuard{*memoryAnalysis_};
     if (!memoryAnalysis_->BeginCallback(domain, cbid, cbdata)) {
         ++malformedCallbacks_;
-        return;
+        return false;
     }
     NotifyCheckersLocked(domain, cbid, cbdata, reports);
+    if (launchIncomplete != nullptr && !memoryAnalysis_->Closing().empty()) {
+        const auto& launch = memoryAnalysis_->Get(*memoryAnalysis_->Closing().begin());
+        *launchIncomplete = launch.ingressIncomplete;
+    }
+    return domain != ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION || !memoryAnalysis_->Closing().empty();
 }
 
 void ToolManager::NotifyCheckersLocked(
     AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata, CheckerReportList& reports)
 {
-    for (const auto& checker : checkers_) {
-        if (!checker->IsSubscribed(domain, cbid))
+    for (size_t index = 0; index < checkers_.size(); ++index) {
+        const auto& checker = checkers_[index];
+        if (!checker->IsSubscribed(domain, cbid)) {
             continue;
+        }
+        const char* failure = nullptr;
         try {
-            if (!checker->OnCallback(domain, cbid, cbdata, reports))
+            if (!checker->OnCallback(domain, cbid, cbdata, reports)) {
                 ++malformedCallbacks_;
+                failure = "checker_callback_rejected";
+            }
         } catch (const std::exception& error) {
             ++frameworkErrors_;
+            failure = "checker_callback_failed";
             ASCTOOL_ERROR("checker callback failed: %s", error.what());
         } catch (...) {
             ++frameworkErrors_;
+            failure = "checker_callback_failed";
             ASCTOOL_ERROR("checker callback failed");
+        }
+        if (failure != nullptr) {
+            const auto launchId = CallbackLaunchId(domain, cbdata);
+            if (launchId != 0 && completedLaunches_.count(launchId) == 0) {
+                checkerFailures_[launchId].try_emplace(ipc::ToReportTool(configure_.tools[index]), failure);
+            }
         }
     }
 }
@@ -596,11 +730,101 @@ bool ToolManager::DeferOperatorCompletionLocked(AclsanCallbackDomain domain, Acl
     return true;
 }
 
+uint64_t ToolManager::PublishCommonLaunch(
+    uint64_t launchId, std::optional<bool> complete, const std::string& reason, bool internalFailure)
+{
+    uint16_t flags = ipc::FLAG_LAUNCH_COMMON;
+    if (complete.has_value()) {
+        flags |= ipc::FLAG_LAUNCH_CHECK_STATUS;
+        if (!*complete) {
+            flags |= ipc::FLAG_ANALYSIS_INCOMPLETE;
+        }
+    }
+    if (internalFailure) {
+        flags |= ipc::FLAG_LAUNCH_INTERNAL_ERROR;
+    }
+    const auto ticket =
+        server_.PublishLaunchReport(ipc::EncodeLaunchReport({launchId, ReportTool::MEMCHECK, {}, reason, {}}), flags);
+    reportDeliveryFailed_ = reportDeliveryFailed_ || ticket == 0;
+    return ticket;
+}
+
+void ToolManager::PublishFailedLaunch(uint64_t launchId, const char* reason)
+{
+    uint64_t ticket = 0;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        if (completedLaunches_.count(launchId) != 0) {
+            return;
+        }
+        checkerFailures_.erase(launchId);
+        ticket = PublishCommonLaunch(launchId, false, reason, true);
+        completedLaunches_.emplace(launchId, LaunchDelivery{nullptr, 0, ticket, ticket == 0});
+    }
+    if (std::string_view(reason) == "jti_unsupported" && !server_.WaitForLaunchReportWrites(ticket)) {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        reportDeliveryFailed_ = true;
+    }
+}
+
+void ToolManager::HandleErrorCallback(AclsanCallbackId cbid, const AclsanCallbackCommonData& common)
+{
+    std::lock_guard<std::mutex> stateLock(stateMutex_);
+    if (common.version != ACLSAN_API_VERSION || common.size < sizeof(common)) {
+        ++malformedCallbacks_;
+        LogMalformed(ACLSAN_CB_DOMAIN_ERROR, cbid, "invalid error callback data");
+        return;
+    }
+    if (cbid == ACLSAN_CBID_ERROR_BISHENG_INSTRUMENTATION_FAILED) {
+        bishengInstrumentationFailed_ = true;
+        return;
+    }
+    ++frameworkErrors_;
+    frameworkErrorReasons_.emplace_back(common.apiName != nullptr ? common.apiName : "unspecified");
+    ASCTOOL_ERROR("framework error: %s result=%d", frameworkErrorReasons_.back().c_str(), common.result);
+}
+
+void ToolManager::SetLaunchTimeout(uint32_t timeoutSeconds)
+{
+    using SetOpExecuteTimeout = aclError (*)(uint32_t);
+    aclrtApiFunc original = nullptr;
+    aclError status = aclrtApiInjectionGetFunc("aclrtSetOpExecuteTimeOut", &original, nullptr);
+    if (status == ACL_SUCCESS) {
+        const auto setTimeout = reinterpret_cast<SetOpExecuteTimeout>(reinterpret_cast<void*>(original));
+        status = setTimeout != nullptr ? setTimeout(timeoutSeconds) : ACL_ERROR_UNINITIALIZE;
+    }
+    if (status != ACL_SUCCESS) {
+        ASCTOOL_ERROR("operator execution timeout setup failed: timeout_sec=%u result=%d", timeoutSeconds, status);
+    } else {
+        ASCTOOL_DEBUG("operator execution timeout set: timeout_sec=%u", timeoutSeconds);
+    }
+}
+
+void ToolManager::HandleLaunchLifecycleCallback(AclsanCallbackId cbid, const AclsanCallbackCommonData& error)
+{
+    if (error.version == ACLSAN_API_VERSION && error.size >= sizeof(error) && error.correlationId != 0 &&
+        error.result == ACL_SUCCESS) {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        (void)PublishCommonLaunch(error.correlationId, std::nullopt, {}, false);
+        return;
+    }
+    HandleErrorCallback(cbid, error);
+    if (error.version == ACLSAN_API_VERSION && error.size >= sizeof(error) && error.correlationId != 0 &&
+        error.result != ACL_SUCCESS) {
+        PublishFailedLaunch(error.correlationId, error.apiName == nullptr ? "internal_error" : error.apiName);
+    }
+}
+
 void ToolManager::OnCallback(AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata)
 {
     LogCallback(domain, cbid, cbdata);
     if (domain == ACLSAN_CB_DOMAIN_SYNCHRONIZE && cbid == ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END) {
-        QueueSynchronization(cbdata);
+        const auto* common = static_cast<const AclsanCallbackCommonData*>(cbdata);
+        if (common == nullptr || common->apiName == nullptr ||
+            std::string_view(common->apiName) != "aclrtResetDevice") {
+            QueueSynchronization(cbdata);
+        }
+        WaitForSynchronizationAnalysis(cbdata);
         return;
     }
     if (cbdata == nullptr) {
@@ -612,50 +836,33 @@ void ToolManager::OnCallback(AclsanCallbackDomain domain, AclsanCallbackId cbid,
         return;
     }
     if (domain == ACLSAN_CB_DOMAIN_ERROR) {
-        const auto& common = *static_cast<const AclsanCallbackCommonData*>(cbdata);
-        std::lock_guard<std::mutex> stateLock(stateMutex_);
-        if (common.version != ACLSAN_API_VERSION || common.size < sizeof(common)) {
-            ++malformedCallbacks_;
-            LogMalformed(domain, cbid, "invalid error callback data");
-            return;
-        }
-        if (cbid == ACLSAN_CBID_ERROR_BISHENG_INSTRUMENTATION_FAILED) {
-            bishengInstrumentationFailed_ = true;
-            return;
-        }
-        ++frameworkErrors_;
-        frameworkErrorReasons_.emplace_back(common.apiName != nullptr ? common.apiName : "unspecified");
-        ASCTOOL_ERROR("framework error: %s result=%d", frameworkErrorReasons_.back().c_str(), common.result);
+        HandleLaunchLifecycleCallback(cbid, *static_cast<const AclsanCallbackCommonData*>(cbdata));
         return;
     }
     if (domain == ACLSAN_CB_DOMAIN_LAUNCH && cbid == ACLSAN_CBID_LAUNCH_KERNEL_BEFORE &&
         configure_.opExecuteTimeoutSec.has_value()) {
-        using SetOpExecuteTimeout = aclError (*)(uint32_t);
-        aclrtApiFunc original = nullptr;
-        aclError status = aclrtApiInjectionGetFunc("aclrtSetOpExecuteTimeOut", &original, nullptr);
-        if (status == ACL_SUCCESS) {
-            const auto setTimeout = reinterpret_cast<SetOpExecuteTimeout>(reinterpret_cast<void*>(original));
-            status = setTimeout != nullptr ? setTimeout(*configure_.opExecuteTimeoutSec) : ACL_ERROR_UNINITIALIZE;
-        }
-        if (status != ACL_SUCCESS) {
-            ASCTOOL_ERROR(
-                "operator execution timeout setup failed: timeout_sec=%u result=%d", *configure_.opExecuteTimeoutSec,
-                status);
-        } else {
-            ASCTOOL_DEBUG("operator execution timeout set: timeout_sec=%u", *configure_.opExecuteTimeoutSec);
-        }
+        SetLaunchTimeout(*configure_.opExecuteTimeoutSec);
         return;
     }
     CheckerReportList reports;
-    {
-        std::lock_guard<std::mutex> stateLock(stateMutex_);
-        DrainSynchronizations(reports);
-        if (!DeferOperatorCompletionLocked(domain, cbid, cbdata)) {
+    std::vector<LaunchCompletion> completions;
+    std::lock_guard<std::mutex> stateLock(stateMutex_);
+    DrainSynchronizations(reports);
+    if (!DeferOperatorCompletionLocked(domain, cbid, cbdata)) {
+        const auto& common = *static_cast<const AclsanCallbackCommonData*>(cbdata);
+        if (domain == ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION && cbid == ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE &&
+            common.size >= sizeof(AclsanOperatorExecutionData)) {
+            CompleteOperatorLocked(*static_cast<const AclsanOperatorExecutionData*>(cbdata), reports, completions);
+        } else {
             ProcessCallbackLocked(domain, cbid, cbdata, reports);
         }
-        DrainOperatorExecutions(reports);
     }
-    StoreReports(std::move(reports));
+    DrainOperatorExecutions(reports, completions);
+    StoreReportsLocked(reports);
+    PublishLaunchReportsLocked(completions);
+    if (domain == ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION) {
+        launchAnalysisFinished_.notify_all();
+    }
 }
 
 void ToolManager::OnCallbackException(const char* reason) noexcept
@@ -672,11 +879,9 @@ void ToolManager::OnCallbackException(const char* reason) noexcept
     }
 }
 
-void ToolManager::StoreReports(CheckerReportList reports)
+void ToolManager::StoreReportsLocked(CheckerReportList& reports)
 {
     for (auto& report : reports) {
-        // 与回调串行组装并保存最终报告。
-        std::lock_guard<std::mutex> stateLock(stateMutex_);
         auto result = AssembleReport(report);
         if (result.status != ReportRenderStatus::SUCCESS) {
             ++frameworkErrors_;
@@ -685,7 +890,84 @@ void ToolManager::StoreReports(CheckerReportList reports)
                 static_cast<unsigned long long>(result.reportId), static_cast<int>(result.status));
             continue;
         }
-        reportRecords_.push_back(std::move(result.record));
+        if (result.launchId == 0 || completedLaunches_.count(result.launchId) != 0) {
+            sessionRecords_.push_back(std::move(result.record));
+        } else {
+            launchRecords_[result.launchId].push_back(std::move(result.record));
+        }
+    }
+}
+
+bool ToolManager::PublishReports(
+    uint64_t launchId, const std::vector<ReportRecord>& records, const ReportTemplateOverrides& templates,
+    uint64_t& ticket, const std::map<ReportTool, bool>& checks, const std::string& initcheckUncertainty,
+    const std::map<ReportTool, std::string>& checkerFailures)
+{
+    auto summaries = detail::CountReportRecords(records);
+    for (const auto& check : checks) {
+        summaries.try_emplace(check.first);
+    }
+    std::map<ReportTool, std::string> diagnostics;
+    for (const auto& record : records) {
+        std::string rendered;
+        if (RenderReportRecord(record, templates, &rendered) != ReportRenderStatus::SUCCESS) {
+            ASCTOOL_ERROR("failed to render report for launch=%llu", static_cast<unsigned long long>(launchId));
+            return false;
+        }
+        while (!rendered.empty() && std::char_traits<char>::eq(rendered.back(), '\n')) {
+            rendered.pop_back();
+        }
+        diagnostics[record.key.tool] += rendered + "\n\n";
+    }
+    for (const auto& [tool, counts] : summaries) {
+        uint32_t flags = counts.errors != 0 || counts.hazards != 0 ? ipc::FLAG_HAS_ERRORS : 0u;
+        const auto check = checks.find(tool);
+        if (check != checks.end()) {
+            flags |= static_cast<uint32_t>(ipc::FLAG_LAUNCH_CHECK_STATUS);
+            if (!check->second) {
+                flags |= static_cast<uint32_t>(ipc::FLAG_ANALYSIS_INCOMPLETE);
+            }
+        }
+        if (tool == ReportTool::INITCHECK && !initcheckUncertainty.empty()) {
+            flags |= static_cast<uint32_t>(ipc::FLAG_INITCHECK_ORDER_UNCERTAIN);
+            diagnostics[tool] += "npu_check: Initcheck analysis incomplete for launch " + std::to_string(launchId) +
+                                 ":" + initcheckUncertainty + '\n';
+        }
+        const auto failure = checkerFailures.find(tool);
+        if (failure != checkerFailures.end()) {
+            diagnostics[tool] += "========= INCOMPLETE: pid=" + std::to_string(getpid()) +
+                                 " launch_id=" + std::to_string(launchId) + " checker=" + ipc::CheckerName(tool) +
+                                 " stage=checker_analysis reason=" + failure->second + '\n';
+        }
+        const auto queued = server_.PublishLaunchReport(
+            ipc::EncodeLaunchReport({launchId, tool, counts, std::move(diagnostics[tool]), {}}),
+            static_cast<uint16_t>(flags));
+        if (queued == 0) {
+            return false;
+        }
+        ticket = queued;
+    }
+    return true;
+}
+
+void ToolManager::PublishLaunchReportsLocked(const std::vector<LaunchCompletion>& completions)
+{
+    for (const auto& launch : completions) {
+        if (completedLaunches_.count(launch.id) != 0) {
+            continue;
+        }
+        auto records = launchRecords_.extract(launch.id);
+        uint64_t ticket =
+            PublishCommonLaunch(launch.id, launch.failureReason.empty(), launch.failureReason, launch.internalFailure);
+        const std::vector<ReportRecord> empty;
+        const bool failed = !PublishReports(
+            launch.id, records.empty() ? empty : records.mapped(), {}, ticket, launch.checks,
+            launch.initcheckUncertainty, launch.checkerFailures);
+        completedLaunches_.insert_or_assign(launch.id, LaunchDelivery{launch.stream, launch.deviceId, ticket, failed});
+        if (failed) {
+            reportDeliveryFailed_ = true;
+            ++frameworkErrors_;
+        }
     }
 }
 

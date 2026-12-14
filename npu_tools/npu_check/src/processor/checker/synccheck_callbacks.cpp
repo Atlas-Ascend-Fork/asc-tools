@@ -12,6 +12,7 @@
 #include "acl_san/aclsan_cbdata_operator.h"
 #include "tool_manager/kernel_attributes.h"
 #include "npu_tool_log.h"
+#include <algorithm>
 #include <sstream>
 
 namespace npucheck {
@@ -27,11 +28,17 @@ const std::vector<npucheck::CallbackSpec>& SyncLedger::GetSubscribedID() const
 bool SyncLedger::HandleOperatorCompletion(const AclsanOperatorExecutionData& event, CheckerReportList& reports)
 {
     const auto state = launchStates_.find(event.launchId);
+    lastOperatorIncomplete_ = true;
     if (event.launchId == 0 || (state != launchStates_.end() && state->second.stream != event.stream)) {
         observationComplete_ = false;
         ++stats_.invalidArguments;
         return false;
     }
+    lastOperatorIncomplete_ = event.common.result != 0 || event.flags != ACLSAN_OPERATOR_EXECUTION_FLAG_NONE ||
+                              state == launchStates_.end() ||
+                              std::any_of(orphanReports_.begin(), orphanReports_.end(), [&event](const auto& report) {
+                                  return report.common.exec.launchId == event.launchId;
+                              });
     if (event.common.result != 0 || event.flags != ACLSAN_OPERATOR_EXECUTION_FLAG_NONE)
         observationComplete_ = false;
     auto completed = OnOperatorComplete(event.launchId);

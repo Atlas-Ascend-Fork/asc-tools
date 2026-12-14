@@ -124,6 +124,7 @@ public:
     }
 
     bool Done() const { return offset_ == size_; }
+    size_t Offset() const { return offset_; }
 
 private:
     bool Need(size_t bytes) const { return bytes <= size_ - offset_; }
@@ -152,6 +153,7 @@ bool IsKnownMustUnderstandType(uint16_t type)
         case MessageType::ERROR:
             return true;
         case MessageType::DIAGNOSTIC_STREAM:
+        case MessageType::LAUNCH_REPORT:
             // 归 must-ignore 区间管，走不到这里。
             return false;
     }
@@ -178,7 +180,7 @@ std::vector<uint8_t> EncodeFrame(const Frame& frame)
     Encoder encoder;
     encoder.PutU32(PROTOCOL_MAGIC);
     encoder.PutU16(PROTOCOL_MAJOR);
-    encoder.PutU16(PROTOCOL_MINOR);
+    encoder.PutU16(frame.minor);
     encoder.PutU16(static_cast<uint16_t>(frame.type));
     encoder.PutU16(frame.flags);
     encoder.PutU32(static_cast<uint32_t>(WIRE_HEADER_SIZE + frame.payload.size()));
@@ -386,6 +388,58 @@ bool DecodeError(const std::vector<uint8_t>& payload, ErrorPayload& decoded, std
     return true;
 }
 
+std::string EncodeLaunchReport(const LaunchReport& report)
+{
+    Encoder encoder;
+    encoder.PutU64(report.launchId);
+    encoder.PutU16(static_cast<uint16_t>(report.tool));
+    encoder.PutU64(report.counts.errors);
+    encoder.PutU64(report.counts.warnings);
+    encoder.PutU64(report.counts.infos);
+    encoder.PutU64(report.counts.leaks);
+    encoder.PutU64(report.counts.unused);
+    encoder.PutU64(report.counts.hazards);
+    encoder.PutU64(report.counts.deadlocks);
+    const auto header = encoder.Take();
+    std::string payload(header.begin(), header.end());
+    payload += report.diagnostics;
+    return payload;
+}
+
+bool DecodeLaunchReport(std::string_view bytes, LaunchReport& report)
+{
+    const auto* data = reinterpret_cast<const uint8_t*>(bytes.data());
+    Decoder decoder(data, bytes.size());
+    uint16_t tool = 0;
+    auto& counts = report.counts;
+    if (!decoder.GetU64(report.launchId) || !decoder.GetU16(tool) || !decoder.GetU64(counts.errors) ||
+        !decoder.GetU64(counts.warnings) || !decoder.GetU64(counts.infos) || !decoder.GetU64(counts.leaks) ||
+        !decoder.GetU64(counts.unused) || !decoder.GetU64(counts.hazards) || !decoder.GetU64(counts.deadlocks)) {
+        return false;
+    }
+    report.tool = static_cast<ReportTool>(tool);
+    report.diagnostics.assign(bytes.substr(decoder.Offset()));
+    return true;
+}
+
+void ApplyInitcheckOrderUncertainty(LaunchReport& report)
+{
+    if (report.tool != ReportTool::INITCHECK || report.counts.errors == 0) {
+        return;
+    }
+    report.counts.warnings += report.counts.errors;
+    report.counts.errors = 0;
+    constexpr std::string_view error = "========= ERROR:[INITCHECK]";
+    constexpr std::string_view warning = "========= WARNING:[INITCHECK]";
+    size_t pos = report.diagnostics.find(error);
+    while (pos != std::string::npos) {
+        if (pos == 0 || std::char_traits<char>::eq(report.diagnostics[pos - 1], '\n')) {
+            report.diagnostics.replace(pos, error.size(), warning);
+        }
+        pos = report.diagnostics.find(error, pos + warning.size());
+    }
+}
+
 std::vector<uint8_t> EncodeText(const std::string& text)
 {
     if (text.size() > MAX_PAYLOAD_SIZE) {
@@ -418,10 +472,14 @@ const char* MessageTypeName(MessageType type)
             return "READY";
         case MessageType::RESULT:
             return "RESULT";
+        case MessageType::SESSION_STATS:
+            return "SESSION_STATS";
         case MessageType::ERROR:
             return "ERROR";
         case MessageType::DIAGNOSTIC_STREAM:
             return "DIAGNOSTIC";
+        case MessageType::LAUNCH_REPORT:
+            return "LAUNCH_REPORT";
     }
     return "UNKNOWN";
 }

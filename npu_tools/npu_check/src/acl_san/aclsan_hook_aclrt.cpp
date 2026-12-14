@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cerrno>
 #include <iterator>
@@ -57,6 +58,47 @@ bool IsHookRequired(const std::set<aclrtApiId>& requiredHooks, aclrtApiId apiId)
 namespace {
 
 using aclsan::AbortHookFailure;
+
+constexpr AclsanCallbackId TRACE_LIFECYCLE_CALLBACK = 0;
+
+void ReportLaunchEvent(uint64_t launchId, const char* reason, aclError status) noexcept
+{
+    try {
+        const AclsanCallbackCommonData error{
+            ACLSAN_API_VERSION, sizeof(AclsanCallbackCommonData), reason, status, launchId};
+        (void)aclsan::InvokeCallback(ACLSAN_CB_DOMAIN_ERROR, TRACE_LIFECYCLE_CALLBACK, &error);
+    } catch (...) {
+        ASCTOOL_ERROR("cannot report failed launch: %s", reason);
+    }
+}
+
+uint64_t BeginTraceLaunch() noexcept
+{
+    try {
+        const auto id = aclsan::ReserveTraceLaunchId();
+        ReportLaunchEvent(id, nullptr, ACL_SUCCESS);
+        return id;
+    } catch (...) {
+        ASCTOOL_ERROR("cannot allocate launch identity");
+        return 0;
+    }
+}
+
+void RejectJumpTable(aclsan::BinaryInstrumentationStatus status, uint64_t launchId = 0) noexcept
+{
+    if (status != aclsan::BinaryInstrumentationStatus::JumpTableRejected) {
+        return;
+    }
+    ReportLaunchEvent(launchId, "jti_unsupported", ACL_ERROR_FAILURE);
+    constexpr const char* message =
+        "npu_check: ERROR: kernel contains a jump table (JTI symbol), which bisheng-tune may fail to relocate. "
+        "Execution stopped. Add -fno-jump-tables to the kernel's Bisheng compile options and rerun npu-check.\n";
+    (void)std::fputs(message, stderr);
+    (void)std::fflush(stderr);
+    DlogFlush();
+    _exit(EXIT_FAILURE);
+}
+
 using aclsan::GetOriginalRuntimeFunction;
 
 uint64_t AlignDeviceMemorySize(uint64_t bytes) noexcept
@@ -179,6 +221,7 @@ struct DeferredVariant {
     aclError status = ACL_ERROR_FAILURE;
     bool attempted = false;
     bool bishengFailed = false;
+    bool jtiRejected = false;
     bool registered = false;
     int32_t deviceId = -1;
     uint32_t traceOffset = 0;
@@ -378,6 +421,11 @@ struct DeferredLaunch {
     std::shared_ptr<DeferredBinary> source;
     std::shared_lock<std::shared_mutex> lock;
     std::shared_ptr<DeferredVariant> variant;
+    uint64_t launchId = 0;
+
+    bool RejectedJumpTable() const noexcept { return variant && variant->jtiRejected; }
+
+    bool FellBackAfterCompilerFailure() const noexcept { return variant && variant->bishengFailed; }
 
     // Failure and completion callbacks may re-enter binary unload.
     void Release() noexcept
@@ -700,6 +748,7 @@ aclError aclrtBinaryLoadFromDataHook(
         dladdr(reinterpret_cast<const void*>(getSocName), &runtimeInfo) != 0 ? runtimeInfo.dli_fname : nullptr;
     const aclsan::RuntimeBinaryInstrumentationResult instrumentation = aclsan::InstrumentRuntimeBinary(
         data, length, probePlan, getSocName(), runtimeLibrary, &LoadInstrumentedBinary, &loadContext);
+    RejectJumpTable(instrumentation.status);
     aclError result = ACL_ERROR_FAILURE;
     if (instrumentation.status == aclsan::BinaryInstrumentationStatus::Instrumented) {
         result = instrumentation.consumerStatus;
@@ -819,6 +868,7 @@ aclError aclrtBinaryLoadFromFileHook(const char* path, aclrtBinaryLoadOptions* o
         const BinaryLoadGuard guard;
         const auto result = aclsan::InstrumentRuntimeBinary(
             image.data(), image.size(), plan, soc(), runtime, &LoadInstrumentedFile, &context);
+        RejectJumpTable(result.status);
         if (result.status == aclsan::BinaryInstrumentationStatus::BishengFailed) {
             attempt.ReportBishengFailure();
             const aclError status = original(normalizedPath.c_str(), options, binary);
@@ -931,6 +981,7 @@ aclError BuildDeferredVariant(
         selected.source->fromFile ? &LoadInstrumentedFile : &LoadInstrumentedBinary,
         selected.source->fromFile ? static_cast<void*>(&fileContext) : static_cast<void*>(&dataContext),
         selected.byEntry ? &selected.entry : nullptr, traceOffset, argumentMode != 0, argumentMode == 0);
+    variant.jtiRejected = result.status == aclsan::BinaryInstrumentationStatus::JumpTableRejected;
     variant.bishengFailed = result.status == aclsan::BinaryInstrumentationStatus::BishengFailed;
     variant.status =
         result.status == aclsan::BinaryInstrumentationStatus::Instrumented ? result.consumerStatus : ACL_ERROR_FAILURE;
@@ -1156,6 +1207,27 @@ aclError aclrtGetFuncBySymbolHook(const void* symbol, aclrtFuncHandle* funcHandl
 // Pure SIMT launch APIs place a runtime header immediately before get_para_base().
 constexpr uint32_t PURE_SIMT_PARAMETER_PREFIX_BYTES = 6U * sizeof(uint32_t);
 
+bool ResolveHostTraceOffset(
+    const void* hostArgs, size_t argsSize, const aclrtPlaceHolderInfo* placeHolderArray, size_t placeHolderNum,
+    uint32_t& traceOffset)
+{
+    if (placeHolderNum == 0) {
+        return true;
+    }
+    if (placeHolderArray == nullptr || hostArgs == nullptr) {
+        return false;
+    }
+    for (size_t i = 0; i < placeHolderNum; ++i) {
+        const auto& placeholder = placeHolderArray[i];
+        if (placeholder.addrOffset > argsSize || argsSize - placeholder.addrOffset < sizeof(void*) ||
+            placeholder.addrOffset > UINT32_MAX - sizeof(void*) || placeholder.dataOffset > argsSize) {
+            return false;
+        }
+        traceOffset = std::max(traceOffset, placeholder.addrOffset + static_cast<uint32_t>(sizeof(void*)));
+    }
+    return true;
+}
+
 template <typename Launch>
 aclError LaunchKernelWithHostArgs(
     aclrtFuncHandle funcHandle, uint32_t numBlocks, aclrtStream stream, aclrtLaunchKernelCfg* config, void* hostArgs,
@@ -1163,8 +1235,10 @@ aclError LaunchKernelWithHostArgs(
     Launch&& launch, bool pureSimt = false) noexcept
 {
     DeferredLaunch deferred;
-    const auto fail = [&deferred, &funcHandle, &stream, &numBlocks, apiName](aclError status) {
+    deferred.launchId = BeginTraceLaunch();
+    const auto fail = [&deferred, &funcHandle, &stream, &numBlocks, apiName](aclError status, const char* reason) {
         deferred.Release();
+        ReportLaunchEvent(deferred.launchId, reason, status);
         AclsanLaunchData callback{};
         callback.common = MakeCallbackCommonData(apiName, status, sizeof(AclsanLaunchData));
         callback.function = funcHandle;
@@ -1174,29 +1248,23 @@ aclError LaunchKernelWithHostArgs(
         return status;
     };
     uint32_t traceOffset = 0;
-    if (placeHolderNum != 0) {
-        if (placeHolderArray == nullptr || hostArgs == nullptr) {
-            return fail(ACL_ERROR_INVALID_PARAM);
-        }
-        for (size_t i = 0; i < placeHolderNum; ++i) {
-            const auto& placeholder = placeHolderArray[i];
-            if (placeholder.addrOffset > argsSize || argsSize - placeholder.addrOffset < sizeof(void*) ||
-                placeholder.addrOffset > UINT32_MAX - sizeof(void*) || placeholder.dataOffset > argsSize) {
-                return fail(ACL_ERROR_INVALID_PARAM);
-            }
-            traceOffset = std::max(traceOffset, placeholder.addrOffset + static_cast<uint32_t>(sizeof(void*)));
-        }
+    if (!ResolveHostTraceOffset(hostArgs, argsSize, placeHolderArray, placeHolderNum, traceOffset)) {
+        return fail(ACL_ERROR_INVALID_PARAM, "invalid_launch_arguments");
     }
     const auto deferredStatus = PrepareDeferredLaunch(funcHandle, 0, deferred, traceOffset);
     if (deferredStatus != ACL_SUCCESS) {
-        return fail(deferredStatus);
+        if (deferred.RejectedJumpTable()) {
+            RejectJumpTable(aclsan::BinaryInstrumentationStatus::JumpTableRejected, deferred.launchId);
+        }
+        return fail(deferredStatus, "deferred_instrumentation_failed");
     }
     aclsan::PreparedTraceLaunch prepared;
+    prepared.launchId = deferred.launchId;
     const auto traceStatus = aclsan::PrepareTraceLaunch(
         funcHandle, numBlocks, hostArgs, argsSize, placeHolderArray, placeHolderNum,
         aclsan::TraceArgumentMode::HOST_ARGS, prepared, config, pureSimt);
     if (traceStatus != ACL_SUCCESS) {
-        return fail(traceStatus);
+        return fail(traceStatus, "trace_preparation_failed");
     }
     prepared.binaryLease = deferred.variant;
     prepared.parameterPrefixBytes = pureSimt ? PURE_SIMT_PARAMETER_PREFIX_BYTES : 0U;
@@ -1204,7 +1272,7 @@ aclError LaunchKernelWithHostArgs(
     const auto materializeStatus = aclsan::MaterializeTraceHostInputs(prepared);
     if (materializeStatus != ACL_SUCCESS) {
         aclsan::CompleteTraceLaunch(std::move(prepared), funcHandle, stream, materializeStatus);
-        return fail(materializeStatus);
+        return fail(materializeStatus, "host_argument_materialization_failed");
     }
 
     void* launchArguments = prepared.instrumented ? prepared.arguments.data() : hostArgs;
@@ -1241,6 +1309,11 @@ aclError LaunchKernelWithHostArgs(
         MakeLaunchData(launchId, funcHandle, stream, functionName, numBlocks, result, apiName, config);
     aclsan::AclsanCallbackDispatcher::DispatchLaunch(callbackData);
     aclsan::CompleteTraceLaunch(std::move(prepared), funcHandle, stream, result);
+    if (result != ACL_SUCCESS) {
+        ReportLaunchEvent(launchId, "runtime_launch_failed", result);
+    } else if (deferred.FellBackAfterCompilerFailure()) {
+        ReportLaunchEvent(launchId, "bisheng_instrumentation_failed", ACL_ERROR_FAILURE);
+    }
     return result;
 }
 
@@ -1250,8 +1323,10 @@ aclError LaunchKernelWithArgsArray(
     Launch&& launch, bool pureSimt = false) noexcept
 {
     DeferredLaunch deferred;
-    const auto fail = [&deferred, &func, &stream, &numBlocks, apiName](aclError status) {
+    deferred.launchId = BeginTraceLaunch();
+    const auto fail = [&deferred, &func, &stream, &numBlocks, apiName](aclError status, const char* reason) {
         deferred.Release();
+        ReportLaunchEvent(deferred.launchId, reason, status);
         AclsanLaunchData callback{};
         callback.common = MakeCallbackCommonData(apiName, status, sizeof(AclsanLaunchData));
         callback.function = func;
@@ -1262,19 +1337,24 @@ aclError LaunchKernelWithArgsArray(
     };
     const auto deferredStatus = PrepareDeferredLaunch(func, 1, deferred);
     if (deferredStatus != ACL_SUCCESS) {
-        return fail(deferredStatus);
+        if (deferred.RejectedJumpTable()) {
+            RejectJumpTable(aclsan::BinaryInstrumentationStatus::JumpTableRejected, deferred.launchId);
+        }
+        return fail(deferredStatus, "deferred_instrumentation_failed");
     }
     aclsan::PreparedTraceLaunch prepared;
+    prepared.launchId = deferred.launchId;
     // 原始参数由 ArgsArray 直接传递，这里只准备隐藏参数及其所属的 trace buffer。
     const auto traceStatus = aclsan::PrepareTraceLaunch(
         func, numBlocks, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::ARGS_ARRAY, prepared, config, pureSimt);
     if (traceStatus != ACL_SUCCESS) {
-        return fail(traceStatus);
+        return fail(traceStatus, "trace_preparation_failed");
     }
     prepared.binaryLease = deferred.variant;
     prepared.parameterPrefixBytes = pureSimt ? PURE_SIMT_PARAMETER_PREFIX_BYTES : 0U;
 
     aclError result = ACL_SUCCESS;
+    const char* failureReason = "instrumented_argument_preparation_failed";
     try {
         std::vector<void*> launchArgs;
         if (prepared.instrumented) {
@@ -1288,6 +1368,7 @@ aclError LaunchKernelWithArgsArray(
             AclsanLaunchData beforeCallback =
                 MakeLaunchData(prepared.launchId, func, stream, apiName, numBlocks, ACL_SUCCESS, apiName, config);
             aclsan::AclsanCallbackDispatcher::DispatchLaunchBefore(beforeCallback);
+            failureReason = "runtime_launch_failed";
             result = launch(func, numBlocks, stream, config, prepared.instrumented ? launchArgs.data() : args);
         }
     } catch (const std::bad_alloc&) {
@@ -1304,7 +1385,13 @@ aclError LaunchKernelWithArgsArray(
     const AclsanLaunchData callbackData =
         MakeLaunchData(prepared.launchId, func, stream, functionName, numBlocks, result, apiName, config);
     aclsan::AclsanCallbackDispatcher::DispatchLaunch(callbackData);
+    const auto launchId = prepared.launchId;
     aclsan::CompleteTraceLaunch(std::move(prepared), func, stream, result);
+    if (result != ACL_SUCCESS) {
+        ReportLaunchEvent(launchId, failureReason, result);
+    } else if (deferred.FellBackAfterCompilerFailure()) {
+        ReportLaunchEvent(launchId, "bisheng_instrumentation_failed", ACL_ERROR_FAILURE);
+    }
     return result;
 }
 
@@ -1392,7 +1479,11 @@ aclError aclrtSynchronizeDeviceHook() noexcept
     if (result != ACL_SUCCESS) {
         return result;
     }
-    // Publish the order on the calling thread. The trace worker settles launches independently.
+    // Drain all covered streams before waiting for analysis that may depend on another stream.
+    for (const auto& frontier : frontiers) {
+        (void)aclsan::CollectTraceStream(frontier.stream, true, frontier.launchId);
+    }
+    aclsan::CollectRetiredTraceVariants();
     for (const auto& frontier : frontiers) {
         auto callbackData = MakeSynchronizeData(apiName, frontier.stream, result);
         callbackData.common.correlationId = frontier.launchId;
@@ -1410,7 +1501,7 @@ aclError aclrtSynchronizeStreamHook(aclrtStream stream) noexcept
     const aclError result = original(stream);
     ASCTOOL_DEBUG("aclrtSynchronizeStream: stream=%p result=%d", stream, result);
     if (result == ACL_SUCCESS) {
-        (void)aclsan::CollectTraceStream(stream, true);
+        (void)aclsan::CollectTraceStream(stream, true, frontier);
         aclsan::CollectRetiredTraceVariants();
     } else if (result == ACL_ERROR_RT_AICORE_EXCEPTION) {
         aclsan::CollectTraceAfterExecutionException(stream, frontier);
@@ -1430,7 +1521,7 @@ aclError aclrtSynchronizeStreamWithTimeoutHook(aclrtStream stream, int32_t timeo
     const aclError result = original(stream, timeout);
     ASCTOOL_DEBUG("aclrtSynchronizeStreamWithTimeout: stream=%p timeoutMs=%d result=%d", stream, timeout, result);
     if (result == ACL_SUCCESS) {
-        (void)aclsan::CollectTraceStream(stream, true);
+        (void)aclsan::CollectTraceStream(stream, true, frontier);
         aclsan::CollectRetiredTraceVariants();
     } else if (result == ACL_ERROR_RT_AICORE_EXCEPTION) {
         aclsan::CollectTraceAfterExecutionException(stream, frontier);
@@ -1540,6 +1631,9 @@ aclError aclrtResetDeviceHook(int32_t deviceId) noexcept
     const aclError result = original(deviceId);
     aclsan::FinishTraceDeviceReset(deviceId, result == ACL_SUCCESS);
     if (result == ACL_SUCCESS) {
+        auto callbackData = MakeSynchronizeData("aclrtResetDevice", nullptr, result);
+        callbackData.common.correlationId = static_cast<uint64_t>(deviceId) + 1;
+        aclsan::AclsanCallbackDispatcher::DispatchSynchronizeEnd(callbackData);
         ResetDeferredDevice(deviceId);
     }
     return result;

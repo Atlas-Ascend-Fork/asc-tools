@@ -44,7 +44,7 @@ bool Memcheck::OnDeviceMemoryCallback(AclsanCallbackId cbid, const void* data, C
                                          static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_TRUNCATED) |
                                          static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_DROPPED_PRIOR);
     if (simt && (header->flags & incompleteFlags) != 0U) {
-        ++stats_.droppedDeviceOperations;
+        RecordDeviceDrop(header->launchId);
         return true;
     }
     AclsanDeviceMemoryAccessData event{};
@@ -92,7 +92,7 @@ bool Memcheck::OnCallback(
         if (completion->status != ACLSAN_DEVICE_VF_SUCCESS ||
             completion->header.flags != ACLSAN_DEVICE_EVENT_FLAG_EXACT ||
             completion->accessCount > completion->eventCount || completion->eventCount > completion->rawEventCount) {
-            ++stats_.droppedDeviceOperations;
+            RecordDeviceDrop(completion->header.launchId);
         }
     } else if (domain == ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION) {
         return OnDeviceMemoryCallback(cbid, data, reports);

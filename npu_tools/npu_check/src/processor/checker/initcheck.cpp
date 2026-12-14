@@ -747,21 +747,31 @@ void Initcheck::FlushMemoryAccesses(uint64_t launchId, CheckerReportList& report
         if (selected(entry.first))
             batches[entry.first];
     for (auto& entry : batches) {
-        try {
-            if (analysis_->Managed()) {
-                auto& shared = analysis_->Get(entry.first);
-                ReplayLaunch(entry.first, shared.memory, shared.sync, reports);
-            } else {
-                ReplayLaunch(entry.first, entry.second.memory, entry.second.sync, reports);
-            }
-        } catch (const std::bad_alloc&) {
-            ++stats_.malformedEvents;
-            ++replayFailures_["allocation_failure"];
-            for (const auto& access : entry.second.memory)
-                uncertainDevices_.insert(access.header.deviceId);
-        }
-        ClearLaunchReplayState(entry.first);
+        ReplayMemoryBatch(entry.first, entry.second.memory, entry.second.sync, reports);
     }
+}
+
+void Initcheck::ReplayMemoryBatch(
+    uint64_t launchId, std::vector<AclsanDeviceMemoryAccessData>& memory, std::vector<AclsanDeviceSyncData>& sync,
+    CheckerReportList& reports)
+{
+    try {
+        if (analysis_->Managed()) {
+            auto& shared = analysis_->Get(launchId);
+            ReplayLaunch(launchId, shared.memory, shared.sync, reports);
+        } else {
+            ReplayLaunch(launchId, memory, sync, reports);
+        }
+    } catch (const std::bad_alloc&) {
+        ++stats_.malformedEvents;
+        ++replayFailures_["allocation_failure"];
+        if (analysis_->Managed()) {
+            MarkLaunchIncomplete(launchId);
+        }
+        for (const auto& access : memory)
+            uncertainDevices_.insert(access.header.deviceId);
+    }
+    ClearLaunchReplayState(launchId);
 }
 
 void Initcheck::ClearLaunchReplayState(uint64_t launchId)
@@ -890,6 +900,20 @@ void Initcheck::CommitReplayGmWrites(
     }
 }
 
+namespace {
+bool IsOrderUncertainty(const std::string& reason)
+{
+    return reason == "unordered_initialization" || reason == "ambiguous_cross_core_notification_order" ||
+           reason == "cross_stream_initialization_unknown" || reason == "physical_block_order_unknown";
+}
+} // namespace
+
+std::string Initcheck::TakeLaunchUncertainty(uint64_t launchId)
+{
+    auto entry = launchUncertainty_.extract(launchId);
+    return entry.empty() ? std::string{} : std::move(entry.mapped());
+}
+
 void Initcheck::FinishReplayLaunch(
     uint64_t launchId, const std::vector<AclsanDeviceMemoryAccessData>& memory, const std::set<std::string>& reasons,
     size_t degradedInstructions, std::vector<NpuCheckInitcheckReport>& staged, CheckerReportList& reports)
@@ -901,10 +925,16 @@ void Initcheck::FinishReplayLaunch(
             static_cast<unsigned long long>(launchId), evidence.initializationQueryWork,
             evidence.initializationSourcesVisited, evidence.initializationSourcesPruned);
     }
+    if (analysis_->Managed() && (!reasons.empty() || degradedInstructions != 0)) {
+        MarkLaunchIncomplete(launchId);
+    }
     if (!reasons.empty()) {
         ++stats_.malformedEvents;
         for (const auto& reason : reasons) {
             ++replayFailures_[reason];
+            if (analysis_->Managed() && IsOrderUncertainty(reason)) {
+                launchUncertainty_[launchId] += " " + reason;
+            }
             ASCTOOL_WARNING(
                 "initcheck: launch=%llu analysis incomplete: %s", static_cast<unsigned long long>(launchId),
                 reason.c_str());

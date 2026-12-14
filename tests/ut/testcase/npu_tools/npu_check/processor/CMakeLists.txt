@@ -162,7 +162,7 @@ target_include_directories(npu_check_report_renderer_smoke PRIVATE
   "${NPU_CHECK_SOURCE_DIR}"
   "${NPU_CHECK_DBI_INCLUDE_DIR}"
 )
-target_link_libraries(npu_check_report_renderer_smoke PRIVATE Threads::Threads GTest::gtest npu_sanitizer_plog)
+target_link_libraries(npu_check_report_renderer_smoke PRIVATE Threads::Threads GTest::gtest npu_sanitizer_plog npu_check_common)
 add_test(NAME npu_check_report_renderer_smoke COMMAND npu_check_report_renderer_smoke)
 
 add_executable(npu_check_racecheck_render_tests
@@ -177,7 +177,7 @@ target_compile_definitions(npu_check_racecheck_render_tests PRIVATE _GLIBCXX_USE
 target_compile_options(npu_check_racecheck_render_tests PRIVATE -Wall -Wextra -Werror)
 target_include_directories(npu_check_racecheck_render_tests PRIVATE
   "${NPU_CHECK_SOURCE_DIR}" "${NPU_CHECK_SOURCE_DIR}/../shared" "${NPU_CHECK_SOURCE_DIR}/../../include")
-target_link_libraries(npu_check_racecheck_render_tests PRIVATE npu_sanitizer_plog)
+target_link_libraries(npu_check_racecheck_render_tests PRIVATE npu_sanitizer_plog npu_check_common)
 add_test(NAME npu_check_racecheck_render_tests COMMAND npu_check_racecheck_render_tests)
 
 add_subdirectory(checker/racecheck)

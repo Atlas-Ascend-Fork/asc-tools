@@ -20,6 +20,9 @@
 #include <functional>
 #include <set>
 #include <thread>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <poll.h>
 #include <unistd.h>
 
 namespace {
@@ -101,24 +104,67 @@ Session RunSession(
     npucheck::ipc::ConfigureRequest config;
     config.tools = options.tools;
     config.opExecuteTimeoutSec = options.opExecuteTimeoutSec;
+    namespace ipc = npucheck::ipc;
+    sockaddr_un address{};
+    socklen_t addressSize = 0;
+    if (!ipc::BuildAbstractAddress(name, address, addressSize, result.error)) {
+        return result;
+    }
+    const int listener = ipc::CreateSeqpacketSocket(result.error);
+    if (listener < 0) {
+        return result;
+    }
+    if (bind(listener, reinterpret_cast<const sockaddr*>(&address), addressSize) != 0 || listen(listener, 1) != 0) {
+        close(listener);
+        result.error = "cannot start test listener";
+        return result;
+    }
     std::thread client([&] {
-        npucheck::ipc::UdsClient transport;
-        if (!transport.ConnectAndConfigure(
-                name, sessionId, getpid(), npucheck::ipc::DeadlineAfterMs(5000), config, result.error))
+        const auto deadline = ipc::DeadlineAfterMs(5000);
+        if (ipc::WaitFor(listener, POLLIN, deadline, result.error) != ipc::IoStatus::OK) {
             return;
+        }
+        ipc::UdsClient transport;
+        constexpr auto acceptFlags = static_cast<unsigned>(SOCK_NONBLOCK) | static_cast<unsigned>(SOCK_CLOEXEC);
+        const int peer = accept4(listener, nullptr, nullptr, static_cast<int>(acceptFlags));
+        if (peer < 0 || !transport.ConfigureAccepted(peer, sessionId, getpid(), deadline, config, result.error)) {
+            return;
+        }
+        bool orderUncertain = false;
+        std::vector<ipc::LaunchReport> reports;
+        std::string payload;
         while (true) {
-            npucheck::ipc::Frame frame;
-            if (transport.Receive(frame, npucheck::ipc::DeadlineAfterMs(5000), result.error) !=
-                npucheck::ipc::IoStatus::OK)
-                return;
-            if (frame.type != npucheck::ipc::MessageType::RESULT) {
-                result.error = "expected Result";
+            ipc::Frame frame;
+            if (transport.Receive(frame, ipc::DeadlineAfterMs(5000), result.error, true) != ipc::IoStatus::OK) {
                 return;
             }
-            result.text.append(frame.payload.begin(), frame.payload.end());
-            result.flags = frame.flags;
-            if ((frame.flags & npucheck::ipc::FLAG_MORE) == 0)
+            payload.append(frame.payload.begin(), frame.payload.end());
+            if (ipc::HasFrameFlag(frame.flags, ipc::FLAG_MORE)) {
+                continue;
+            }
+            if (frame.type == ipc::MessageType::SESSION_STATS) {
+                npucheck::Summaries counts;
+                for (auto& report : reports) {
+                    if (orderUncertain) {
+                        ipc::ApplyInitcheckOrderUncertainty(report);
+                    }
+                    if (report.counts.HasDiagnostics()) {
+                        counts[report.tool] += report.counts;
+                    }
+                    result.text += report.diagnostics;
+                }
+                npucheck::AppendReportSummaries(counts, &result.text);
+                result.text += payload;
+                result.flags = frame.flags;
                 return;
+            }
+            if (frame.type != ipc::MessageType::LAUNCH_REPORT ||
+                !ipc::DecodeLaunchReport(payload, reports.emplace_back())) {
+                result.error = "expected a checker report";
+                return;
+            }
+            orderUncertain = orderUncertain || ipc::HasFrameFlag(frame.flags, ipc::FLAG_INITCHECK_ORDER_UNCERTAIN);
+            payload.clear();
         }
     });
     npucheck::ToolManager manager;
@@ -214,6 +260,7 @@ Session RunSession(
         manager.Finalize();
     }
     client.join();
+    close(listener);
     unsetenv(npucheck::ipc::UDS_NAME_ENV);
     unsetenv(npucheck::ipc::SESSION_ID_ENV);
     unsetenv(npucheck::ipc::CLI_PID_ENV);
@@ -472,7 +519,7 @@ TEST(ToolManagerTest, BishengFailureMarksSummaryOnlyWhenThereAreNoDiagnostics)
         EXPECT_NE(session.flags & npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE, 0U);
         EXPECT_EQ((session.flags & npucheck::ipc::FLAG_HAS_ERRORS) != 0U, memoryError);
         EXPECT_EQ((session.flags & npucheck::ipc::FLAG_SUMMARY_ONLY) != 0U, !memoryError);
-        EXPECT_NE(session.text.find("===== npu_check summary ====="), std::string::npos);
+        EXPECT_NE(session.text.find("===== NPU-CHECK SUMMARY ====="), std::string::npos);
     }
 }
 

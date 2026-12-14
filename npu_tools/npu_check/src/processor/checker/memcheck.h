@@ -72,6 +72,13 @@ private:
         uint64_t bytes, uint64_t groupId);
     std::vector<npucheck::NpuCheckMemcheckReport> CheckDeviceMemoryAccess(
         const AclsanDeviceMemoryAccessData& data, uint64_t groupId);
+    void RecordDeviceDrop(uint64_t launchId)
+    {
+        ++stats_.droppedDeviceOperations;
+        if (analysis_->Managed()) {
+            MarkLaunchIncomplete(launchId);
+        }
+    }
     void OnHostMemory(const AclsanCallbackCommonData& common, CheckerReportList& reports);
     bool OnDeviceMemoryCallback(AclsanCallbackId cbid, const void* data, CheckerReportList& reports);
     void Count(const std::vector<npucheck::NpuCheckMemcheckReport>& reports);

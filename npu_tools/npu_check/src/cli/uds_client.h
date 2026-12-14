@@ -15,7 +15,6 @@
 
 #include <cstdint>
 #include <string>
-#include <sys/types.h>
 #include <vector>
 
 namespace npucheck::ipc {
@@ -27,24 +26,25 @@ public:
     UdsClient(const UdsClient&) = delete;
     UdsClient& operator=(const UdsClient&) = delete;
 
-    // deadline 由调用方在 fork 之前算出并传入，覆盖 connect 重试、Hello 往返、
-    // Configure 发送、Ready 接收的全过程，而不是每步各给一份完整超时。
-    // 起点必须在 fork 之前：exec 与 CANN 动态库加载是整段里最不可控的部分，把它排除
-    // 在预算之外，用户设定的超时就形同虚设。因此这里收的是绝对时刻，不是时长。
-    bool ConnectAndConfigure(
-        const std::string& udsName, uint64_t sessionId, uint32_t childPid, npucheck::ipc::DeadlineMs deadline,
-        const npucheck::ipc::ConfigureRequest& configure, std::string& error);
+    // Takes ownership of an accepted descriptor after the listener has authenticated the peer.
+    bool ConfigureAccepted(
+        int fd, uint64_t sessionId, uint32_t peerPid, DeadlineMs deadline, const ConfigureRequest& configure,
+        std::string& error);
     // 采集阶段读取后续帧。deadline 传 npucheck::ipc::NO_DEADLINE 表示不设超时 —— 应用可能跑数小时。
     npucheck::ipc::IoStatus Receive(
-        npucheck::ipc::Frame& frame, npucheck::ipc::DeadlineMs deadline, std::string& error);
+        npucheck::ipc::Frame& frame, npucheck::ipc::DeadlineMs deadline, std::string& error,
+        bool includeOptional = false);
     void Close();
 
     // 与对端协商出的 minor，取双方较小值。V1 恒为 0，供维测日志记录。
     uint16_t NegotiatedMinor() const { return negotiatedMinor_; }
 
 private:
-    bool ConnectWithRetry(
-        const std::string& udsName, npucheck::ipc::DeadlineMs deadline, pid_t childPid, std::string& error);
+    bool ExchangeHandshake(
+        uint64_t sessionId, uint32_t peerPid, DeadlineMs deadline, const ConfigureRequest& configure,
+        std::string& error);
+    bool ConfigureServer(DeadlineMs deadline, const ConfigureRequest& configure, std::string& error);
+    bool WaitReady(DeadlineMs deadline, std::string& error);
     bool CheckServerIdentity(uint32_t childPid, npucheck::ipc::DeadlineMs deadline, std::string& error);
     bool Send(
         npucheck::ipc::MessageType type, const std::vector<uint8_t>& payload, npucheck::ipc::DeadlineMs deadline,

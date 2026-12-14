@@ -18,6 +18,7 @@ namespace npucheck {
 struct ReportAssemblyResult {
     ReportRenderStatus status = ReportRenderStatus::INVALID_ARGUMENT;
     uint64_t reportId = 0;
+    uint64_t launchId = 0;
     ReportRecord record{};
 };
 

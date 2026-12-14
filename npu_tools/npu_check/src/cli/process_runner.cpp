@@ -13,6 +13,7 @@
 #include "uds_client.h"
 #include "npu_tool_log.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -25,6 +26,8 @@
 #include <fcntl.h>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <mutex>
 #include <poll.h>
 #include <sys/stat.h>
@@ -36,6 +39,7 @@
 #include <thread>
 #include <utility>
 #include <unistd.h>
+#include <vector>
 
 namespace npucheck {
 namespace {
@@ -443,15 +447,6 @@ int ChildNormalExitCode(int status)
     return static_cast<int>((static_cast<unsigned int>(status) & EXIT_CODE_MASK) >> EXIT_CODE_SHIFT);
 }
 
-int ChildExitCode(int status)
-{
-    constexpr int SIGNAL_EXIT_CODE_BASE = 128;
-    if (IsChildSignaled(status)) {
-        return SIGNAL_EXIT_CODE_BASE + ChildTerminationSignal(status);
-    }
-    return IsChildExited(status) ? ChildNormalExitCode(status) : INFRASTRUCTURE_ERROR_EXIT_CODE;
-}
-
 // 摘要行里的 child_exit 字段。被信号杀死与正常退出必须能区分开：两者映射到同一个
 // 数值空间时，"退出码 137" 和 "被 SIGKILL 杀死" 就再也分不出来了。
 std::string FormatChildExit(int status)
@@ -482,6 +477,9 @@ std::string FormatResultSummary(const ResultSummary& summary)
         case Outcome::FORWARDED:
             outcome = "forwarded";
             break;
+        case Outcome::CHECK_INCOMPLETE:
+            outcome = "check_incomplete";
+            break;
         case Outcome::APP_FAILED:
             outcome = "app_failed";
             break;
@@ -509,6 +507,7 @@ void LogResultSummary(const ResultSummary& summary)
         case Outcome::FORWARDED:
             ASCTOOL_INFO("%s", line.c_str());
             break;
+        case Outcome::CHECK_INCOMPLETE:
         case Outcome::APP_FAILED:
             ASCTOOL_WARNING("%s", line.c_str());
             break;
@@ -540,6 +539,7 @@ std::string ScreenNotice(const ResultSummary& summary)
                 return "npu_check: application exited with non-zero status (exit=" + summary.childExit + ")";
             }
             return "npu_check: application exited with non-zero status";
+        case Outcome::CHECK_INCOMPLETE: // Per-process warnings were already written to the console and log.
         case Outcome::FORWARDED:
             break;
     }
@@ -668,102 +668,666 @@ void ReadConsole(OutputSink& output, const std::atomic<bool>& childExited, const
     }
 }
 
-struct ReceivedReport {
-    explicit ReceivedReport(bool handshake) : protocolComplete(handshake) {}
+enum class ReportStatus { FAILED, CLOSED };
 
-    // Only the receiver writes the report; the main thread reads it after joining.
+struct ReceivedReport {
     std::string result;
-    std::atomic<bool> resultComplete{false};
-    std::atomic<bool> resultHasErrors{false};
-    std::atomic<bool> resultTruncated{false};
-    std::atomic<bool> analysisIncomplete{false};
-    std::atomic<bool> hasAnalysisNotice{false};
-    std::atomic<bool> instrumentationFailed{false};
-    std::atomic<bool> summaryOnly{false};
-    std::atomic<uint64_t> resultFrames{0};
-    std::atomic<bool> protocolComplete;
+    ReportStatus status = ReportStatus::FAILED;
+    bool receivedSessionStats = false;
+    bool initcheckOrderUncertain = false;
+    bool resultTruncated = false;
+    bool deliveryFailed = false;
+    bool analysisIncomplete = false;
+    bool hasAnalysisNotice = false;
+    bool launchInternalError = false;
+    bool instrumentationFailed = false;
+    bool summaryOnly = false;
+    std::string pendingLaunch;
+    std::map<uint64_t, ipc::LaunchReport> commonLaunches;
+    std::vector<ipc::LaunchReport> launchReports;
 };
 
-void ReceiveReport(
-    ipc::UdsClient& client, const std::atomic<bool>& childExited, OutputSink& output, ReceivedReport& received)
+bool AppendReportText(const ipc::Frame& frame, OutputSink& output, std::string& text)
 {
-    while (true) {
-        npucheck::ipc::Frame frame{};
-        std::string receiveError;
-        // 采集阶段不设超时：应用可能跑数小时，任何固定值都是错的。终止由
-        // 对端关闭连接（CLOSED）或子进程退出驱动，见下面的分支。
-        const npucheck::ipc::IoStatus status = client.Receive(frame, npucheck::ipc::NO_DEADLINE, receiveError);
-        if (status == npucheck::ipc::IoStatus::CLOSED) {
-            break;
+    std::string message;
+    std::string error;
+    if (!ipc::DecodeText(frame.payload, message, error)) {
+        output.Detail("UDS payload failed: " + error);
+        return false;
+    }
+    if (message.size() > std::min(text.max_size(), ipc::MAX_RESULT_BYTES) - text.size()) {
+        output.Detail("result exceeds the maximum report size");
+        return false;
+    }
+    text.append(message);
+    return true;
+}
+
+bool AppendLaunchReport(const ipc::Frame& frame, OutputSink& output, ReceivedReport& received)
+{
+    if (frame.payload.size() > received.pendingLaunch.max_size() - received.pendingLaunch.size()) {
+        output.Detail("launch report exceeds the maximum report size");
+        return false;
+    }
+    received.pendingLaunch.append(frame.payload.begin(), frame.payload.end());
+    if (!ipc::HasFrameFlag(frame.flags, ipc::FLAG_MORE)) {
+        ipc::LaunchReport launch;
+        if (!ipc::DecodeLaunchReport(received.pendingLaunch, launch)) {
+            output.Detail("invalid launch report");
+            return false;
         }
-        if (status == npucheck::ipc::IoStatus::TIMEOUT) {
-            if (childExited.load()) {
-                break;
+        if (ipc::HasFrameFlag(frame.flags, ipc::FLAG_LAUNCH_CHECK_STATUS)) {
+            launch.analysisComplete = !ipc::HasFrameFlag(frame.flags, ipc::FLAG_ANALYSIS_INCOMPLETE);
+        }
+        received.initcheckOrderUncertain =
+            received.initcheckOrderUncertain || (launch.tool == ReportTool::INITCHECK &&
+                                                 ipc::HasFrameFlag(frame.flags, ipc::FLAG_INITCHECK_ORDER_UNCERTAIN));
+        received.launchInternalError =
+            received.launchInternalError || ipc::HasFrameFlag(frame.flags, ipc::FLAG_LAUNCH_INTERNAL_ERROR);
+        received.pendingLaunch.clear();
+        if (ipc::HasFrameFlag(frame.flags, ipc::FLAG_LAUNCH_COMMON)) {
+            auto& common = received.commonLaunches[launch.launchId];
+            if (!common.analysisComplete.has_value()) {
+                common = std::move(launch);
+            }
+        } else {
+            received.launchReports.push_back(std::move(launch));
+        }
+    }
+    return true;
+}
+
+bool AppendSessionStats(const ipc::Frame& frame, OutputSink& output, ReceivedReport& received)
+{
+    if (!AppendReportText(frame, output, received.result)) {
+        return false;
+    }
+    if (ipc::HasFrameFlag(frame.flags, ipc::FLAG_MORE)) {
+        return true;
+    }
+    // Only the final fragment carries authoritative flags.
+    received.receivedSessionStats = true;
+    received.resultTruncated = ipc::HasFrameFlag(frame.flags, ipc::FLAG_TRUNCATED);
+    received.deliveryFailed = ipc::HasFrameFlag(frame.flags, ipc::FLAG_REPORT_DELIVERY_FAILED);
+    received.analysisIncomplete = ipc::HasFrameFlag(frame.flags, ipc::FLAG_ANALYSIS_INCOMPLETE);
+    received.hasAnalysisNotice = ipc::HasFrameFlag(frame.flags, ipc::FLAG_ANALYSIS_NOTICE);
+    received.instrumentationFailed = ipc::HasFrameFlag(frame.flags, ipc::FLAG_INSTRUMENTATION_FAILED);
+    received.summaryOnly = ipc::HasFrameFlag(frame.flags, ipc::FLAG_SUMMARY_ONLY);
+    return true;
+}
+
+bool ForwardPeerMessage(const ipc::Frame& frame, OutputSink& output)
+{
+    std::string error;
+    if (frame.type == ipc::MessageType::ERROR) {
+        ipc::ErrorPayload failure{};
+        if (!ipc::DecodeError(frame.payload, failure, error)) {
+            output.Detail("ERROR malformed error payload: " + error);
+            return false;
+        }
+        ASCTOOL_DEBUG(
+            "[UDS] phase=error domain=%u code=%u", static_cast<unsigned>(failure.domain),
+            static_cast<unsigned>(failure.code));
+        output.Detail("ERROR " + failure.message);
+        return false;
+    }
+    std::string message;
+    if (!ipc::DecodeText(frame.payload, message, error)) {
+        output.Sanitizer("UDS payload failed: " + error, true);
+        return false;
+    }
+    output.Sanitizer(std::string(ipc::MessageTypeName(frame.type)) + " " + message, true);
+    return true;
+}
+
+void ReceiveReport(ipc::UdsClient& client, OutputSink& output, ReceivedReport& received)
+{
+    // The peer can keep running after the direct child exits. Drain its socket through EOF.
+    while (true) {
+        ipc::Frame frame{};
+        std::string error;
+        const auto status = client.Receive(frame, ipc::NO_DEADLINE, error, true);
+        if (status == ipc::IoStatus::CLOSED) {
+            received.status = ReportStatus::CLOSED;
+            return;
+        }
+        if (status != ipc::IoStatus::OK) {
+            output.Detail("UDS receive failed: " + error);
+            return;
+        }
+        if (frame.type == ipc::MessageType::LAUNCH_REPORT) {
+            if (!AppendLaunchReport(frame, output, received)) {
+                return;
             }
             continue;
         }
-        if (status != npucheck::ipc::IoStatus::OK) {
-            received.protocolComplete = false;
-            output.Detail("UDS receive failed: " + receiveError);
-            break;
+        if (frame.type == ipc::MessageType::SESSION_STATS ? !AppendSessionStats(frame, output, received) :
+                                                            !ForwardPeerMessage(frame, output)) {
+            return;
         }
-        if (frame.type == npucheck::ipc::MessageType::RESULT) {
-            std::string message;
-            if (!npucheck::ipc::DecodeText(frame.payload, message, receiveError)) {
-                received.protocolComplete = false;
-                output.Detail("UDS payload failed: " + receiveError);
-                break;
-            }
-            // Check the remaining capacity before adding the next frame.
-            if (message.size() >
-                std::min(received.result.max_size(), npucheck::ipc::MAX_RESULT_BYTES) - received.result.size()) {
-                received.protocolComplete = false;
-                output.Detail("result exceeds the maximum report size");
-                break;
-            }
-            received.result.append(message);
-            ++received.resultFrames;
-            if ((frame.flags & npucheck::ipc::FLAG_MORE) != 0) {
-                continue;
-            }
-            // MORE=0 的末帧到达即报告完整；结论位只在这一帧上有效，前面的分片
-            // 不带任何结论，所以这里必须读末帧的 flags 而不是任意一帧的。
-            received.resultHasErrors = (frame.flags & npucheck::ipc::FLAG_HAS_ERRORS) != 0;
-            received.resultTruncated = (frame.flags & npucheck::ipc::FLAG_TRUNCATED) != 0;
-            received.analysisIncomplete = (frame.flags & npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE) != 0;
-            received.hasAnalysisNotice = (frame.flags & npucheck::ipc::FLAG_ANALYSIS_NOTICE) != 0;
-            received.instrumentationFailed = (frame.flags & npucheck::ipc::FLAG_INSTRUMENTATION_FAILED) != 0;
-            received.summaryOnly = (frame.flags & npucheck::ipc::FLAG_SUMMARY_ONLY) != 0;
-            received.resultComplete = true;
-            break;
-        }
-        if (frame.type == npucheck::ipc::MessageType::ERROR) {
-            // Error 表示注入库侧基础设施失败，本次检查没有可信结论，不再等 Result。
-            received.protocolComplete = false;
-            npucheck::ipc::ErrorPayload failure{};
-            std::string decodeError;
-            if (!npucheck::ipc::DecodeError(frame.payload, failure, decodeError)) {
-                output.Detail("ERROR malformed error payload: " + decodeError);
-                break;
-            }
-            // domain/code 是稳定取值进结构化日志，message 只原样转述给人看，
-            // 不参与任何判定。
-            ASCTOOL_DEBUG(
-                "[UDS] phase=error domain=%u code=%u", static_cast<unsigned>(failure.domain),
-                static_cast<unsigned>(failure.code));
-            output.Detail("ERROR " + failure.message);
-            break;
-        }
-        // 其余都是 must-ignore 的实时诊断，收到即打印，不进拼接缓冲。
-        std::string message;
-        if (!npucheck::ipc::DecodeText(frame.payload, message, receiveError)) {
-            received.protocolComplete = false;
-            output.Sanitizer("UDS payload failed: " + receiveError, true);
-            break;
-        }
-        output.Sanitizer(std::string(npucheck::ipc::MessageTypeName(frame.type)) + " " + message, true);
     }
 }
+
+UniqueFd OpenProcess(pid_t pid)
+{
+    if (pid <= 0) {
+        return UniqueFd();
+    }
+    const std::string path = "/proc/" + std::to_string(pid);
+    constexpr auto flags = static_cast<unsigned>(O_RDONLY) | static_cast<unsigned>(O_DIRECTORY) |
+                           static_cast<unsigned>(O_CLOEXEC) | static_cast<unsigned>(O_NOFOLLOW);
+    return UniqueFd(open(path.c_str(), static_cast<int>(flags)));
+}
+
+pid_t ReadParentPid(const UniqueFd& process)
+{
+    constexpr auto flags =
+        static_cast<unsigned>(O_RDONLY) | static_cast<unsigned>(O_CLOEXEC) | static_cast<unsigned>(O_NOFOLLOW);
+    UniqueFd fd(openat(process.Get(), "stat", static_cast<int>(flags)));
+    if (fd.Get() < 0) {
+        return -1;
+    }
+    constexpr size_t PROC_STAT_BYTES = 4096;
+    std::array<char, PROC_STAT_BYTES> buffer{};
+    ssize_t length = 0;
+    do {
+        length = read(fd.Get(), buffer.data(), buffer.size());
+    } while (length < 0 && errno == EINTR);
+    if (length <= 0 || static_cast<size_t>(length) == buffer.size()) {
+        return -1;
+    }
+    const std::string_view stat(buffer.data(), static_cast<size_t>(length));
+    // comm is parenthesized and can itself contain spaces, parentheses and newlines.
+    const auto closeParen = stat.rfind(')');
+    constexpr size_t PPID_OFFSET = sizeof(") S ") - 1;
+    if (closeParen == std::string_view::npos || stat.size() - closeParen <= PPID_OFFSET ||
+        !std::char_traits<char>::eq(stat[closeParen + 1], ' ') ||
+        !std::char_traits<char>::eq(stat[closeParen + PPID_OFFSET - 1], ' ')) {
+        return -1;
+    }
+    const auto field = stat.substr(closeParen + PPID_OFFSET);
+    const auto delimiter = field.find(' ');
+    if (delimiter == std::string_view::npos) {
+        return -1;
+    }
+    auto digits = field.substr(0, delimiter);
+    if (!digits.empty() && std::char_traits<char>::eq(digits.front(), '-')) {
+        digits.remove_prefix(1);
+    }
+    if (digits.empty() || digits.find_first_not_of("0123456789") != std::string_view::npos) {
+        return -1;
+    }
+    // The validated field ends at a space, and the backing buffer is NUL-terminated.
+    constexpr int DECIMAL_BASE = 10;
+    errno = 0;
+    const long parent = std::strtol(field.data(), nullptr, DECIMAL_BASE);
+    if (errno == ERANGE || parent < std::numeric_limits<pid_t>::min() || parent > std::numeric_limits<pid_t>::max()) {
+        return -1;
+    }
+    return static_cast<pid_t>(parent);
+}
+
+bool IsDescendant(pid_t peer, pid_t child, const UniqueFd& worker)
+{
+    constexpr size_t MAX_ANCESTORS = 1024;
+    std::array<pid_t, MAX_ANCESTORS> visited{};
+    for (size_t depth = 0; peer > 0 && depth < visited.size(); ++depth) {
+        if (peer == child) {
+            return true;
+        }
+        const auto visitedEnd = visited.begin() + static_cast<std::ptrdiff_t>(depth);
+        if (std::find(visited.begin(), visitedEnd, peer) != visitedEnd) {
+            return false;
+        }
+        visited[depth] = peer;
+        peer = depth == 0 ? ReadParentPid(worker) : ReadParentPid(OpenProcess(peer));
+    }
+    return false;
+}
+
+struct AcceptedPeer {
+    UniqueFd connection;
+    pid_t pid = 0;
+};
+
+class SessionListener {
+public:
+    bool Open(const std::string& name, std::string& error)
+    {
+        constexpr int BACKLOG = 128;
+        sockaddr_un address{};
+        socklen_t size = 0;
+        if (!ipc::BuildAbstractAddress(name, address, size, error)) {
+            return false;
+        }
+        fd_.Reset(ipc::CreateSeqpacketSocket(error));
+        if (fd_.Get() < 0) {
+            return false;
+        }
+        if (bind(fd_.Get(), reinterpret_cast<const sockaddr*>(&address), size) != 0 ||
+            listen(fd_.Get(), BACKLOG) != 0) {
+            error = std::string("UDS listener: ") + std::strerror(errno);
+            return false;
+        }
+        return true;
+    }
+
+    bool Accept(pid_t child, ipc::DeadlineMs deadline, AcceptedPeer& accepted, std::string& error)
+    {
+        const auto status = ipc::WaitFor(fd_.Get(), POLLIN, deadline, error);
+        if (status != ipc::IoStatus::OK) {
+            return status == ipc::IoStatus::TIMEOUT;
+        }
+        constexpr auto flags = static_cast<unsigned>(SOCK_NONBLOCK) | static_cast<unsigned>(SOCK_CLOEXEC);
+        const int candidate = accept4(fd_.Get(), nullptr, nullptr, static_cast<int>(flags));
+        if (candidate < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                return true;
+            }
+            error = std::string("accept4: ") + std::strerror(errno);
+            return false;
+        }
+        UniqueFd fd(candidate);
+        ucred peer{};
+        socklen_t size = sizeof(peer);
+        if (getsockopt(candidate, SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0 || size != sizeof(peer) ||
+            peer.uid != getuid() || peer.pid <= 0) {
+            ASCTOOL_DEBUG("[UDS] rejected connection: peer credential validation failed");
+            return true;
+        }
+        if (peer.pid != child) {
+            const auto worker = OpenProcess(peer.pid);
+            if (worker.Get() < 0 || !IsDescendant(peer.pid, child, worker)) {
+                ASCTOOL_DEBUG(
+                    "[UDS] rejected connection: cannot verify ancestry for pid=%d", static_cast<int>(peer.pid));
+                return true;
+            }
+        }
+        accepted = {std::move(fd), peer.pid};
+        return true;
+    }
+
+    void Close() { fd_.Reset(); }
+
+private:
+    UniqueFd fd_;
+};
+
+struct PeerReport {
+    explicit PeerReport(pid_t peerPid) : pid(peerPid) {}
+
+    ~PeerReport() { Join(); }
+    void Join()
+    {
+        if (receiver.joinable()) {
+            receiver.join();
+        }
+    }
+
+    pid_t pid;
+    std::atomic<bool> finished{false};
+    std::atomic<bool> handshakeDone{false};
+    bool ready = false;
+    std::string failure;
+    ReceivedReport report;
+    std::thread receiver;
+};
+
+struct ReportState {
+    bool failed = true;
+    bool launchAnalysisIncomplete = false;
+    bool hasErrors = false;
+    bool truncated = false;
+    bool analysisIncompleteWithoutNotice = false;
+    bool instrumentationFailed = false;
+};
+
+struct LaunchCheckCounts {
+    size_t complete = 0;
+    size_t incomplete = 0;
+};
+
+std::string CommonFailureStage(std::string_view reason)
+{
+    if (reason == "jti_unsupported" || reason == "deferred_instrumentation_failed" ||
+        reason == "bisheng_instrumentation_failed") {
+        return "dbi";
+    }
+    if (reason == "invalid_trace_record") {
+        return "cbdata";
+    }
+    if (reason == "missing_terminal_report") {
+        return "common";
+    }
+    if (reason == "invalid_launch_arguments" || reason == "host_argument_materialization_failed" ||
+        reason == "runtime_launch_failed" || reason == "instrumented_argument_preparation_failed") {
+        return "launch";
+    }
+    return "trace_collection";
+}
+
+std::string IncompleteLaunchPrefix(pid_t pid, uint64_t launchId)
+{
+    return "========= INCOMPLETE: pid=" + std::to_string(pid) + " launch_id=" + std::to_string(launchId);
+}
+
+using CheckerTerminals = std::map<std::pair<uint64_t, ReportTool>, bool>;
+
+void CompleteMissingChecks(
+    const PeerReport& peer, const ipc::ConfigureRequest& config, OutputSink& output, CheckerTerminals& checks,
+    size_t& commonFailures)
+{
+    for (const auto& [id, common] : peer.report.commonLaunches) {
+        const bool commonComplete = common.analysisComplete.value_or(false);
+        std::string affected;
+        for (const auto& checker : config.tools) {
+            const auto key = std::make_pair(id, ipc::ToReportTool(checker));
+            const auto [terminal, inserted] = checks.emplace(key, false);
+            if (commonComplete && inserted) {
+                output.Report(
+                    IncompleteLaunchPrefix(peer.pid, id) + " checker=" + ipc::ToolName(checker) +
+                        " stage=checker_analysis reason=missing_terminal_report\n",
+                    true);
+            } else if (!commonComplete && !terminal->second) {
+                if (!affected.empty()) {
+                    affected += ',';
+                }
+                affected += ipc::ToolName(checker);
+            }
+        }
+        if (!commonComplete) {
+            ++commonFailures;
+            const std::string reason = common.diagnostics.empty() ? "missing_terminal_report" : common.diagnostics;
+            const auto stage = CommonFailureStage(reason);
+            output.Report(
+                IncompleteLaunchPrefix(peer.pid, id) + " stage=" + stage + " reason=" + reason +
+                    (affected.empty() ? "" : " affected_checkers=" + affected) + '\n',
+                true);
+        }
+    }
+}
+
+void AppendLaunchCheckCounts(
+    const ipc::ConfigureRequest& config, const std::map<ReportTool, LaunchCheckCounts>& counts, std::string& text)
+{
+    constexpr std::array tools{
+        std::pair{ipc::ToolId::MEMCHECK, ReportTool::MEMCHECK},
+        std::pair{ipc::ToolId::INITCHECK, ReportTool::INITCHECK},
+        std::pair{ipc::ToolId::RACECHECK, ReportTool::RACECHECK},
+        std::pair{ipc::ToolId::SYNCCHECK, ReportTool::SYNCCHECK},
+    };
+    for (const auto& [id, tool] : tools) {
+        if (std::none_of(
+                config.tools.begin(), config.tools.end(), [id](const auto& request) { return request == id; })) {
+            continue;
+        }
+        const auto found = counts.find(tool);
+        const auto count = found == counts.end() ? LaunchCheckCounts{} : found->second;
+        text += std::string("checker=") + ipc::ToolName(id) + " check_complete=" + std::to_string(count.complete) +
+                " check_incomplete=" + std::to_string(count.incomplete) + '\n';
+    }
+}
+
+class SessionReports {
+public:
+    SessionReports(OutputSink& output, uint64_t sessionId, const ipc::ConfigureRequest& configure)
+        : output_(output), sessionId_(sessionId), configure_(configure)
+    {}
+
+    void Collect(SessionListener& listener, pid_t child, ipc::DeadlineMs firstDeadline, int timeoutMs)
+    {
+        std::string error;
+        try {
+            failed_ = !AcceptPeers(listener, child, firstDeadline, timeoutMs, error);
+        } catch (const std::exception& exception) {
+            failed_ = true;
+            error = exception.what();
+        }
+        listener.Close();
+        for (const auto& peer : peers_) {
+            peer->Join();
+        }
+        if (!anyReady_.load()) {
+            ASCTOOL_DEBUG("[UDS] phase=handshake result=failed");
+            if (peers_.size() == 1 && !peers_.front()->failure.empty()) {
+                error = peers_.front()->failure;
+            }
+            output_.Detail("handshake=missing reason=\"" + error + "\"");
+        } else if (failed_) {
+            output_.Detail("UDS collection failed: " + error);
+        }
+    }
+
+    ReportState Emit(pid_t child) const
+    {
+        ReportState state;
+        state.failed = !anyReady_.load() || failed_;
+        Summaries summaries;
+        std::map<ReportTool, LaunchCheckCounts> launchChecks;
+        const bool grouped = std::any_of(
+            peers_.begin(), peers_.end(), [child](const auto& peer) { return peer->pid != child && peer->ready; });
+        const bool showSummary = std::any_of(
+            peers_.begin(), peers_.end(), [](const auto& peer) { return peer->ready && !peer->report.summaryOnly; });
+        if (showSummary) {
+            output_.Report("========= NPU-CHECK\n", true);
+        }
+        size_t commonFailures = 0;
+        for (const auto& peer : peers_) {
+            EmitPeer(*peer, grouped);
+            CheckerTerminals terminals;
+            for (const auto& launch : peer->report.launchReports) {
+                if (launch.analysisComplete.has_value() &&
+                    !terminals.emplace(std::make_pair(launch.launchId, launch.tool), *launch.analysisComplete).second) {
+                    continue;
+                }
+                if (launch.counts.HasDiagnostics()) {
+                    summaries[launch.tool] += launch.counts;
+                }
+            }
+            CompleteMissingChecks(*peer, configure_, output_, terminals, commonFailures);
+            for (const auto& [key, complete] : terminals) {
+                auto& count = launchChecks[key.second];
+                if (complete) {
+                    ++count.complete;
+                } else {
+                    ++count.incomplete;
+                }
+            }
+            AccumulateReportState(*peer, state);
+        }
+        state.launchAnalysisIncomplete =
+            commonFailures != 0 || std::any_of(launchChecks.begin(), launchChecks.end(), [](const auto& entry) {
+                return entry.second.incomplete != 0;
+            });
+        if (anyReady_) {
+            std::string text;
+            AppendReportSummaries(summaries, &text);
+            text += "common_stage_incomplete=" + std::to_string(commonFailures) + '\n';
+            AppendLaunchCheckCounts(configure_, launchChecks, text);
+            output_.Report(text, showSummary);
+            EmitAnalysisStatus(state.launchAnalysisIncomplete, grouped, showSummary);
+        }
+        return state;
+    }
+
+private:
+    void EmitAnalysisStatus(bool incomplete, bool grouped, bool showSummary) const
+    {
+        const std::string_view status =
+            incomplete ? "status=incomplete analysis_complete=false" : "status=complete analysis_complete=true";
+        if (grouped) {
+            output_.Report(std::string(status) + '\n', showSummary);
+            return;
+        }
+        if (peers_.size() != 1 || !peers_.front()->report.receivedSessionStats) {
+            output_.Report(std::string(status) + '\n', showSummary);
+            return;
+        }
+        const auto& report = peers_.front()->report;
+        auto text = report.result;
+        // Keep the final report's transport counters on the same line for report consumers.
+        constexpr std::string_view completePrefix = "\nstatus=complete ";
+        constexpr std::string_view incompletePrefix = "\nstatus=incomplete ";
+        const auto completeStart = text.rfind(completePrefix);
+        const auto start = completeStart == std::string::npos ? text.rfind(incompletePrefix) : completeStart;
+        const auto lineEnd = start == std::string::npos ? start : text.find('\n', start + 1);
+        constexpr std::string_view field = " analysis_complete=";
+        const auto fieldStart = start == std::string::npos ? start : text.find(field, start);
+        if (fieldStart != std::string::npos && fieldStart < lineEnd) {
+            const auto fieldEnd = text.find_first_of(" \n", fieldStart + field.size());
+            text.erase(fieldStart, fieldEnd == std::string::npos ? fieldEnd : fieldEnd - fieldStart);
+            const auto statusEnd = text.find(' ', start + 1);
+            text.replace(start + 1, statusEnd - start - 1, status);
+        } else {
+            text += std::string(status) + '\n';
+        }
+        output_.Report(text, !report.summaryOnly);
+    }
+
+    static void AccumulateReportState(const PeerReport& peer, ReportState& state)
+    {
+        state.failed = state.failed || peer.report.deliveryFailed || peer.report.launchInternalError ||
+                       !peer.failure.empty() || peer.report.status != ReportStatus::CLOSED;
+        state.hasErrors =
+            state.hasErrors ||
+            std::any_of(peer.report.launchReports.begin(), peer.report.launchReports.end(), [](const auto& launch) {
+                return launch.counts.errors != 0 || launch.counts.hazards != 0;
+            });
+        state.truncated = state.truncated || peer.report.resultTruncated;
+        state.analysisIncompleteWithoutNotice =
+            state.analysisIncompleteWithoutNotice ||
+            (peer.report.analysisIncomplete && !peer.report.hasAnalysisNotice && !peer.report.instrumentationFailed);
+        state.instrumentationFailed = state.instrumentationFailed || peer.report.instrumentationFailed;
+    }
+
+    bool AcceptPeers(
+        SessionListener& listener, pid_t child, ipc::DeadlineMs firstDeadline, int timeoutMs, std::string& error)
+    {
+        constexpr int CHILD_STATUS_POLL_MS = 20;
+        constexpr auto waitOptions =
+            static_cast<unsigned>(WEXITED) | static_cast<unsigned>(WNOHANG) | static_cast<unsigned>(WNOWAIT);
+        while (true) {
+            // Do not reap the root while authorizing connections against its PID.
+            siginfo_t info{};
+            if (waitid(P_PID, static_cast<id_t>(child), &info, static_cast<int>(waitOptions)) < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                error = "child exited before injection handshake";
+                return true; // waitpid remains the authority for direct-child exit status.
+            }
+            if (info.si_pid == child) {
+                error = "child exited before injection handshake";
+                return true;
+            }
+            JoinFinishedPeers();
+            const bool ready = anyReady_.load();
+            if (!ready && ipc::MonotonicNowMs() >= firstDeadline) {
+                // A receiver may already have read Ready before the deadline but still be publishing its state.
+                // Drain only the outstanding handshakes; their I/O already has the original deadline.
+                if (HandshakeInProgress()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(CHILD_STATUS_POLL_MS));
+                    continue;
+                }
+                if (anyReady_) {
+                    continue;
+                }
+                error = "no process completed the handshake before the deadline";
+                return true;
+            }
+            const auto pollDeadline = ipc::DeadlineAfterMs(CHILD_STATUS_POLL_MS);
+            AcceptedPeer accepted;
+            if (!listener.Accept(
+                    child, ready ? pollDeadline : std::min(pollDeadline, firstDeadline), accepted, error)) {
+                return false;
+            }
+            if (accepted.connection.Get() >= 0) {
+                StartPeer(std::move(accepted), ready ? ipc::DeadlineAfterMs(timeoutMs) : firstDeadline);
+            }
+        }
+    }
+
+    bool HandshakeInProgress() const
+    {
+        return std::any_of(peers_.begin(), peers_.end(), [](const auto& peer) { return !peer->handshakeDone.load(); });
+    }
+
+    void JoinFinishedPeers()
+    {
+        for (const auto& peer : peers_) {
+            if (peer->finished) {
+                peer->Join();
+            }
+        }
+    }
+
+    void StartPeer(AcceptedPeer accepted, ipc::DeadlineMs deadline)
+    {
+        peers_.push_back(std::make_unique<PeerReport>(accepted.pid));
+        auto& peer = *peers_.back();
+        peer.receiver = std::thread([this, &peer, accepted = std::move(accepted), deadline]() mutable {
+            try {
+                ReceivePeer(peer, std::move(accepted.connection), deadline);
+            } catch (const std::exception& exception) {
+                peer.failure = exception.what();
+            }
+            peer.handshakeDone = true;
+            peer.finished = true;
+        });
+    }
+
+    void ReceivePeer(PeerReport& peer, UniqueFd fd, ipc::DeadlineMs deadline)
+    {
+        ipc::UdsClient client;
+        if (!client.ConfigureAccepted(
+                fd.Release(), sessionId_, static_cast<uint32_t>(peer.pid), deadline, configure_, peer.failure)) {
+            return;
+        }
+        peer.ready = true;
+        anyReady_ = true;
+        peer.handshakeDone = true;
+        ReceiveReport(client, output_, peer.report);
+        if (peer.report.initcheckOrderUncertain) {
+            for (auto& launch : peer.report.launchReports) {
+                ipc::ApplyInitcheckOrderUncertainty(launch);
+            }
+        }
+    }
+
+    void EmitPeer(const PeerReport& peer, bool grouped) const
+    {
+        if (!peer.ready) {
+            return;
+        }
+        const auto& report = peer.report;
+        const std::string pid = std::to_string(peer.pid);
+        if (grouped) {
+            output_.Report(
+                "==================== BEGIN NPU-CHECK REPORT | PID " + pid + " ====================\n", true);
+        }
+        CheckerTerminals terminals;
+        for (const auto& launch : report.launchReports) {
+            if (launch.analysisComplete.has_value() &&
+                !terminals.emplace(std::make_pair(launch.launchId, launch.tool), *launch.analysisComplete).second) {
+                continue;
+            }
+            if (!launch.diagnostics.empty()) {
+                output_.Report(launch.diagnostics, true);
+            }
+        }
+        if (grouped) {
+            output_.Report(
+                "===================== END NPU-CHECK REPORT | PID " + pid + " =====================\n", true);
+        }
+    }
+
+    OutputSink& output_;
+    uint64_t sessionId_;
+    const ipc::ConfigureRequest& configure_;
+    std::atomic<bool> anyReady_{false};
+    bool failed_ = false;
+    std::vector<std::unique_ptr<PeerReport>> peers_;
+};
 
 void KillProcessGroupAndWait(pid_t child)
 {
@@ -774,95 +1338,84 @@ void KillProcessGroupAndWait(pid_t child)
 }
 
 int FinishApplication(
-    const Options& options, OutputSink& output, const ReceivedReport& received, bool handshake, int childStatus,
-    bool childStatusAvailable, ResultSummary& summary)
+    const Options& options, OutputSink& output, const ReportState& report, int childStatus, bool childStatusAvailable,
+    ResultSummary& summary)
 {
-    const int childExit = childStatusAvailable ? ChildExitCode(childStatus) : INFRASTRUCTURE_ERROR_EXIT_CODE;
-
-    // 判定顺序是固定的：先看有没有收到 MORE=0 的末帧，再看是不是被 Error 打断，
-    // 最后才是"连接断了但报告没收全"。
-    if (received.resultComplete.load()) {
-        ASCTOOL_DEBUG(
-            "[UDS] phase=result frames=%llu bytes=%zu truncated=%d has_errors=%d",
-            static_cast<unsigned long long>(received.resultFrames.load()), received.result.size(),
-            static_cast<int>(received.resultTruncated.load()), static_cast<int>(received.resultHasErrors.load()));
-        const bool hideSummary = received.instrumentationFailed.load() && received.summaryOnly.load();
-        output.Report(received.result, !hideSummary);
-        if (received.resultTruncated.load()) {
-            output.Sanitizer("report truncated: the diagnostic buffer reached its size limit", true);
-        }
-        if (received.analysisIncomplete.load() && !received.hasAnalysisNotice.load() &&
-            !received.instrumentationFailed.load()) {
-            output.Sanitizer("analysis incomplete: some device accesses could not be checked", true);
-        }
-    } else if (handshake) {
-        // 报告缺失或截断：已经收到的分片一律丢弃。半份报告看上去和完整报告没有区别，
-        // 输出它等于让用户把"没查到问题"和"没查完"混为一谈。
-        ASCTOOL_DEBUG(
-            "[UDS] phase=result frames=%llu bytes=%zu truncated=unknown has_errors=unknown",
-            static_cast<unsigned long long>(received.resultFrames.load()), received.result.size());
-        output.Detail("result missing or truncated; the partial report was discarded");
+    if (report.truncated) {
+        output.Sanitizer("report truncated: the diagnostic buffer reached its size limit", true);
     }
-
-    summary.truncated = received.resultTruncated.load();
-    summary.instrumentationFailed = received.instrumentationFailed.load();
+    if (report.analysisIncompleteWithoutNotice) {
+        output.Sanitizer("analysis incomplete: some device accesses could not be checked", true);
+    }
+    summary.truncated = report.truncated;
+    summary.instrumentationFailed = report.instrumentationFailed;
     if (options.tools.size() == 1) {
         summary.singleTool = options.tools.front();
     }
     summary.childExit = childStatusAvailable ? FormatChildExit(childStatus) : "unknown";
-    int exitCode = 0;
-    if (!handshake || !received.protocolComplete.load() || !received.resultComplete.load() || !childStatusAvailable) {
-        // 基础设施失败：拿不到可信结论，退 125 与应用自身的退出码区分开。
-        // has_errors 保持 unknown —— 没收到完整 Result 就没有结论可言。
+    if (report.failed || report.instrumentationFailed || !childStatusAvailable) {
         summary.outcome = Outcome::INFRA_FAILED;
-        exitCode = INFRASTRUCTURE_ERROR_EXIT_CODE;
-    } else {
-        summary.hasErrors = received.resultHasErrors.load() ? 1 : 0;
-        // 默认透传应用退出码：检出问题不等于运行失败，是否要让 CI 挂掉由调用方决定。
-        // 只有显式指定 --error-exitcode 时才用它覆盖。
-        exitCode = childExit;
-        if (received.resultHasErrors.load() && options.errorExitCode != 0) {
-            exitCode = options.errorExitCode;
-        }
-        // 检出问题不算 app_failed：检查跑完了、报告也拿到了，结论由 has_errors 承载。
-        summary.outcome = childExit == 0 ? Outcome::FORWARDED : Outcome::APP_FAILED;
-    }
-    summary.exit = exitCode;
-    return exitCode;
-}
-
-} // namespace
-
-int RunApplication(const Options& options, const std::string& libraryPath)
-{
-    // 摘要必须在任何返回路径上都落一次 plog、终端提示也只在这一处统一给出，因此用
-    // RAII 守卫兜住，而不是在每个 return 前手写一遍 —— 后者只要漏掉一处，那条路径
-    // 就既没有落盘记录、用户也得不到任何提示。
-    ResultSummary summary;
-    struct SummaryGuard {
-        const ResultSummary& summary;
-        ~SummaryGuard()
-        {
-            LogResultSummary(summary);
-            const std::string notice = ScreenNotice(summary);
-            if (!notice.empty()) {
-                std::cerr << notice << '\n';
-            }
-        }
-    } summaryGuard{summary};
-
-    std::string sessionDirectory;
-    std::string error;
-    uint64_t sessionId = 0;
-    std::string workDir;
-    std::string udsName;
-    if (!PrepareSession(options, sessionDirectory, sessionId, workDir, udsName, error)) {
         return summary.exit = INFRASTRUCTURE_ERROR_EXIT_CODE;
     }
-    const std::string& logPath = options.logFile;
-    OutputSink output(logPath);
-    if (!output.Good()) {
-        LogInfraDetail("cannot open '" + logPath + "' for writing");
+    summary.hasErrors = report.hasErrors ? 1 : 0;
+    summary.outcome = report.launchAnalysisIncomplete ? Outcome::CHECK_INCOMPLETE : Outcome::FORWARDED;
+    return summary.exit = 0;
+}
+
+bool WaitForChild(pid_t child, OutputSink& output, int& childStatus)
+{
+    while (waitpid(child, &childStatus, 0) < 0) {
+        if (errno != EINTR) {
+            output.Detail(std::string("waitpid: ") + std::strerror(errno));
+            return false;
+        }
+    }
+    return true;
+}
+
+struct Session {
+    ~Session()
+    {
+        // Delete only the private mkdtemp directory. A caller-supplied --work-dir belongs to the caller.
+        if (!directory.empty()) {
+            boost::system::error_code error;
+            boost::filesystem::remove_all(directory, error);
+        }
+    }
+
+    std::string directory;
+    uint64_t id = 0;
+    std::string workDir;
+    std::string udsName;
+};
+
+struct SummaryGuard {
+    const ResultSummary& summary;
+    ~SummaryGuard()
+    {
+        LogResultSummary(summary);
+        const std::string notice = ScreenNotice(summary);
+        if (!notice.empty()) {
+            std::cerr << notice << '\n';
+        }
+    }
+};
+
+int CollectApplication(
+    const Options& options, OutputSink& output, SessionListener& listener, uint64_t sessionId,
+    SignalBlocker& signalBlocker, UniqueFd consoleRead, pid_t child, ipc::DeadlineMs handshakeDeadline,
+    ResultSummary& summary)
+{
+    std::string error;
+    SignalForwarder signalForwarder(child, error);
+    if (!signalForwarder.Good()) {
+        output.Detail(error);
+        KillProcessGroupAndWait(child);
+        return summary.exit = INFRASTRUCTURE_ERROR_EXIT_CODE;
+    }
+    if (!signalBlocker.Restore(error)) {
+        output.Detail(error);
+        KillProcessGroupAndWait(child);
         return summary.exit = INFRASTRUCTURE_ERROR_EXIT_CODE;
     }
 
@@ -872,8 +1425,29 @@ int RunApplication(const Options& options, const std::string& libraryPath)
         toolNames += (toolNames.empty() ? "" : ",");
         toolNames += npucheck::ipc::ToolName(toolId);
     }
-    ASCTOOL_DEBUG("[INJECTION] library=%s result=resolved", libraryPath.c_str());
 
+    ASCTOOL_DEBUG(
+        "[CLI] session=%llu tools=%s app_pid=%d app_pgid=%d", static_cast<unsigned long long>(sessionId),
+        toolNames.c_str(), static_cast<int>(child), static_cast<int>(child));
+    std::atomic<bool> childExited{false};
+    std::thread consoleReader(
+        [&output, &childExited, fd = std::move(consoleRead)] { ReadConsole(output, childExited, fd); });
+
+    SessionReports reports(output, sessionId, configure);
+    reports.Collect(listener, child, handshakeDeadline, options.handshakeTimeoutMs);
+    int childStatus = 0;
+    const bool childStatusAvailable = WaitForChild(child, output, childStatus);
+    childExited = true;
+    consoleReader.join();
+    return FinishApplication(options, output, reports.Emit(child), childStatus, childStatusAvailable, summary);
+}
+
+int LaunchApplication(
+    const Options& options, const std::string& libraryPath, const Session& session, SessionListener& listener,
+    OutputSink& output, ResultSummary& summary)
+{
+    ASCTOOL_DEBUG("[INJECTION] library=%s result=resolved", libraryPath.c_str());
+    std::string error;
     int consolePipe[2] = {-1, -1};
     if (pipe2(consolePipe, O_CLOEXEC) != 0) {
         output.Detail(std::string("pipe2: ") + std::strerror(errno));
@@ -900,7 +1474,10 @@ int RunApplication(const Options& options, const std::string& libraryPath)
         return summary.exit = INFRASTRUCTURE_ERROR_EXIT_CODE;
     }
     if (child == 0) {
-        ExecApplication(options, libraryPath, udsName, sessionId, workDir, signalBlocker, consoleRead, consoleWrite);
+        listener.Close();
+        ExecApplication(
+            options, libraryPath, session.udsName, session.id, session.workDir, signalBlocker, consoleRead,
+            consoleWrite);
     }
     consoleWrite.Reset();
     if (setpgid(child, child) != 0 && errno != EACCES && errno != ESRCH) {
@@ -909,62 +1486,33 @@ int RunApplication(const Options& options, const std::string& libraryPath)
         (void)waitpid(child, nullptr, 0);
         return summary.exit = INFRASTRUCTURE_ERROR_EXIT_CODE;
     }
-    SignalForwarder signalForwarder(child, error);
-    if (!signalForwarder.Good()) {
-        output.Detail(error);
-        KillProcessGroupAndWait(child);
+    return CollectApplication(
+        options, output, listener, session.id, signalBlocker, std::move(consoleRead), child, handshakeDeadline,
+        summary);
+}
+
+} // namespace
+
+int RunApplication(const Options& options, const std::string& libraryPath)
+{
+    ResultSummary summary;
+    const SummaryGuard guard{summary};
+    Session session;
+    std::string error;
+    if (!PrepareSession(options, session.directory, session.id, session.workDir, session.udsName, error)) {
         return summary.exit = INFRASTRUCTURE_ERROR_EXIT_CODE;
     }
-    if (!signalBlocker.Restore(error)) {
-        output.Detail(error);
-        KillProcessGroupAndWait(child);
+    OutputSink output(options.logFile);
+    if (!output.Good()) {
+        LogInfraDetail("cannot open '" + options.logFile + "' for writing");
         return summary.exit = INFRASTRUCTURE_ERROR_EXIT_CODE;
     }
-
-    ASCTOOL_DEBUG(
-        "[CLI] session=%llu tools=%s app_pid=%d app_pgid=%d", static_cast<unsigned long long>(sessionId),
-        toolNames.c_str(), static_cast<int>(child), static_cast<int>(child));
-    std::atomic<bool> childExited{false};
-    std::thread consoleReader(
-        [&output, &childExited, fd = std::move(consoleRead)] { ReadConsole(output, childExited, fd); });
-
-    ipc::UdsClient client;
-    const bool handshake = client.ConnectAndConfigure(
-        udsName, sessionId, static_cast<uint32_t>(child), handshakeDeadline, configure, error);
-    ReceivedReport received(handshake);
-    std::thread receiver;
-    if (handshake) {
-        receiver = std::thread(
-            [&client, &childExited, &output, &received] { ReceiveReport(client, childExited, output, received); });
-    } else {
-        received.protocolComplete = false;
-        ASCTOOL_DEBUG("[UDS] phase=handshake result=failed");
-        output.Detail("handshake=missing reason=\"" + error + "\"");
+    SessionListener listener;
+    if (!listener.Open(session.udsName, error)) {
+        output.Detail(error);
+        return summary.exit = INFRASTRUCTURE_ERROR_EXIT_CODE;
     }
-
-    int childStatus = 0;
-    bool childStatusAvailable = true;
-    while (waitpid(child, &childStatus, 0) < 0) {
-        if (errno != EINTR) {
-            output.Detail(std::string("waitpid: ") + std::strerror(errno));
-            childStatusAvailable = false;
-            break;
-        }
-    }
-    childExited = true;
-    consoleReader.join();
-    if (receiver.joinable()) {
-        receiver.join();
-    }
-    const int exitCode =
-        FinishApplication(options, output, received, handshake, childStatus, childStatusAvailable, summary);
-
-    // 只删自己 mkdtemp 出来的会话目录。--work-dir 指定的目录是用户的，即便本次的
-    // probe 缓存就落在里面，也一律不碰 —— 递归删一个用户给的路径
-    // 是不可逆的，代价远大于留下几个文件。
-    boost::system::error_code cleanupError;
-    boost::filesystem::remove_all(sessionDirectory, cleanupError);
-    return exitCode;
+    return LaunchApplication(options, libraryPath, session, listener, output, summary);
 }
 
 } // namespace npucheck

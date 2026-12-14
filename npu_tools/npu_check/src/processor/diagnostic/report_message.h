@@ -11,6 +11,8 @@
 #ifndef NPU_TOOLS_NPU_CHECK_SRC_PROCESSOR_DIAGNOSTIC_REPORT_MESSAGE_H
 #define NPU_TOOLS_NPU_CHECK_SRC_PROCESSOR_DIAGNOSTIC_REPORT_MESSAGE_H
 
+#include "report_counts.h"
+
 #include "acl_san/aclsan_cbdata_device.h"
 #include "acl_san/aclsan_ub_layout.h"
 #include "acl_san/aclsan_cbdata_launch.h"
@@ -64,14 +66,6 @@ struct PhysicalSpaceKey {
 
 inline constexpr std::size_t kNpuCheckReportStackMax = 8;
 inline constexpr std::size_t kNpuCheckReportFrameMax = 16;
-
-enum class ReportTool {
-    MEMCHECK = 1,
-    INITCHECK = 2,
-    RACECHECK = 3,
-    SYNCCHECK = 4,
-    SOCCHECK = 5,
-};
 
 enum class ReportSeverity {
     INFO = 1,

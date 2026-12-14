@@ -1120,7 +1120,9 @@ void TestLaunchCallbackData()
     aclsan::RecordTraceBinaryFunctionLookup(binary, function, "mix_kernel");
 
     assert(aclrtLaunchKernelWithHostArgsHook(function, 8, stream, nullptr, nullptr, 0, nullptr, 0) == ACL_SUCCESS);
-    assert(g_callbackCapture.calls == 2);
+    assert(g_callbackCapture.calls == 3);
+    assert(g_callbackOrder.front().first == ACLSAN_CB_DOMAIN_ERROR);
+    assert(g_callbackOrder[1].second == ACLSAN_CBID_LAUNCH_KERNEL_BEFORE);
     assert(g_callbackCapture.domain == ACLSAN_CB_DOMAIN_LAUNCH);
     assert(g_callbackCapture.callbackId == ACLSAN_CBID_LAUNCH_KERNEL);
     CheckCommonData(g_callbackCapture.launch.common, sizeof(AclsanLaunchData), "aclrtLaunchKernelWithHostArgs");
@@ -1512,7 +1514,8 @@ TEST_P(AclsanLaunchBeforeFailure, CallbackResultDoesNotBlockLaunch)
 
     EXPECT_EQ(result, ACL_SUCCESS);
     EXPECT_EQ(originalCalls, 1U);
-    ASSERT_EQ(g_callbackCapture.calls, 1U);
+    ASSERT_EQ(g_callbackCapture.calls, 2U);
+    EXPECT_EQ(g_callbackOrder.front().first, ACLSAN_CB_DOMAIN_ERROR);
     EXPECT_EQ(g_callbackCapture.callbackId, ACLSAN_CBID_LAUNCH_KERNEL);
     EXPECT_EQ(g_callbackCapture.launch.common.result, ACL_SUCCESS);
 }
@@ -1874,13 +1877,14 @@ TEST(AclsanLoadedImageResources, AllocationPrecedesLaunchEvents)
     ASSERT_TRUE(LoadInstrumentedImage(binary, function));
 
     ASSERT_EQ(aclrtLaunchKernelWithHostArgsHook(function, 8, stream, nullptr, nullptr, 0, nullptr, 0), ACL_SUCCESS);
-    ASSERT_EQ(g_callbackOrder.size(), 4U);
-    EXPECT_EQ(g_callbackOrder[0].second, ACLSAN_CBID_LAUNCH_KERNEL_BEFORE);
-    EXPECT_EQ(g_callbackOrder[1].first, ACLSAN_CB_DOMAIN_RESOURCE);
-    EXPECT_EQ(g_callbackOrder[1].second, ACLSAN_CBID_RESOURCE_MEMORY_ALLOC);
+    ASSERT_EQ(g_callbackOrder.size(), 5U);
+    EXPECT_EQ(g_callbackOrder[0].first, ACLSAN_CB_DOMAIN_ERROR);
+    EXPECT_EQ(g_callbackOrder[1].second, ACLSAN_CBID_LAUNCH_KERNEL_BEFORE);
     EXPECT_EQ(g_callbackOrder[2].first, ACLSAN_CB_DOMAIN_RESOURCE);
     EXPECT_EQ(g_callbackOrder[2].second, ACLSAN_CBID_RESOURCE_MEMORY_ALLOC);
-    EXPECT_EQ(g_callbackOrder[3].second, ACLSAN_CBID_LAUNCH_KERNEL);
+    EXPECT_EQ(g_callbackOrder[3].first, ACLSAN_CB_DOMAIN_RESOURCE);
+    EXPECT_EQ(g_callbackOrder[3].second, ACLSAN_CBID_RESOURCE_MEMORY_ALLOC);
+    EXPECT_EQ(g_callbackOrder[4].second, ACLSAN_CBID_LAUNCH_KERNEL);
     const auto firstIds = ResourceIds();
     ASSERT_EQ(firstIds.size(), 2U);
     EXPECT_EQ(g_resourceEvents[0].ptr, Address(kLoadedImageBase + 0x1000U));
@@ -1901,9 +1905,10 @@ TEST(AclsanLoadedImageResources, AllocationPrecedesLaunchEvents)
     // 重复 launch 只增加在途计数，不重复登记。
     ASSERT_EQ(aclrtLaunchKernelWithHostArgsHook(function, 8, stream, nullptr, nullptr, 0, nullptr, 0), ACL_SUCCESS);
     EXPECT_EQ(ResourceIds(), firstIds);
-    ASSERT_EQ(g_callbackOrder.size(), 6U);
-    EXPECT_EQ(g_callbackOrder[4].second, ACLSAN_CBID_LAUNCH_KERNEL_BEFORE);
-    EXPECT_EQ(g_callbackOrder[5].second, ACLSAN_CBID_LAUNCH_KERNEL);
+    ASSERT_EQ(g_callbackOrder.size(), 8U);
+    EXPECT_EQ(g_callbackOrder[5].first, ACLSAN_CB_DOMAIN_ERROR);
+    EXPECT_EQ(g_callbackOrder[6].second, ACLSAN_CBID_LAUNCH_KERNEL_BEFORE);
+    EXPECT_EQ(g_callbackOrder[7].second, ACLSAN_CBID_LAUNCH_KERNEL);
     aclsan::ResetTraceRuntimeState();
 }
 

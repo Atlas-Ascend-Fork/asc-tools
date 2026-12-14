@@ -18,6 +18,7 @@
 #include <cstring>
 #include <optional>
 #include <string>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <thread>
@@ -154,6 +155,38 @@ TEST(UdsServerTest, AcceptsNumericEnvironmentBoundariesAndLeadingZeros)
     }
 }
 
+int ListenForTestClient(const std::string& name, std::string& error)
+{
+    sockaddr_un address{};
+    socklen_t length = 0;
+    if (!BuildAbstractAddress(name, address, length, error)) {
+        return -1;
+    }
+    const int listener = CreateSeqpacketSocket(error);
+    if (listener < 0) {
+        return -1;
+    }
+    if (bind(listener, reinterpret_cast<const sockaddr*>(&address), length) != 0 || listen(listener, 1) != 0) {
+        close(listener);
+        error = "cannot start test listener";
+        return -1;
+    }
+    return listener;
+}
+
+int AcceptTestClient(int listener, DeadlineMs deadline, std::string& error)
+{
+    if (WaitFor(listener, POLLIN, deadline, error) != IoStatus::OK) {
+        return -1;
+    }
+    constexpr auto acceptFlags = static_cast<unsigned>(SOCK_NONBLOCK) | static_cast<unsigned>(SOCK_CLOEXEC);
+    const int fd = accept4(listener, nullptr, nullptr, static_cast<int>(acceptFlags));
+    if (fd < 0) {
+        error = "cannot accept test connection";
+    }
+    return fd;
+}
+
 bool SendClientFrame(
     int fd, MessageType type, uint64_t sessionId, uint64_t sequence, std::vector<uint8_t> payload, std::string& error)
 {
@@ -170,33 +203,12 @@ bool SendClientFrame(
 //
 // 这里刻意不给默认实参：std::thread 会把函数退化成函数指针，而默认实参属于声明、不属于
 // 函数类型，因此通过指针调用时不会被填充，少传一个参数是编译错误而不是"取默认值"。
-void RunClient(const std::string& udsName, uint64_t sessionId, ClientResult& result, bool sendMustIgnoreFrame)
+void RunClient(int listener, uint64_t sessionId, ClientResult& result, bool sendMustIgnoreFrame)
 {
-    sockaddr_un address{};
-    socklen_t addrLen = 0;
-    if (!BuildAbstractAddress(udsName, address, addrLen, result.error)) {
-        return;
-    }
-
-    // 抽象地址不落文件系统，没法用"文件是否存在"来等 Server 就绪，只能重试 connect。
-    // Server 还没 bind 或还没 listen 时都表现为 ECONNREFUSED。
     const DeadlineMs deadline = DeadlineAfterMs(2000);
-    int fd = -1;
-    while (true) {
-        fd = CreateSeqpacketSocket(result.error);
-        if (fd < 0) {
-            return;
-        }
-        if (connect(fd, reinterpret_cast<const sockaddr*>(&address), addrLen) == 0) {
-            break;
-        }
-        (void)close(fd);
-        fd = -1;
-        if (MonotonicNowMs() >= deadline) {
-            result.error = "client connect timed out";
-            return;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const int fd = AcceptTestClient(listener, deadline, result.error);
+    if (fd < 0) {
+        return;
     }
 
     // 发送方向的序号严格自增，被跳过的帧同样占一个序号。
@@ -239,31 +251,12 @@ void RunClient(const std::string& udsName, uint64_t sessionId, ClientResult& res
 }
 
 // 走完握手后持续收帧，直到拿到 MORE=0 的 Result 末帧为止，把整个分片序列原样留下。
-void RunResultClient(const std::string& udsName, uint64_t sessionId, ResultClientResult& result)
+void RunResultClient(int listener, uint64_t sessionId, ResultClientResult& result)
 {
-    sockaddr_un address{};
-    socklen_t addrLen = 0;
-    if (!BuildAbstractAddress(udsName, address, addrLen, result.error)) {
-        return;
-    }
-
     const DeadlineMs deadline = DeadlineAfterMs(5000);
-    int fd = -1;
-    while (true) {
-        fd = CreateSeqpacketSocket(result.error);
-        if (fd < 0) {
-            return;
-        }
-        if (connect(fd, reinterpret_cast<const sockaddr*>(&address), addrLen) == 0) {
-            break;
-        }
-        (void)close(fd);
-        fd = -1;
-        if (MonotonicNowMs() >= deadline) {
-            result.error = "client connect timed out";
-            return;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const int fd = AcceptTestClient(listener, deadline, result.error);
+    if (fd < 0) {
+        return;
     }
 
     uint64_t sequence = 1;
@@ -288,7 +281,7 @@ void RunResultClient(const std::string& udsName, uint64_t sessionId, ResultClien
             break;
         }
         result.frames.push_back(frame);
-        if (frame.type == MessageType::RESULT && (frame.flags & FLAG_MORE) == 0) {
+        if (frame.type == MessageType::SESSION_STATS && (frame.flags & FLAG_MORE) == 0) {
             break;
         }
     }
@@ -296,7 +289,7 @@ void RunResultClient(const std::string& udsName, uint64_t sessionId, ResultClien
 }
 
 // Result 必须按 MAX_PAYLOAD_SIZE 切片，除末帧外都置 MORE，结论位只出现在末帧上。
-TEST(UdsServerTest, FragmentsResultAcrossFramesAndFlagsOnlyTheLastOne)
+TEST(UdsServerTest, FragmentsSessionStatsAndFlagsOnlyTheLastFrame)
 {
     constexpr uint64_t SESSION_ID = 90212;
     const std::string udsName = "@npu_check_uds_result_test_" + std::to_string(static_cast<uint64_t>(getpid()));
@@ -309,7 +302,10 @@ TEST(UdsServerTest, FragmentsResultAcrossFramesAndFlagsOnlyTheLastOne)
     const std::string report(MAX_PAYLOAD_SIZE * 2 + 17, 'r');
 
     ResultClientResult clientResult{};
-    std::thread client(RunResultClient, udsName, SESSION_ID, std::ref(clientResult));
+    std::string listenError;
+    const int listener = ListenForTestClient(udsName, listenError);
+    ASSERT_GE(listener, 0) << listenError;
+    std::thread client(RunResultClient, listener, SESSION_ID, std::ref(clientResult));
 
     npucheck::ipc::UdsServer server;
     ConfigureRequest config{};
@@ -322,9 +318,10 @@ TEST(UdsServerTest, FragmentsResultAcrossFramesAndFlagsOnlyTheLastOne)
         status.hasErrors = true;
         status.analysisComplete = false;
         status.instrumentationFailed = true;
-        resultSucceeded = server.SendResult(report, status, serverError);
+        resultSucceeded = server.SendSessionStats(report, status, serverError);
     }
     client.join();
+    close(listener);
     server.Shutdown();
 
     ASSERT_TRUE(handshakeSucceeded) << serverError;
@@ -336,7 +333,7 @@ TEST(UdsServerTest, FragmentsResultAcrossFramesAndFlagsOnlyTheLastOne)
     std::string received;
     for (size_t index = 0; index < clientResult.frames.size(); ++index) {
         const Frame& frame = clientResult.frames[index];
-        EXPECT_EQ(frame.type, MessageType::RESULT);
+        EXPECT_EQ(frame.type, MessageType::SESSION_STATS);
         // Ready 占用了序号 2，Result 从 3 开始严格递增。
         EXPECT_EQ(frame.sequence, index + 3);
         const bool isLast = index + 1 == clientResult.frames.size();
@@ -351,8 +348,8 @@ TEST(UdsServerTest, FragmentsResultAcrossFramesAndFlagsOnlyTheLastOne)
     EXPECT_EQ(received, report);
 }
 
-// 没有任何诊断时也必须发出一个空的末帧：接收端据此区分"检查完成、无问题"与"报告丢失"。
-TEST(UdsServerTest, SendsOneEmptyFrameForAnEmptyResult)
+// Empty optional statistics still use a single frame when explicitly sent.
+TEST(UdsServerTest, SendsOneEmptySessionStatsFrame)
 {
     constexpr uint64_t SESSION_ID = 90213;
     const std::string udsName = "@npu_check_uds_empty_result_test_" + std::to_string(static_cast<uint64_t>(getpid()));
@@ -362,7 +359,10 @@ TEST(UdsServerTest, SendsOneEmptyFrameForAnEmptyResult)
     ScopedEnvironmentVariable timeoutEnvironment(HANDSHAKE_TIMEOUT_ENV, "5000");
 
     ResultClientResult clientResult{};
-    std::thread client(RunResultClient, udsName, SESSION_ID, std::ref(clientResult));
+    std::string listenError;
+    const int listener = ListenForTestClient(udsName, listenError);
+    ASSERT_GE(listener, 0) << listenError;
+    std::thread client(RunResultClient, listener, SESSION_ID, std::ref(clientResult));
 
     npucheck::ipc::UdsServer server;
     ConfigureRequest config{};
@@ -371,16 +371,17 @@ TEST(UdsServerTest, SendsOneEmptyFrameForAnEmptyResult)
     const bool readySucceeded = handshakeSucceeded && server.SendReady(serverError);
     bool resultSucceeded = false;
     if (readySucceeded) {
-        resultSucceeded = server.SendResult({}, {}, serverError);
+        resultSucceeded = server.SendSessionStats({}, {}, serverError);
     }
     client.join();
+    close(listener);
     server.Shutdown();
 
     ASSERT_TRUE(handshakeSucceeded) << serverError;
     ASSERT_TRUE(resultSucceeded) << serverError;
     ASSERT_TRUE(clientResult.error.empty()) << clientResult.error;
     ASSERT_EQ(clientResult.frames.size(), 1U);
-    EXPECT_EQ(clientResult.frames[0].type, MessageType::RESULT);
+    EXPECT_EQ(clientResult.frames[0].type, MessageType::SESSION_STATS);
     EXPECT_EQ(clientResult.frames[0].flags, 0U);
     EXPECT_TRUE(clientResult.frames[0].payload.empty());
 }
@@ -396,7 +397,10 @@ TEST(UdsServerTest, SendsFlowErrorSynchronouslyAfterReady)
     ScopedEnvironmentVariable timeoutEnvironment(HANDSHAKE_TIMEOUT_ENV, "2000");
 
     ClientResult clientResult{};
-    std::thread client(RunClient, udsName, SESSION_ID, std::ref(clientResult), false);
+    std::string listenError;
+    const int listener = ListenForTestClient(udsName, listenError);
+    ASSERT_GE(listener, 0) << listenError;
+    std::thread client(RunClient, listener, SESSION_ID, std::ref(clientResult), false);
 
     npucheck::ipc::UdsServer server;
     ConfigureRequest config{};
@@ -407,6 +411,7 @@ TEST(UdsServerTest, SendsFlowErrorSynchronouslyAfterReady)
         server.SendError(ErrorDomain::INTERNAL, error_code::REPORT_UNAVAILABLE, "callback processing failed");
     }
     client.join();
+    close(listener);
     server.Shutdown();
 
     ASSERT_TRUE(handshakeSucceeded) << serverError;
@@ -443,7 +448,10 @@ TEST(UdsServerTest, SkipsMustIgnoreFramesWithoutBreakingSequence)
     ScopedEnvironmentVariable timeoutEnvironment(HANDSHAKE_TIMEOUT_ENV, "2000");
 
     ClientResult clientResult{};
-    std::thread client(RunClient, udsName, SESSION_ID, std::ref(clientResult), true);
+    std::string listenError;
+    const int listener = ListenForTestClient(udsName, listenError);
+    ASSERT_GE(listener, 0) << listenError;
+    std::thread client(RunClient, listener, SESSION_ID, std::ref(clientResult), true);
 
     npucheck::ipc::UdsServer server;
     ConfigureRequest config{};
@@ -454,6 +462,7 @@ TEST(UdsServerTest, SkipsMustIgnoreFramesWithoutBreakingSequence)
         server.SendError(ErrorDomain::INTERNAL, error_code::REPORT_UNAVAILABLE, "callback processing failed");
     }
     client.join();
+    close(listener);
     server.Shutdown();
 
     // 跳过那一帧之后，CONFIGURE 仍应被正常接收并解出，握手照常完成。

@@ -15,6 +15,7 @@
 
 namespace npucheck::detail {
 
+Summaries CountReportRecords(const std::vector<ReportRecord>& records);
 void AppendReportSummaries(const std::vector<ReportRecord>& records, std::string* out);
 
 } // namespace npucheck::detail

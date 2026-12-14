@@ -27,6 +27,7 @@ public:
     std::string Summary() const override { return ledger_->Summary(); }
     bool HasErrors() const override { return ledger_->HasErrors(); }
     bool AnalysisComplete() const override { return ledger_->AnalysisComplete(); }
+    bool TakeLaunchIncomplete(uint64_t) override { return ledger_->LastOperatorIncomplete(); }
     void OnKernelLaunch(uint64_t id, const LaunchTopology& topology, void* stream = nullptr)
     {
         ledger_->OnKernelLaunch(id, topology, stream);

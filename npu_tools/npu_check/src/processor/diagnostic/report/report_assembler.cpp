@@ -25,9 +25,11 @@ ReportAssemblyResult AssembleReport(CheckerReport& report)
             ReportAssemblyResult result;
             if constexpr (std::is_same_v<std::decay_t<decltype(typed)>, NpuCheckRacecheckReport>) {
                 result.reportId = typed.reportId;
+                result.launchId = typed.launchId;
             } else {
                 PopulateDeviceCallStack(typed);
                 result.reportId = typed.common.reportId;
+                result.launchId = typed.common.exec.launchId;
             }
             result.status = detail::NormalizeReport(NpuCheckReportRecord::From(typed), &result.record);
             if (result.status != ReportRenderStatus::SUCCESS) {

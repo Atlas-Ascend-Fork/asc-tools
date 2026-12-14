@@ -9,11 +9,13 @@
  */
 
 #include "ipc/uds_server.h"
+#include "npu_tool_log.h"
 
 #include "uds_transport.h"
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -86,91 +88,49 @@ bool UdsServer::LoadEnvironment(std::string& error)
     return true;
 }
 
-bool UdsServer::CreateListener(std::string& error)
+bool UdsServer::CheckCliCredentials(int fd) const
 {
-    sockaddr_un address{};
-    socklen_t addrLen = 0;
-    if (!npucheck::ipc::BuildAbstractAddress(udsName_, address, addrLen, error)) {
-        return false;
-    }
-    listenFd_ = npucheck::ipc::CreateSeqpacketSocket(error);
-    if (listenFd_ < 0) {
-        return false;
-    }
-    // 抽象命名空间下没有 socket 文件，因此既不需要事先 unlink，也不需要收尾时清理：
-    // 地址在最后一个引用它的 fd 关闭时由内核自动回收，进程被 SIGKILL 也不会残留。
-    if (bind(listenFd_, reinterpret_cast<const sockaddr*>(&address), addrLen) != 0) {
-        // EADDRINUSE 说明同一会话中已有另一个进程绑定了这个地址（例如多进程作业里
-        // 的第二个进程也继承了环境变量并加载了注入库）。调用方据此打印诊断后放行，
-        // 让应用不做检查地正常运行。这条互斥是"地址唯一"免费提供的。
-        error = ErrnoMessage("bind");
-        return false;
-    }
-    // backlog 不能是 1。抽象地址没有文件系统权限位，同一 network namespace 内任何进程
-    // 都能发起 connect；backlog 为 1 时，一个抢先建立的连接就会让真正的 CLI 一直拿到
-    // EAGAIN 直到超时。取 8 留出余量，配合下面的循环 accept 一起用。
-    if (listen(listenFd_, LISTEN_BACKLOG) != 0) {
-        error = ErrnoMessage("listen");
-        return false;
-    }
-    return true;
+    ucred peer{};
+    socklen_t size = sizeof(peer);
+    return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 && size == sizeof(peer) && peer.uid == getuid() &&
+           peer.pid > 0 && static_cast<uint32_t>(peer.pid) == expectedCliPid_;
 }
 
-bool UdsServer::AcceptClient(std::string& error)
+bool UdsServer::ConnectToCli(std::string& error)
 {
-    // 握手阶段的绝对截止时刻。注意这个 deadline 从这里一直用到 Ready 发出为止，
-    // 而不是每一步各给一份完整超时。
-    const npucheck::ipc::DeadlineMs deadline = npucheck::ipc::DeadlineAfterMs(handshakeTimeoutMs_);
-
-    // 去掉文件系统这一层之后，SO_PEERCRED 是唯一的身份闸门，因此必须能容忍并丢弃
-    // 无关连接：任何 UID 都可以连上来，但只有 pid/uid 都对得上的那个才是本次会话的
-    // CLI。取到不合格的连接就关掉继续 accept，不能就此判定会话失败 —— 否则外部进程
-    // 随便连一下就能让检查失败。
-    while (true) {
-        const npucheck::ipc::IoStatus waited = npucheck::ipc::WaitFor(listenFd_, POLLIN, deadline, error);
-        if (waited != npucheck::ipc::IoStatus::OK) {
-            if (waited == npucheck::ipc::IoStatus::TIMEOUT) {
-                error = "timed out waiting for the npu_check client";
-            }
-            return false;
-        }
-
-        int candidate = -1;
-        do {
-            candidate = accept4(listenFd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
-        } while (candidate < 0 && errno == EINTR);
-        if (candidate < 0) {
-            // poll 报告可读后 accept4 仍可能返回 EAGAIN（连接被对端撤回，或被别的线程
-            // 抢走），回等待循环即可。
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                continue;
-            }
-            error = ErrnoMessage("accept4");
-            return false;
-        }
-
-        // SO_PEERCRED 必须在 accept4 返回的连接 fd 上取。在监听 fd 上取到的是本进程
-        // 自己的凭据，校验会永远通过，等于没有这道闸门。
-        ucred peer{};
-        socklen_t peerSize = sizeof(peer);
-        if (getsockopt(candidate, SOL_SOCKET, SO_PEERCRED, &peer, &peerSize) != 0) {
-            (void)close(candidate);
-            continue;
-        }
-        if (peer.uid != getuid() || static_cast<uint32_t>(peer.pid) != expectedCliPid_) {
-            (void)close(candidate);
-            continue;
-        }
-
-        clientFd_ = candidate;
-        // 取得合法连接后立刻关闭监听 fd，杜绝第二个连接。
-        if (listenFd_ >= 0) {
-            (void)close(listenFd_);
-            listenFd_ = -1;
-        }
-        handshakeDeadline_ = deadline;
-        return true;
+    constexpr int CONNECT_RETRY_MS = 20;
+    sockaddr_un address{};
+    socklen_t size = 0;
+    if (!BuildAbstractAddress(udsName_, address, size, error)) {
+        return false;
     }
+    handshakeDeadline_ = DeadlineAfterMs(handshakeTimeoutMs_);
+    do {
+        clientFd_ = CreateSeqpacketSocket(error);
+        if (clientFd_ < 0) {
+            return false;
+        }
+        if (connect(clientFd_, reinterpret_cast<const sockaddr*>(&address), size) == 0) {
+            if (CheckCliCredentials(clientFd_)) {
+                return true;
+            }
+            error = "UDS listener credentials do not match the npu_check client";
+            break;
+        }
+        const int reason = errno;
+        error = ErrnoMessage("connect to npu_check listener");
+        CloseDescriptors();
+        if (reason != EINTR && reason != EAGAIN) {
+            return false;
+        }
+        const DeadlineMs remaining = handshakeDeadline_ - MonotonicNowMs();
+        if (remaining <= 0) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min<DeadlineMs>(remaining, CONNECT_RETRY_MS)));
+    } while (MonotonicNowMs() < handshakeDeadline_);
+    CloseDescriptors();
+    return false;
 }
 
 bool UdsServer::ReceiveChecked(
@@ -211,7 +171,7 @@ bool UdsServer::ReceiveChecked(
 
 bool UdsServer::ExchangeHandshake(npucheck::ipc::ConfigureRequest& configure, std::string& error)
 {
-    // 握手的每一步都复用 AcceptClient 算出的同一个绝对 deadline。
+    // 握手的每一步都复用建连时算出的同一个绝对 deadline。
     npucheck::ipc::Frame helloFrame{};
     if (!ReceiveChecked(helloFrame, npucheck::ipc::MessageType::CLIENT_HELLO, handshakeDeadline_, error)) {
         return false;
@@ -248,11 +208,10 @@ bool UdsServer::ExchangeHandshake(npucheck::ipc::ConfigureRequest& configure, st
 
 bool UdsServer::StartAndHandshake(npucheck::ipc::ConfigureRequest& configure, std::string& error)
 {
-    if (!LoadEnvironment(error) || !CreateListener(error) || !AcceptClient(error) ||
-        !ExchangeHandshake(configure, error)) {
+    if (!LoadEnvironment(error)) {
         return false;
     }
-    return true;
+    return ConnectToCli(error) && ExchangeHandshake(configure, error);
 }
 
 bool UdsServer::SendSynchronous(
@@ -263,16 +222,20 @@ bool UdsServer::SendSynchronous(
         std::lock_guard<std::mutex> sendLock(sendMutex_);
         npucheck::ipc::Frame frame{};
         frame.type = type;
+        frame.minor = npucheck::ipc::PROTOCOL_MINOR;
         frame.flags = flags;
         frame.sessionId = sessionId_;
-        frame.sequence = sendSequence_++;
+        frame.sequence = sendSequence_;
         frame.payload = payload;
         if (npucheck::ipc::SendFrame(clientFd_, frame, deadline, error) == npucheck::ipc::IoStatus::OK) {
+            ++sendSequence_;
             return true;
         }
     }
-    std::lock_guard<std::mutex> lock(queueMutex_);
-    transportComplete_ = false;
+    if (type != MessageType::LAUNCH_REPORT) {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        transportComplete_ = false;
+    }
     return false;
 }
 
@@ -282,7 +245,7 @@ bool UdsServer::SendReady(std::string& error)
     if (!SendSynchronous(npucheck::ipc::MessageType::READY, {}, 0, handshakeDeadline_, error)) {
         return false;
     }
-    // Ready 已发出，握手 deadline 到此结束；后续结果发送改用独立的上限。
+    // The handshake deadline ends at Ready.
     StartPublisher();
     return true;
 }
@@ -311,10 +274,37 @@ bool UdsServer::Publish(npucheck::ipc::MessageType type, const std::string& mess
             ++droppedMessages_;
             return false;
         }
-        queue_.push_back({type, std::move(payload)});
+        queue_.push_back({type, std::move(payload), {}, 0});
     }
     queueReady_.notify_one();
     return true;
+}
+
+uint64_t UdsServer::PublishLaunchReport(std::string report, uint16_t flags)
+{
+    uint64_t ticket = 0;
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        if (clientFd_ < 0 || closing_ || !transportComplete_ ||
+            report.size() > MAX_QUEUED_LAUNCH_REPORT_BYTES - queuedLaunchReportBytes_) {
+            ASCTOOL_ERROR("failed to enqueue a checker report");
+            return 0;
+        }
+        queue_.push_back({MessageType::LAUNCH_REPORT, {}, std::move(report), flags});
+        ticket = ++queuedLaunchReportTicket_;
+        queue_.back().launchReportTicket = ticket;
+        queuedLaunchReportBytes_ += queue_.back().report.size();
+    }
+    queueReady_.notify_one();
+    return ticket;
+}
+
+bool UdsServer::WaitForLaunchReportWrites(uint64_t ticket)
+{
+    std::unique_lock<std::mutex> lock(queueMutex_);
+    launchReportWritten_.wait(
+        lock, [this, ticket] { return launchReportWriteFailed_ || writtenLaunchReportTicket_ >= ticket; });
+    return writtenLaunchReportTicket_ >= ticket;
 }
 
 void UdsServer::PublisherLoop()
@@ -329,16 +319,30 @@ void UdsServer::PublisherLoop()
             }
             message = std::move(queue_.front());
             queue_.pop_front();
+            queuedLaunchReportBytes_ -= message.report.size();
         }
         std::string error;
-        // 结果发送用独立上限，不复用握手 deadline，也不能不设上限：CLI 已死或长时间不读时
-        // sendmsg 会一直 EAGAIN，无限等待会把目标应用卡在退出路径上。
-        if (!SendSynchronous(
-                message.type, message.payload, 0, npucheck::ipc::DeadlineAfterMs(RESULT_SEND_TIMEOUT_MS), error)) {
+        const bool sent = message.type == MessageType::LAUNCH_REPORT ?
+                              SendReport(message.type, message.report, message.finalFlags, error) :
+                              SendSynchronous(message.type, message.payload, 0, NO_DEADLINE, error);
+        if (sent && message.launchReportTicket != 0) {
             std::lock_guard<std::mutex> lock(queueMutex_);
-            droppedMessages_ += queue_.size();
+            writtenLaunchReportTicket_ = message.launchReportTicket;
+            launchReportWritten_.notify_all();
+        }
+        if (!sent) {
+            ASCTOOL_ERROR("failed to write the report: %s", error.c_str());
+            // A failed launch report can leave a partial segment at the receiver.
+            // Stop publishing before sending any other launch on this connection.
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            droppedMessages_ += static_cast<uint64_t>(std::count_if(queue_.begin(), queue_.end(), [](const auto& item) {
+                return item.type != MessageType::LAUNCH_REPORT;
+            }));
             queue_.clear();
+            queuedLaunchReportBytes_ = 0;
             closing_ = true;
+            launchReportWriteFailed_ = true;
+            launchReportWritten_.notify_all();
             return;
         }
     }
@@ -367,66 +371,62 @@ void UdsServer::SendError(npucheck::ipc::ErrorDomain domain, uint16_t code, std:
         std::string ignored;
         (void)SendSynchronous(
             npucheck::ipc::MessageType::ERROR, npucheck::ipc::EncodeError({domain, code, std::string(message)}), 0,
-            npucheck::ipc::DeadlineAfterMs(RESULT_SEND_TIMEOUT_MS), ignored);
+            NO_DEADLINE, ignored);
     } catch (...) {
         return;
     }
 }
 
-bool UdsServer::SendResult(const std::string& report, const ReportStatus& status, std::string& error)
+bool UdsServer::SendSessionStats(const std::string& report, const ReportStatus& status, std::string& error)
 {
-    // 实时诊断与 Result 共用同一条连接和同一个发送序号。publisher 线程还活着时，两个
-    // 分片之间随时可能被插入一帧 DIAGNOSTIC_STREAM —— 接收端按 MORE 位拼接，插进来的
-    // 帧本身会被跳过，但这会让"报告"和"实时流"在时间上交错，语义上不再是一个整体。
-    // 因此先把 publisher 停干净，Result 序列独占后续线路。
+    // The final bundle follows every queued launch report on the same connection.
     StopPublisher();
+    uint32_t flags = 0u;
+    if (status.hasErrors) {
+        flags |= static_cast<uint32_t>(FLAG_HAS_ERRORS);
+    }
+    if (status.truncated) {
+        flags |= static_cast<uint32_t>(FLAG_TRUNCATED);
+    }
+    if (!status.analysisComplete) {
+        flags |= static_cast<uint32_t>(FLAG_ANALYSIS_INCOMPLETE);
+        if (status.hasAnalysisNotice) {
+            flags |= static_cast<uint32_t>(FLAG_ANALYSIS_NOTICE);
+        }
+    }
+    if (status.instrumentationFailed) {
+        flags |= static_cast<uint32_t>(FLAG_INSTRUMENTATION_FAILED);
+    }
+    if (status.summaryOnly) {
+        flags |= static_cast<uint32_t>(FLAG_SUMMARY_ONLY);
+    }
+    if (status.reportDeliveryFailed) {
+        flags |= static_cast<uint32_t>(FLAG_REPORT_DELIVERY_FAILED);
+    }
+    return SendReport(MessageType::SESSION_STATS, report, static_cast<uint16_t>(flags), error);
+}
+
+bool UdsServer::SendReport(MessageType type, const std::string& report, uint16_t finalFlags, std::string& error)
+{
     if (clientFd_ < 0) {
         error = "no client connection for the result";
         return false;
     }
-    if (report.size() > npucheck::ipc::MAX_RESULT_BYTES) {
+    if (report.size() > MAX_RESULT_BYTES) {
         error = "result exceeds the maximum report size";
         return false;
     }
-    // 整个分片序列共用一个绝对 deadline。分片数取决于报告长度，若每片各给一份完整超时，
-    // 最坏会把上限放大到分片数倍，把目标应用长时间钉在退出路径上、NPU 资源不释放。
-    const npucheck::ipc::DeadlineMs deadline = npucheck::ipc::DeadlineAfterMs(RESULT_SEND_TIMEOUT_MS);
+    const auto deadline = NO_DEADLINE;
     size_t offset = 0;
     while (true) {
-        const size_t chunk = std::min(npucheck::ipc::MAX_PAYLOAD_SIZE, report.size() - offset);
-        const bool isLast = offset + chunk >= report.size();
-        uint16_t flags = 0;
-        if (!isLast) {
-            flags |= npucheck::ipc::FLAG_MORE;
-        } else {
-            // 结论位只在末帧上有效：接收端在收到 MORE=0 之前不该对本次检查下任何结论。
-            if (status.hasErrors) {
-                flags |= npucheck::ipc::FLAG_HAS_ERRORS;
-            }
-            if (status.truncated) {
-                flags |= npucheck::ipc::FLAG_TRUNCATED;
-            }
-            if (!status.analysisComplete) {
-                flags |= npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE;
-                if (status.hasAnalysisNotice) {
-                    flags |= npucheck::ipc::FLAG_ANALYSIS_NOTICE;
-                }
-            }
-            if (status.instrumentationFailed) {
-                flags |= npucheck::ipc::FLAG_INSTRUMENTATION_FAILED;
-            }
-            if (status.summaryOnly) {
-                flags |= npucheck::ipc::FLAG_SUMMARY_ONLY;
-            }
-        }
+        const size_t chunk = std::min(MAX_PAYLOAD_SIZE, report.size() - offset);
+        const bool isLast = offset + chunk == report.size();
         const auto begin = report.begin() + static_cast<std::ptrdiff_t>(offset);
         const std::vector<uint8_t> payload(begin, begin + static_cast<std::ptrdiff_t>(chunk));
-        if (!SendSynchronous(npucheck::ipc::MessageType::RESULT, payload, flags, deadline, error)) {
+        if (!SendSynchronous(type, payload, isLast ? finalFlags : FLAG_MORE, deadline, error)) {
             return false;
         }
         if (isLast) {
-            // 报告为空时循环也恰好走一趟：chunk 为 0、isLast 为真，发出一个空的末帧。
-            // 接收端据此知道"检查完成且没有任何诊断"，而不是把连接关闭当成报告丢失。
             return true;
         }
         offset += chunk;
@@ -440,7 +440,7 @@ void UdsServer::StopPublisher()
         std::lock_guard<std::mutex> lock(queueMutex_);
         closing_ = true;
         // publisherStopped_ 在锁内翻转，保证线程句柄只被处置一次：本函数在退出路径上
-        // 会被 SendResult / SendError / Shutdown 依次调用，重复 join 同一个 thread 是 UB。
+        // 会被 SendSessionStats / SendError / Shutdown 依次调用，重复 join 同一个 thread 是 UB。
         shouldJoin = !publisherStopped_ && publisher_.joinable();
         publisherStopped_ = true;
     }
@@ -461,10 +461,6 @@ void UdsServer::CloseDescriptors()
     if (clientFd_ >= 0) {
         (void)close(clientFd_);
         clientFd_ = -1;
-    }
-    if (listenFd_ >= 0) {
-        (void)close(listenFd_);
-        listenFd_ = -1;
     }
     // 抽象命名空间没有 socket 文件，关闭 fd 即由内核回收地址，无需 unlink。
 }

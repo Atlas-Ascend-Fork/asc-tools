@@ -11,9 +11,12 @@
 #ifndef NPU_TOOLS_NPU_CHECK_SRC_SHARED_WIRE_PROTOCOL_H
 #define NPU_TOOLS_NPU_CHECK_SRC_SHARED_WIRE_PROTOCOL_H
 
+#include "report_counts.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <optional>
 #include <vector>
 
@@ -21,7 +24,8 @@ namespace npucheck::ipc {
 
 constexpr uint32_t PROTOCOL_MAGIC = 0x4e53414eu;
 constexpr uint16_t PROTOCOL_MAJOR = 1;
-constexpr uint16_t PROTOCOL_MINOR = 0;
+constexpr uint16_t LAUNCH_REPORT_MINOR = 1;
+constexpr uint16_t PROTOCOL_MINOR = LAUNCH_REPORT_MINOR;
 // 帧头固定 36 字节，布局见下方 EncodeFrame。字段顺序、宽度与偏移属于 wire ABI，
 // 增删字段或改变偏移都是 major 变更。
 constexpr size_t WIRE_HEADER_SIZE = 36;
@@ -40,10 +44,25 @@ constexpr uint16_t FLAG_HAS_ERRORS = 1u << 1;          // 仅 Result 末帧有�
 constexpr uint16_t FLAG_TRUNCATED = 1u << 2;           // 仅 Result 末帧有效：报告因触及总长上限被截断
 constexpr uint16_t FLAG_ANALYSIS_INCOMPLETE = 1u << 3; // Result 末帧：检测覆盖不完整。
 constexpr uint16_t FLAG_ANALYSIS_NOTICE = 1u << 8;     // Result 末帧：报告附有检测不完整的原因。
-constexpr uint16_t FLAG_INSTRUMENTATION_FAILED = 1u << 9;    // Result 末帧：Bisheng 编译器插桩失败。
-constexpr uint16_t FLAG_SUMMARY_ONLY = 1u << 10;             // Result 末帧：正文仅含汇总统计。
+constexpr uint16_t FLAG_INSTRUMENTATION_FAILED = 1u << 9; // Result 末帧：Bisheng 编译器插桩失败。
+constexpr uint16_t FLAG_SUMMARY_ONLY = 1u << 10;          // Result 末帧：正文仅含汇总统计。
+constexpr unsigned INITCHECK_ORDER_UNCERTAIN_BIT = 11u;
+constexpr unsigned REPORT_DELIVERY_FAILED_BIT = 12u;
+constexpr uint16_t FLAG_INITCHECK_ORDER_UNCERTAIN = 1u << INITCHECK_ORDER_UNCERTAIN_BIT;
+constexpr uint16_t FLAG_REPORT_DELIVERY_FAILED = 1u << REPORT_DELIVERY_FAILED_BIT;
+constexpr unsigned LAUNCH_CHECK_STATUS_BIT = 13u;
+constexpr uint16_t FLAG_LAUNCH_CHECK_STATUS = 1u << LAUNCH_CHECK_STATUS_BIT;
+constexpr unsigned LAUNCH_INTERNAL_ERROR_BIT = 14u;
+constexpr uint16_t FLAG_LAUNCH_INTERNAL_ERROR = 1u << LAUNCH_INTERNAL_ERROR_BIT;
+constexpr unsigned LAUNCH_COMMON_BIT = 15u;
+constexpr uint16_t FLAG_LAUNCH_COMMON = 1u << LAUNCH_COMMON_BIT;
 constexpr uint16_t FLAGS_RESERVED_MUST_UNDERSTAND = 0x00f0u; // bit 4-7
 constexpr uint16_t FLAGS_RESERVED_MUST_IGNORE = 0xff00u;     // bit 8-15
+
+constexpr bool HasFrameFlag(uint16_t flags, uint16_t mask)
+{
+    return (static_cast<uint32_t>(flags) & static_cast<uint32_t>(mask)) != 0u;
+}
 
 // UDS 地址走 Linux 抽象命名空间，不在文件系统里创建 socket 文件，因此这里是"名字"
 // 而不是"路径"。取值形如 @npu_check-<32 位十六进制随机数>：前导 '@' 只是便于人读，
@@ -69,13 +88,14 @@ enum class MessageType : uint16_t {
     SERVER_HELLO = 0x0002,
     CONFIGURE = 0x0003,
     READY = 0x0004,
-    // 本次检查的权威报告，也是唯一的报告出口。报告可能远大于单帧上限，因此以分片序列
-    // 发送：除末帧外都置 FLAG_MORE，结论位只在末帧上有效。
-    RESULT = 0x0005,
+    RESULT = 0x0005, // Legacy wire value, reserved.
     ERROR = 0x00ff,
 
-    // must-ignore 区间。实时诊断只供人阅读，不参与退出码判定；权威结论由 Result 承载。
+    // must-ignore 区间。
     DIAGNOSTIC_STREAM = 0x8001,
+    // Report flags apply only to the last fragment.
+    LAUNCH_REPORT = 0x8002,
+    SESSION_STATS = 0x8003,
 };
 
 // 未知类型是否可以安全跳过。
@@ -84,8 +104,8 @@ constexpr bool IsMustIgnoreType(uint16_t type) { return (type & 0x8000u) != 0; }
 struct Frame {
     MessageType type = MessageType::ERROR;
     uint16_t flags = 0;
-    // 对端在帧头声明的 minor。仅接收方向有意义；发送时一律写本实现的 PROTOCOL_MINOR。
-    uint16_t minor = PROTOCOL_MINOR;
+    // 对端在帧头声明的 minor。直接构造 Frame 的调用方保留兼容默认值；发送入口写协议版本。
+    uint16_t minor = 0;
     uint64_t sessionId = 0;
     uint64_t sequence = 0;
     std::vector<uint8_t> payload;
@@ -162,6 +182,39 @@ struct ConfigureRequest {
 
 // 工具名与 ToolId 的双向查找。未知工具名必须被拒绝，不能静默忽略。
 const char* ToolName(ToolId id);
+
+constexpr ReportTool ToReportTool(ToolId tool)
+{
+    switch (tool) {
+        case ToolId::MEMCHECK:
+            return ReportTool::MEMCHECK;
+        case ToolId::SYNCCHECK:
+            return ReportTool::SYNCCHECK;
+        case ToolId::INITCHECK:
+            return ReportTool::INITCHECK;
+        case ToolId::RACECHECK:
+            return ReportTool::RACECHECK;
+    }
+    return ReportTool::SOCCHECK;
+}
+
+constexpr const char* CheckerName(ReportTool tool)
+{
+    switch (tool) {
+        case ReportTool::MEMCHECK:
+            return "memcheck";
+        case ReportTool::SYNCCHECK:
+            return "synccheck";
+        case ReportTool::INITCHECK:
+            return "initcheck";
+        case ReportTool::RACECHECK:
+            return "racecheck";
+        case ReportTool::SOCCHECK:
+            return "soccheck";
+    }
+    return "unknown";
+}
+
 bool LookupTool(const std::string& name, ToolId& id);
 
 // toolId 是否为本实现认识的工具。未知工具必须被拒绝，不能静默忽略。
@@ -178,6 +231,18 @@ bool DecodeConfigure(const std::vector<uint8_t>& payload, ConfigureRequest& requ
 
 std::vector<uint8_t> EncodeError(const ErrorPayload& payload);
 bool DecodeError(const std::vector<uint8_t>& payload, ErrorPayload& decoded, std::string& error);
+
+struct LaunchReport {
+    uint64_t launchId = 0;
+    ReportTool tool = ReportTool::MEMCHECK;
+    ToolSummary counts;
+    std::string diagnostics;
+    std::optional<bool> analysisComplete;
+};
+
+std::string EncodeLaunchReport(const LaunchReport& report);
+bool DecodeLaunchReport(std::string_view bytes, LaunchReport& report);
+void ApplyInitcheckOrderUncertainty(LaunchReport& report);
 
 std::vector<uint8_t> EncodeText(const std::string& text);
 bool DecodeText(const std::vector<uint8_t>& payload, std::string& text, std::string& error);

@@ -76,6 +76,7 @@ public:
     bool AnalysisComplete() const;
     static LaunchTopology NormalizeTopology(const LaunchTopology& input);
     bool ObservationComplete() const { return observationComplete_; }
+    bool LastOperatorIncomplete() const { return lastOperatorIncomplete_; }
     void OnKernelLaunch(uint64_t launchId, const LaunchTopology& topology, void* stream = nullptr);
     void OnDeviceSync(const AclsanDeviceSyncData& data);
     std::vector<npucheck::NpuCheckSynccheckReport> OnSynchronization();
@@ -296,6 +297,7 @@ private:
     std::unordered_set<uint64_t> finalizedLaunches_;
     SynccheckStats stats_{};
     bool observationComplete_ = true;
+    bool lastOperatorIncomplete_ = false;
 };
 
 } // namespace npucheck

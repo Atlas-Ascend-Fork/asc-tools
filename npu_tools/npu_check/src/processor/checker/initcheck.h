@@ -97,6 +97,7 @@ public:
     bool OnCallback(
         AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* data, CheckerReportList& reports) override;
     void Finalize(CheckerReportList& reports) override;
+    std::string TakeLaunchUncertainty(uint64_t launchId) override;
     std::string FinalizeReport(std::vector<ReportRecord>& records) override;
     std::string Summary() const override;
     bool HasErrors() const override;
@@ -104,6 +105,7 @@ public:
     InitcheckStats Stats() const;
 
 private:
+    std::map<uint64_t, std::string> launchUncertainty_;
     std::shared_ptr<MemoryAnalysis> analysis_;
     // (blockType, blockId) 唯一标识一次 device/launch 内的执行。
     using CoreKey = std::tuple<uint32_t, uint64_t, uint32_t, uint32_t>;
@@ -124,6 +126,9 @@ private:
     bool OnDeviceCallback(AclsanCallbackId cbid, const void* data, CheckerReportList& reports);
     bool OnOperatorExecution(const AclsanOperatorExecutionData& event, CheckerReportList& reports);
     void FlushMemoryAccesses(uint64_t launchId, CheckerReportList& reports);
+    void ReplayMemoryBatch(
+        uint64_t launchId, std::vector<AclsanDeviceMemoryAccessData>& memory, std::vector<AclsanDeviceSyncData>& sync,
+        CheckerReportList& reports);
     void ClearLaunchReplayState(uint64_t launchId);
     void CheckReplayEventBudget(
         uint64_t launchId, size_t memoryCount, size_t syncCount, std::set<std::string>& reasons);

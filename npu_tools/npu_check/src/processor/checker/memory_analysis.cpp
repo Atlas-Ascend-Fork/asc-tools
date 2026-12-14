@@ -16,6 +16,7 @@
 #include "npu_tool_log.h"
 #include "securec.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <sstream>
@@ -250,6 +251,7 @@ bool MemoryAnalysis::DeviceEvent(AclsanCallbackId id, const void* data)
             limits_.LaunchEventBudget(),
             {launch.memory.size(), launch.simtMemory.size(), launch.sync.size(), launch.registers.size(),
              launch.dependencyOnly.size(), launch.vfs.size(), launch.localBarriers.size(), 1})) {
+        launch.ingressIncomplete = true;
         if (launch.reasons.insert("event_budget").second) {
             ASCTOOL_WARNING(
                 "analysis budget: launch=%llu stage=ingress limit=%zu additionalEvents=1 "
@@ -311,9 +313,16 @@ bool MemoryAnalysis::BeginCallback(AclsanCallbackDomain domain, AclsanCallbackId
     if (data == nullptr)
         return false;
     bool valid = true;
-    if (domain == ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION)
+    if (domain == ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION) {
         valid = DeviceEvent(id, data);
-    else
+        const auto& header = *static_cast<const AclsanDeviceEventHeader*>(data);
+        if (!valid && managed_ && header.version == ACLSAN_API_VERSION && header.size >= sizeof(header)) {
+            const auto launch = launches_.find(header.launchId);
+            if (launch != launches_.end()) {
+                launch->second.ingressIncomplete = true;
+            }
+        }
+    } else
         valid = HostEvent(domain, id, data);
     if (managed_ && valid) {
         if (domain != ACLSAN_CB_DOMAIN_SYNCHRONIZE) {
@@ -398,6 +407,14 @@ race::DependencyGraph& MemoryAnalysis::Graph(uint64_t id, const race::Limits& li
         reasons.insert("device_observation_incomplete");
     return *launch.dependency;
 }
+bool MemoryAnalysis::HasPendingLaunches(const void* stream, uint64_t frontier) const
+{
+    const auto end = launches_.upper_bound(frontier);
+    return std::any_of(launches_.begin(), end, [stream](const auto& launch) {
+        return launch.second.registered && launch.second.stream == stream;
+    });
+}
+
 bool MemoryAnalysis::HasUnfinishedPredecessor(uint64_t launchId) const
 {
     const auto current = boundaries_.find(launchId);

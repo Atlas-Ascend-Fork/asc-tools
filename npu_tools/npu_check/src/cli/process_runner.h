@@ -20,12 +20,13 @@ namespace npucheck {
 
 constexpr int INFRASTRUCTURE_ERROR_EXIT_CODE = 125;
 
-// 三类结果。分类只服务于两件事：plog 里摘要行的日志级别，以及终端上是否给出、给出
+// 结果分类服务于两件事：plog 里摘要行的日志级别，以及终端上是否给出、给出
 // 哪条人类可读提示（ScreenNotice）。机器格式的摘要行一律不打屏，只落 plog。
 enum class Outcome {
-    FORWARDED,    // 完整 Result 已转发，应用自身正常结束
-    APP_FAILED,   // 完整 Result 已转发，但应用自身失败
-    INFRA_FAILED, // 握手 / 协议 / Result 不完整，本次检查没有可信结论
+    FORWARDED,        // 完整 Result 已转发，应用自身正常结束
+    APP_FAILED,       // 应用自身失败；已交付的完整 Result 仍转发
+    CHECK_INCOMPLETE, // 至少一份已收到的逐 launch 检查报告标记为不完整
+    INFRA_FAILED,     // 握手 / 协议 / 传输失败，本次检查没有可信结论
 };
 
 struct ResultSummary {
@@ -41,12 +42,12 @@ struct ResultSummary {
 // 机器格式的结果摘要行。只用于 plog 落盘，不属于终端输出契约。
 std::string FormatResultSummary(const ResultSummary& summary);
 
-// 把摘要行按结果级别写入 plog（forwarded=info / app_failed=warning / infra_failed=error）。
+// 摘要写入 plog：forwarded=info，app_failed/check_incomplete=warning，infra_failed=error。
 // 任何返回路径都必须落一次盘。
 void LogResultSummary(const ResultSummary& summary);
 
 // 终端上的人类可读提示：app_failed / infra_failed 各给一句明确说明，forwarded 与其余
-// 没有可明确告知内容的场景返回空串，调用方拿到空串不得打屏。
+// 没有可明确告知内容的场景返回空串；check_incomplete 的逐进程警告在报告出口写出。
 std::string ScreenNotice(const ResultSummary& summary);
 
 int RunApplication(const Options& options, const std::string& libraryPath);

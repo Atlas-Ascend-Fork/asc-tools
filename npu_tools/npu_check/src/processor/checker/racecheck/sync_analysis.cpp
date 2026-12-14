@@ -381,6 +381,9 @@ void Racechecker::Finish(uint64_t id, Launch& launch, CheckerReportList& reports
     }
     for (const auto& reason : launch.reasons)
         ++reasons_[reason];
+    if (!launch.reasons.empty() && analysis_->Managed()) {
+        MarkLaunchIncomplete(id);
+    }
     incomplete_ = incomplete_ || !launch.reasons.empty();
 }
 

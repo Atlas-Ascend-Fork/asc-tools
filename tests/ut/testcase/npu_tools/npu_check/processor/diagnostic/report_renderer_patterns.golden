@@ -66,7 +66,7 @@
 
 ===== initcheck.uninitialized_read =====
 ========= ERROR:[INITCHECK] Uninitialized <space> memory read
-<paddingNote>=========     Read size: <accessBytes> bytes; uninitialized: <uninitBytes> bytes
+<paddingNote><atomicGroupNote>=========     Read size: <accessBytes> bytes; uninitialized: <uninitBytes> bytes
 =========     Access start: 0x<address>; first uninitialized byte: 0x<firstUninitAddress>
 =========     Allocation base: 0x<base>; initialized bytes: <allocationInitializedBytes>; allocation instance: <allocSerialNo>
 =========     <location>

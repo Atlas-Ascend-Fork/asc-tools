@@ -176,7 +176,7 @@ namespace {
 
 bool IsNumericOption(const std::string& argument)
 {
-    return argument == "--handshake-timeout-ms" || argument == "--error-exitcode" || argument == "--deadlock-timeout";
+    return argument == "--handshake-timeout-ms" || argument == "--deadlock-timeout";
 }
 
 bool ParseNumericOption(const std::string& argument, const std::string& value, Options& options, std::string& error)
@@ -189,15 +189,6 @@ bool ParseNumericOption(const std::string& argument, const std::string& value, O
             return false;
         }
         options.handshakeTimeoutMs = *parsed;
-        return true;
-    }
-    if (argument == "--error-exitcode") {
-        const auto parsed = ParseBoundedInt(value, 1, 255);
-        if (!parsed.has_value()) {
-            error = "--error-exitcode must be in [1, 255]";
-            return false;
-        }
-        options.errorExitCode = *parsed;
         return true;
     }
     if (argument == "--deadlock-timeout") {

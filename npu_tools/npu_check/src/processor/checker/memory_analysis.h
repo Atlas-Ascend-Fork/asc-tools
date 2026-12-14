@@ -62,6 +62,7 @@ public:
         std::map<race::Instruction, std::set<uint32_t>> skippedFragments;
         std::set<std::string> reasons;
         bool inexactMemory = false;
+        bool ingressIncomplete = false;
         uint64_t unsupportedUbEvents = 0; // excluded by managed support policy, not missing transport
         size_t initializationQueryWork = 0;
         size_t initializationSourcesPruned = 0; // deferred storage sources; overlap/HB work not asserted
@@ -98,6 +99,7 @@ public:
     race::DependencyGraph& Graph(uint64_t id, const race::Limits& limits, std::set<std::string>& reasons);
     race::HappensBeforeGraph::Relation CompareLaunches(uint64_t previous, uint64_t current);
     bool HasUnfinishedPredecessor(uint64_t launchId) const;
+    bool HasPendingLaunches(const void* stream, uint64_t frontier) const;
     void RecordInitialization(uint64_t launchId, uint32_t device, uint64_t address, uint64_t bytes);
     std::vector<race::Interval> InitializationsBefore(
         uint64_t launchId, uint32_t device, const std::vector<race::Interval>& reads, std::set<std::string>& reasons);

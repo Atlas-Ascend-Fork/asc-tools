@@ -376,20 +376,6 @@ TEST(OptionsTest, ValidatesInternalOptionRanges)
     const auto high = Parse({"npu_check", "--handshake-timeout-ms", "120000", kSampleApp});
     ASSERT_TRUE(high.ok) << high.error;
     EXPECT_EQ(high.options.handshakeTimeoutMs, 120000);
-
-    EXPECT_FALSE(Parse({"npu_check", "--error-exitcode", "0", kSampleApp}).ok);
-    EXPECT_FALSE(Parse({"npu_check", "--error-exitcode", "256", kSampleApp}).ok);
-
-    const auto exitLow = Parse({"npu_check", "--error-exitcode", "1", kSampleApp});
-    ASSERT_TRUE(exitLow.ok) << exitLow.error;
-    EXPECT_EQ(exitLow.options.errorExitCode, 1);
-
-    const auto exitHigh = Parse({"npu_check", "--error-exitcode", "255", kSampleApp});
-    ASSERT_TRUE(exitHigh.ok) << exitHigh.error;
-    EXPECT_EQ(exitHigh.options.errorExitCode, 255);
-
-    // 未指定时为 0，表示不覆盖应用退出码。
-    EXPECT_EQ(Parse({"npu_check", kSampleApp}).options.errorExitCode, 0);
 }
 
 TEST(OptionsTest, NormalizesLogFileToAbsolutePath)

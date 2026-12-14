@@ -15,6 +15,7 @@
 #include "diagnostic/report_message.h"
 #include "wire_protocol.h"
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <variant>
@@ -51,6 +52,19 @@ public:
     virtual bool AnalysisComplete() const = 0;
     // 检查是否订阅了指定的回调事件
     bool IsSubscribed(AclsanCallbackDomain domain, AclsanCallbackId cbid) const;
+    virtual std::string TakeLaunchUncertainty(uint64_t) { return {}; }
+    virtual bool TakeLaunchIncomplete(uint64_t launchId) { return incompleteLaunches_.erase(launchId) != 0; }
+
+protected:
+    void MarkLaunchIncomplete(uint64_t launchId)
+    {
+        if (launchId != 0) {
+            incompleteLaunches_.insert(launchId);
+        }
+    }
+
+private:
+    std::set<uint64_t> incompleteLaunches_;
 };
 
 std::unique_ptr<Checker> CreateChecker(npucheck::ipc::ToolId tool, std::shared_ptr<MemoryAnalysis> analysis = {});

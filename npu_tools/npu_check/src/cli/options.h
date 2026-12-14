@@ -31,7 +31,6 @@ struct Options {
     // 算子执行超时时间，单位为秒；未设置时不覆盖 Runtime 默认值。
     std::optional<uint32_t> opExecuteTimeoutSec;
     int handshakeTimeoutMs = 10000; // [内部] 建连 + 握手 + Configure + Ready 的总超时
-    int errorExitCode = 0;          // [内部] 0 表示不覆盖应用退出码
     bool showHelp = false;
     std::vector<std::string> application; // application[0] 为程序，其余为原样 argv
 };

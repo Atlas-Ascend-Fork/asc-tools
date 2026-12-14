@@ -340,11 +340,11 @@ void Memcheck::QueueSimtUbMemoryAccess(const AclsanSimtUbMemoryAccessData& data)
         return;
     }
     if ((data.header.flags & static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_DROPPED_PRIOR)) != 0U) {
-        ++stats_.droppedDeviceOperations;
+        RecordDeviceDrop(data.header.launchId);
     }
     if ((data.header.flags & (static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_ESTIMATED) |
                               static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_TRUNCATED))) != 0U) {
-        ++stats_.droppedDeviceOperations;
+        RecordDeviceDrop(data.header.launchId);
         return;
     }
     // Reads and inactive or zero-width writes need no write bounds check. Keep any loss flags above.
@@ -365,7 +365,7 @@ void Memcheck::QueueSimtUbMemoryAccess(const AclsanSimtUbMemoryAccessData& data)
     }
     if (!IsSimtUbWrite(data) || data.header.launchId == 0U || data.header.instrExecId == 0U ||
         !HasUsableSimtUbWrite(data) || pendingSimtUbAccesses_.size() >= MAX_PENDING_DEVICE_OPERATIONS) {
-        ++stats_.droppedDeviceOperations;
+        RecordDeviceDrop(data.header.launchId);
         return;
     }
     // Private UB callbacks bypass MemoryAnalysis ingress. Unknown or already completed launches
@@ -453,7 +453,7 @@ std::vector<NpuCheckMemcheckReport> Memcheck::CheckAccess(
         return {};
     }
     if (range.status == RangeStatus::AMBIGUOUS) {
-        ++stats_.droppedDeviceOperations;
+        RecordDeviceDrop(data.header.launchId);
         return {};
     }
 
@@ -598,8 +598,8 @@ std::vector<NpuCheckMemcheckReport> Memcheck::CheckDeviceMemoryAccess(
         data.layout.range.bytes == 0) {
         return {};
     }
-    const auto markIncomplete = [this]() {
-        ++stats_.droppedDeviceOperations;
+    const auto markIncomplete = [this, &data]() {
+        RecordDeviceDrop(data.header.launchId);
         return std::vector<NpuCheckMemcheckReport>{};
     };
 
@@ -716,6 +716,7 @@ std::vector<NpuCheckMemcheckReport> Memcheck::CollectCompletedLaunch(uint64_t la
     if (analysis_->Managed()) {
         if (observedLaunches_.erase(launchId) == 0) {
             unfinishedLaunches_ = true;
+            MarkLaunchIncomplete(launchId);
             return reports;
         }
         CollectLaunch(launchId, reports);

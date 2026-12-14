@@ -14,6 +14,7 @@ project(npu_check_common LANGUAGES CXX)
 find_package(Threads REQUIRED)
 
 add_library(npu_check_common STATIC
+  report_counts.cpp
   wire_protocol.cpp
   uds_transport.cpp
 )

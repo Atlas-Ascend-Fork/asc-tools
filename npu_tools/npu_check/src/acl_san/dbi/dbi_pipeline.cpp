@@ -488,23 +488,6 @@ bool HasJumpTableSymbol(const std::string& symbolTable)
     return false;
 }
 
-[[noreturn]] void RejectJumpTableKernel()
-{
-    constexpr const char* PLOG_ERROR =
-        "kernel contains a jump table (JTI symbol), which bisheng-tune may fail to relocate; "
-        "execution stopped; add -fno-jump-tables to the kernel Bisheng compile options and rerun npu-check";
-    constexpr const char* TERMINAL_ERROR =
-        "npu_check: ERROR: kernel contains a jump table (JTI symbol), which bisheng-tune may "
-        "fail to relocate. Execution stopped. Add -fno-jump-tables to the kernel's Bisheng compile options and "
-        "rerun npu-check.\n";
-    ASCTOOL_ERROR("%s", PLOG_ERROR);
-    std::cerr << TERMINAL_ERROR << std::flush;
-    DlogFlush();
-    // Stop the instrumented process even if its caller ignores an ACL failure. Do not run exit handlers that
-    // could launch more kernels or publish a misleading complete analysis after rejecting this binary.
-    _exit(EXIT_FAILURE);
-}
-
 std::vector<std::string> ParseTextSymbols(const std::string& text, const std::string& property)
 {
     std::vector<std::string> symbols;
@@ -909,7 +892,9 @@ bool ResolveKernelSelection(
         return false;
     }
     if (HasJumpTableSymbol(kernelSymbols)) {
-        RejectJumpTableKernel();
+        result.stage = "jump-table";
+        result.diagnostic = "kernel contains a jump table (JTI symbol)";
+        return false;
     }
     selection.selectedKernelSymbol = SelectKernelTextSymbol(kernelSymbols, request.tilingKey);
     if (selection.selectedKernelSymbol.empty()) {

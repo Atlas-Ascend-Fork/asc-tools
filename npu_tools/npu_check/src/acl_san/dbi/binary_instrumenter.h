@@ -36,7 +36,7 @@ struct BinaryInstrumentationConfig {
 };
 
 // BishengFailed identifies the compiler failure in runtime instrumentation results.
-enum class BinaryInstrumentationStatus : uint32_t { Skipped, Instrumented, Failed, BishengFailed };
+enum class BinaryInstrumentationStatus : uint32_t { Skipped, Instrumented, Failed, BishengFailed, JumpTableRejected };
 
 struct BinaryInstrumentationResult {
     BinaryInstrumentationStatus status = BinaryInstrumentationStatus::Skipped;

@@ -194,6 +194,7 @@ struct PendingTrace {
     bool draining = false;
     bool abandoned = false;
     bool failed = false;
+    const char* failureReason = nullptr;
     bool quarantined = false;
     bool resetQuiesced = false;
     bool retired = false;
@@ -1182,6 +1183,7 @@ void FailTrace(PendingTrace& pending, const char* reason) noexcept
 {
     if (!pending.failed) {
         pending.failed = true;
+        pending.failureReason = reason;
         TraceIntegrityMark(pending.launchId, 0U, true);
         ASCTOOL_ERROR(
             "acl_san trace: launch=%llu failed: %s", static_cast<unsigned long long>(pending.launchId), reason);
@@ -2083,7 +2085,10 @@ void PublishOperatorExecution(PendingTrace& pending, bool finalizing, bool parti
         pending.operatorExecutionReported = true;
         data.common.version = ACLSAN_API_VERSION;
         data.common.size = static_cast<uint32_t>(sizeof(AclsanOperatorExecutionData));
-        data.common.apiName = "operatorExecutionComplete";
+        data.common.apiName = complete && !partial             ? "operatorExecutionComplete" :
+                              pending.failureReason != nullptr ? pending.failureReason :
+                              pending.dropped != 0U            ? "trace_fifo_dropped" :
+                                                                 "trace_collection_incomplete";
         data.common.result = OperatorExecutionResult(pending.failed, partial);
         data.common.correlationId = pending.launchId;
         data.launchId = pending.launchId;
@@ -2948,15 +2953,114 @@ static aclError RecheckTraceLaunchContext(PreparedTraceLaunch& prepared)
     return ACL_SUCCESS;
 }
 
+uint64_t ReserveTraceLaunchId() { return AllocateLaunchId(); }
+
+// A terminal result can be success when non-strict mode falls back without a trace buffer.
+static std::optional<aclError> PrepareTraceBuffer(
+    PreparedTraceLaunch& prepared, TraceArgumentMode argumentMode, bool pureSimt, uint32_t blockCount)
+{
+    std::string error;
+    const bool onlineSimt = pureSimt || prepared.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY ||
+                            prepared.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF;
+    if (!InitializeTraceBuffer(
+            prepared.hostBuffer, prepared.physicalCoreSlotCount, blockCount, prepared.launchId, error,
+            (SnapshotActiveProbePlan() & static_cast<uint32_t>(PROBE_GROUP_SIMT)) != 0U, onlineSimt)) {
+        ASCTOOL_ERROR("acl_san trace: cannot initialize launch buffer: %s", error.c_str());
+        StoreHiddenPointer(prepared, argumentMode);
+        return StrictModeEnabled() ? ACL_ERROR_FAILURE : ACL_SUCCESS;
+    }
+    AclsanTraceBufferHeader segment{};
+    if (prepared.hostBuffer.size() < sizeof(segment) ||
+        memcpy_s(&segment, sizeof(segment), prepared.hostBuffer.data(), sizeof(segment)) != EOK) {
+        ASCTOOL_ERROR("acl_san trace: cannot copy launch trace header");
+        return ACL_ERROR_FAILURE;
+    }
+    const auto mallocFunction = GetOriginalRuntimeFunction<aclrtMallocFunc>(ACL_RT_API_aclrtMalloc, "aclrtMalloc");
+    const auto memcpyFunction = GetOriginalRuntimeFunction<aclrtMemcpyFunc>(ACL_RT_API_aclrtMemcpy, "aclrtMemcpy");
+    aclError status = mallocFunction(&prepared.deviceBuffer, prepared.hostBuffer.size(), ACL_MEM_MALLOC_HUGE_FIRST);
+    if (status == ACL_SUCCESS &&
+        (prepared.deviceBuffer == nullptr ||
+         reinterpret_cast<uintptr_t>(prepared.deviceBuffer) % alignof(AclsanTraceBufferHeader) != 0U)) {
+        status = ACL_ERROR_INVALID_PARAM;
+    }
+    if (status == ACL_SUCCESS) {
+        status = memcpyFunction(
+            prepared.deviceBuffer, prepared.hostBuffer.size(), prepared.hostBuffer.data(), prepared.hostBuffer.size(),
+            ACL_MEMCPY_HOST_TO_DEVICE);
+    }
+    if (status != ACL_SUCCESS) {
+        ASCTOOL_ERROR("acl_san trace: cannot allocate or initialize launch GM buffer, status=%d", status);
+        ReleaseDeviceBuffer(prepared.deviceBuffer);
+        prepared.deviceBuffer = nullptr;
+        StoreHiddenPointer(prepared, argumentMode);
+        return StrictModeEnabled() ? status : ACL_SUCCESS;
+    }
+
+    return std::nullopt;
+}
+
+static aclError ReservePendingTrace(PreparedTraceLaunch& prepared, TraceArgumentMode argumentMode)
+{
+    StoreHiddenPointer(prepared, argumentMode);
+    auto pending = std::make_shared<PendingTrace>();
+    pending->launchId = prepared.launchId;
+    pending->context = prepared.context;
+    pending->deviceBuffer = prepared.deviceBuffer;
+    pending->blockCount = prepared.blockCount;
+    pending->physicalCoreSlotCount = prepared.physicalCoreSlotCount;
+    pending->deviceId = prepared.deviceId;
+    pending->decoder = prepared.decoder;
+    pending->registerState = std::make_unique<dav3510::Dav3510RegisterStateManager>(prepared.launchId);
+    bool quiesced = false;
+    {
+        TraceRuntimeState& state = State();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        quiesced = state.quiesced.count(prepared.deviceId) != 0U;
+        if (!quiesced) {
+            state.pending.push_back(pending);
+        }
+    }
+    if (quiesced) {
+        ReleaseDeviceBuffer(prepared.deviceBuffer);
+        prepared.deviceBuffer = nullptr;
+        return ACL_ERROR_FAILURE;
+    }
+    prepared.reservation = pending;
+    if (!EnsureTraceWorker()) {
+        bool accepting = false;
+        {
+            TraceRuntimeState& state = State();
+            std::lock_guard<std::mutex> lock(state.mutex);
+            accepting = state.accepting;
+            state.pending.erase(std::remove(state.pending.begin(), state.pending.end(), pending), state.pending.end());
+        }
+        prepared.reservation.reset();
+        ReleaseDeviceBuffer(prepared.deviceBuffer);
+        prepared.deviceBuffer = nullptr;
+        prepared.instrumented = false;
+        prepared.kernelEndExpectation = {};
+        if (accepting) {
+            // trace 采集已启用却无法启动 worker，按采集失败处理，不能静默丢失本次 launch。
+            TraceIntegrityMark(prepared.launchId, 0U, true);
+            ASCTOOL_ERROR(
+                "acl_san trace: cannot start trace worker for launch %llu",
+                static_cast<unsigned long long>(prepared.launchId));
+        }
+        return ACL_ERROR_FAILURE;
+    }
+    return ACL_SUCCESS;
+}
+
 aclError PrepareTraceLaunch(
     aclrtFuncHandle function, uint32_t blockCount, const void* hostArgs, size_t argsSize,
     const aclrtPlaceHolderInfo* placeholders, size_t placeholderCount, TraceArgumentMode argumentMode,
     PreparedTraceLaunch& prepared, const aclrtLaunchKernelCfg* config, bool pureSimt) noexcept
 {
     try {
+        const auto launchId = prepared.launchId;
         prepared = {};
         prepared.pureSimt = pureSimt;
-        prepared.launchId = AllocateLaunchId();
+        prepared.launchId = launchId == 0 ? AllocateLaunchId() : launchId;
         const auto lookup = DeviceBinaries().LookupFunctionTraceArgumentOffset(
             reinterpret_cast<uintptr_t>(function), prepared.traceArgumentOffset, CurrentTraceDeviceId());
         if (lookup == device_runtime::DeviceBinaryRegistry::TraceLookup::Unresolved) {
@@ -3005,92 +3109,10 @@ aclError PrepareTraceLaunch(
                 "Failed to expand trace launch arguments");
         }
 
-        std::string error;
-        const bool onlineSimt = pureSimt || prepared.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY ||
-                                prepared.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF;
-        if (!InitializeTraceBuffer(
-                prepared.hostBuffer, prepared.physicalCoreSlotCount, blockCount, prepared.launchId, error,
-                (SnapshotActiveProbePlan() & static_cast<uint32_t>(PROBE_GROUP_SIMT)) != 0U, onlineSimt)) {
-            ASCTOOL_ERROR("acl_san trace: cannot initialize launch buffer: %s", error.c_str());
-            StoreHiddenPointer(prepared, argumentMode);
-            return StrictModeEnabled() ? ACL_ERROR_FAILURE : ACL_SUCCESS;
+        if (const auto terminal = PrepareTraceBuffer(prepared, argumentMode, pureSimt, blockCount)) {
+            return *terminal;
         }
-        AclsanTraceBufferHeader segment{};
-        if (prepared.hostBuffer.size() < sizeof(segment) ||
-            memcpy_s(&segment, sizeof(segment), prepared.hostBuffer.data(), sizeof(segment)) != EOK) {
-            ASCTOOL_ERROR("acl_san trace: cannot copy launch trace header");
-            return ACL_ERROR_FAILURE;
-        }
-        const auto mallocFunction = GetOriginalRuntimeFunction<aclrtMallocFunc>(ACL_RT_API_aclrtMalloc, "aclrtMalloc");
-        const auto memcpyFunction = GetOriginalRuntimeFunction<aclrtMemcpyFunc>(ACL_RT_API_aclrtMemcpy, "aclrtMemcpy");
-        aclError status = mallocFunction(&prepared.deviceBuffer, prepared.hostBuffer.size(), ACL_MEM_MALLOC_HUGE_FIRST);
-        if (status == ACL_SUCCESS &&
-            (prepared.deviceBuffer == nullptr ||
-             reinterpret_cast<uintptr_t>(prepared.deviceBuffer) % alignof(AclsanTraceBufferHeader) != 0U)) {
-            status = ACL_ERROR_INVALID_PARAM;
-        }
-        if (status == ACL_SUCCESS) {
-            status = memcpyFunction(
-                prepared.deviceBuffer, prepared.hostBuffer.size(), prepared.hostBuffer.data(),
-                prepared.hostBuffer.size(), ACL_MEMCPY_HOST_TO_DEVICE);
-        }
-        if (status != ACL_SUCCESS) {
-            ASCTOOL_ERROR("acl_san trace: cannot allocate or initialize launch GM buffer, status=%d", status);
-            ReleaseDeviceBuffer(prepared.deviceBuffer);
-            prepared.deviceBuffer = nullptr;
-            StoreHiddenPointer(prepared, argumentMode);
-            return StrictModeEnabled() ? status : ACL_SUCCESS;
-        }
-
-        StoreHiddenPointer(prepared, argumentMode);
-        auto pending = std::make_shared<PendingTrace>();
-        pending->launchId = prepared.launchId;
-        pending->context = prepared.context;
-        pending->deviceBuffer = prepared.deviceBuffer;
-        pending->blockCount = prepared.blockCount;
-        pending->physicalCoreSlotCount = prepared.physicalCoreSlotCount;
-        pending->deviceId = prepared.deviceId;
-        pending->decoder = prepared.decoder;
-        pending->registerState = std::make_unique<dav3510::Dav3510RegisterStateManager>(prepared.launchId);
-        bool quiesced = false;
-        {
-            TraceRuntimeState& state = State();
-            std::lock_guard<std::mutex> lock(state.mutex);
-            quiesced = state.quiesced.count(prepared.deviceId) != 0U;
-            if (!quiesced) {
-                state.pending.push_back(pending);
-            }
-        }
-        if (quiesced) {
-            ReleaseDeviceBuffer(prepared.deviceBuffer);
-            prepared.deviceBuffer = nullptr;
-            return ACL_ERROR_FAILURE;
-        }
-        prepared.reservation = pending;
-        if (!EnsureTraceWorker()) {
-            bool accepting = false;
-            {
-                TraceRuntimeState& state = State();
-                std::lock_guard<std::mutex> lock(state.mutex);
-                accepting = state.accepting;
-                state.pending.erase(
-                    std::remove(state.pending.begin(), state.pending.end(), pending), state.pending.end());
-            }
-            prepared.reservation.reset();
-            ReleaseDeviceBuffer(prepared.deviceBuffer);
-            prepared.deviceBuffer = nullptr;
-            prepared.instrumented = false;
-            prepared.kernelEndExpectation = {};
-            if (accepting) {
-                // trace 采集已启用却无法启动 worker，按采集失败处理，不能静默丢失本次 launch。
-                TraceIntegrityMark(prepared.launchId, 0U, true);
-                ASCTOOL_ERROR(
-                    "acl_san trace: cannot start trace worker for launch %llu",
-                    static_cast<unsigned long long>(prepared.launchId));
-            }
-            return ACL_ERROR_FAILURE;
-        }
-        return ACL_SUCCESS;
+        return ReservePendingTrace(prepared, argumentMode);
     } catch (const std::bad_alloc&) {
         ReleaseDeviceBuffer(prepared.deviceBuffer);
         prepared.deviceBuffer = nullptr;
@@ -3786,7 +3808,7 @@ static bool CollectPendingTrace(
     return FinalizeCollectedTrace(pending, collection, executionComplete);
 }
 
-TraceCollectionResult CollectTraceStream(aclrtStream stream, bool executionComplete) noexcept
+TraceCollectionResult CollectTraceStream(aclrtStream stream, bool executionComplete, uint64_t frontier) noexcept
 {
     TraceCollectionResult collection;
     if (traceDispatchActive) {
@@ -3808,7 +3830,7 @@ TraceCollectionResult CollectTraceStream(aclrtStream stream, bool executionCompl
             work = state.pending;
         }
         for (const auto& pending : work) {
-            if (pending->context != context) {
+            if (pending->context != context || pending->launchId > frontier) {
                 continue;
             }
             {
@@ -3993,14 +4015,26 @@ void StopTraceWorker() noexcept
             work = state.pending;
         }
         for (const auto& pending : work) {
-            std::lock_guard<std::recursive_mutex> collectionLock(pending->collectionMutex);
-            std::lock_guard<std::mutex> lock(pending->mutex);
-            if (!pending->retired) {
+            const char* reason = nullptr;
+            {
+                std::lock_guard<std::recursive_mutex> collectionLock(pending->collectionMutex);
+                std::lock_guard<std::mutex> lock(pending->mutex);
+                if (pending->retired) {
+                    continue;
+                }
                 pending->draining = true;
                 pending->abandoned = true;
                 FailTrace(*pending, "trace collection stopped before final drain");
                 LogTraceQueueStats(*pending);
                 LogSimtFifoLoss(*pending, false);
+                if (pending->committed && !pending->operatorExecutionReported) {
+                    reason = pending->failureReason;
+                }
+            }
+            if (reason != nullptr) {
+                const AclsanCallbackCommonData error{
+                    ACLSAN_API_VERSION, sizeof(AclsanCallbackCommonData), reason, ACL_ERROR_FAILURE, pending->launchId};
+                (void)InvokeCallback(ACLSAN_CB_DOMAIN_ERROR, 0, &error);
             }
         }
         {

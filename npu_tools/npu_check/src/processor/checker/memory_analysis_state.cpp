@@ -415,7 +415,7 @@ bool MemoryAnalysis::VisitInitializationSource(
             access.data.header.pc == reader->data.header.pc && access.data.dataBits == reader->data.dataBits &&
             access.ranges.size() == 1 && access.ranges.front().begin == reader->ranges.front().begin &&
             access.ranges.front().end == reader->ranges.front().end) {
-            query.hasEarlierPeer |= access.node < query.readerNode;
+            query.hasEarlierPeer = query.hasEarlierPeer || access.node < query.readerNode;
         } else {
             query.atomicReader = nullptr;
         }
