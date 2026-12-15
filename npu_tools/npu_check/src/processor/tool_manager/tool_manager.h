@@ -24,6 +24,8 @@
 #include <condition_variable>
 #include <cstdint>
 #include <iosfwd>
+#include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -81,6 +83,7 @@ private:
         std::string failureReason;
         bool internalFailure = false;
         std::map<ReportTool, std::string> checkerFailures;
+        std::map<ReportTool, std::set<std::string>> reasons{};
     };
     void CompleteOperatorLocked(
         const AclsanOperatorExecutionData& event, CheckerReportList& reports,
@@ -103,10 +106,12 @@ private:
     void RollbackSanitizer();
     static void LogHandshakeFailure(const std::string& reason) noexcept;
     void StoreReportsLocked(CheckerReportList& reports);
+    uint64_t PublishCheckerReport(
+        uint64_t launchId, ReportTool tool, const ToolSummary& counts, std::string diagnostics,
+        const LaunchCompletion& completion);
     bool PublishReports(
         uint64_t launchId, const std::vector<ReportRecord>& records, const ReportTemplateOverrides& templates,
-        uint64_t& ticket, const std::map<ReportTool, bool>& checks = {}, const std::string& initcheckUncertainty = {},
-        const std::map<ReportTool, std::string>& checkerFailures = {});
+        uint64_t& ticket, const LaunchCompletion& completion);
     void PublishLaunchReportsLocked(const std::vector<LaunchCompletion>& completions);
     void LogMalformed(AclsanCallbackDomain domain, AclsanCallbackId cbid, const char* reason);
     void LogCallback(AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata);

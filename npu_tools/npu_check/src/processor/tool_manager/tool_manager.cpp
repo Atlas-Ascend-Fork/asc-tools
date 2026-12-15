@@ -281,7 +281,7 @@ bool ToolManager::RenderSessionReport(std::string& analysisNotice, bool& hasDiag
     }
     hasDiagnosticRecords = !reportRecords.empty();
     uint64_t ticket = 0;
-    return PublishReports(0, reportRecords, templates, ticket);
+    return PublishReports(0, reportRecords, templates, ticket, {});
 }
 
 void ToolManager::Finalize()
@@ -569,20 +569,17 @@ void ToolManager::CompleteOperatorLocked(
             if (checkerIncomplete && completion.failureReason.empty()) {
                 completion.checkerFailures.emplace(reportTool, "checker_analysis_incomplete");
             }
-            switch (tool) {
-                case ipc::ToolId::MEMCHECK:
-                    completion.checks.emplace(ReportTool::MEMCHECK, complete);
-                    break;
-                case ipc::ToolId::INITCHECK:
-                    completion.checks.emplace(ReportTool::INITCHECK, complete);
-                    completion.initcheckUncertainty = checkers_[index]->TakeLaunchUncertainty(event.launchId);
-                    break;
-                case ipc::ToolId::RACECHECK:
-                    completion.checks.emplace(ReportTool::RACECHECK, complete);
-                    break;
-                case ipc::ToolId::SYNCCHECK:
-                    completion.checks.emplace(ReportTool::SYNCCHECK, complete);
-                    break;
+            completion.checks.emplace(reportTool, complete);
+            if (tool == ipc::ToolId::INITCHECK) {
+                completion.initcheckUncertainty = checkers_[index]->TakeLaunchUncertainty(event.launchId);
+            }
+            if (checkerIncomplete) {
+                auto reasons = checkers_[index]->TakeLaunchReasons(event.launchId);
+                const auto failure = completion.checkerFailures.find(reportTool);
+                if (failure != completion.checkerFailures.end() && failure->second != "checker_analysis_incomplete") {
+                    reasons.insert(failure->second);
+                }
+                completion.reasons.emplace(reportTool, std::move(reasons));
             }
         }
         completions.push_back(std::move(completion));
@@ -898,13 +895,50 @@ void ToolManager::StoreReportsLocked(CheckerReportList& reports)
     }
 }
 
+uint64_t ToolManager::PublishCheckerReport(
+    uint64_t launchId, ReportTool tool, const ToolSummary& counts, std::string diagnostics,
+    const LaunchCompletion& completion)
+{
+    const auto& checks = completion.checks;
+    const auto& initcheckUncertainty = completion.initcheckUncertainty;
+    const auto& checkerFailures = completion.checkerFailures;
+    uint32_t flags = counts.errors != 0 || counts.hazards != 0 ? ipc::FLAG_HAS_ERRORS : 0u;
+    const auto check = checks.find(tool);
+    if (check != checks.end()) {
+        flags |= static_cast<uint32_t>(ipc::FLAG_LAUNCH_CHECK_STATUS);
+        if (!check->second) {
+            flags |= static_cast<uint32_t>(ipc::FLAG_ANALYSIS_INCOMPLETE);
+        }
+    }
+    if (tool == ReportTool::INITCHECK && !initcheckUncertainty.empty()) {
+        flags |= static_cast<uint32_t>(ipc::FLAG_INITCHECK_ORDER_UNCERTAIN);
+        diagnostics += "npu_check: Initcheck analysis incomplete for launch " + std::to_string(launchId) + ":" +
+                       initcheckUncertainty + '\n';
+    }
+    const auto failure = checkerFailures.find(tool);
+    if (failure != checkerFailures.end()) {
+        diagnostics += "========= INCOMPLETE: pid=" + std::to_string(getpid()) +
+                       " launch_id=" + std::to_string(launchId) + " checker=" + ipc::CheckerName(tool) +
+                       " stage=checker_analysis reason=" + failure->second + '\n';
+    }
+    ipc::LaunchReport report{launchId, tool, counts, std::move(diagnostics), {}};
+    const auto reasons = completion.reasons.find(tool);
+    if (reasons != completion.reasons.end() && server_.NegotiatedMinor() >= ipc::LAUNCH_REASONS_MINOR) {
+        report.incompleteReasons = reasons->second;
+    }
+    auto payload = ipc::EncodeLaunchReport(report);
+    if (payload.empty()) {
+        return 0;
+    }
+    return server_.PublishLaunchReport(std::move(payload), static_cast<uint16_t>(flags));
+}
+
 bool ToolManager::PublishReports(
     uint64_t launchId, const std::vector<ReportRecord>& records, const ReportTemplateOverrides& templates,
-    uint64_t& ticket, const std::map<ReportTool, bool>& checks, const std::string& initcheckUncertainty,
-    const std::map<ReportTool, std::string>& checkerFailures)
+    uint64_t& ticket, const LaunchCompletion& completion)
 {
     auto summaries = detail::CountReportRecords(records);
-    for (const auto& check : checks) {
+    for (const auto& check : completion.checks) {
         summaries.try_emplace(check.first);
     }
     std::map<ReportTool, std::string> diagnostics;
@@ -920,28 +954,7 @@ bool ToolManager::PublishReports(
         diagnostics[record.key.tool] += rendered + "\n\n";
     }
     for (const auto& [tool, counts] : summaries) {
-        uint32_t flags = counts.errors != 0 || counts.hazards != 0 ? ipc::FLAG_HAS_ERRORS : 0u;
-        const auto check = checks.find(tool);
-        if (check != checks.end()) {
-            flags |= static_cast<uint32_t>(ipc::FLAG_LAUNCH_CHECK_STATUS);
-            if (!check->second) {
-                flags |= static_cast<uint32_t>(ipc::FLAG_ANALYSIS_INCOMPLETE);
-            }
-        }
-        if (tool == ReportTool::INITCHECK && !initcheckUncertainty.empty()) {
-            flags |= static_cast<uint32_t>(ipc::FLAG_INITCHECK_ORDER_UNCERTAIN);
-            diagnostics[tool] += "npu_check: Initcheck analysis incomplete for launch " + std::to_string(launchId) +
-                                 ":" + initcheckUncertainty + '\n';
-        }
-        const auto failure = checkerFailures.find(tool);
-        if (failure != checkerFailures.end()) {
-            diagnostics[tool] += "========= INCOMPLETE: pid=" + std::to_string(getpid()) +
-                                 " launch_id=" + std::to_string(launchId) + " checker=" + ipc::CheckerName(tool) +
-                                 " stage=checker_analysis reason=" + failure->second + '\n';
-        }
-        const auto queued = server_.PublishLaunchReport(
-            ipc::EncodeLaunchReport({launchId, tool, counts, std::move(diagnostics[tool]), {}}),
-            static_cast<uint16_t>(flags));
+        const auto queued = PublishCheckerReport(launchId, tool, counts, std::move(diagnostics[tool]), completion);
         if (queued == 0) {
             return false;
         }
@@ -960,9 +973,7 @@ void ToolManager::PublishLaunchReportsLocked(const std::vector<LaunchCompletion>
         uint64_t ticket =
             PublishCommonLaunch(launch.id, launch.failureReason.empty(), launch.failureReason, launch.internalFailure);
         const std::vector<ReportRecord> empty;
-        const bool failed = !PublishReports(
-            launch.id, records.empty() ? empty : records.mapped(), {}, ticket, launch.checks,
-            launch.initcheckUncertainty, launch.checkerFailures);
+        const bool failed = !PublishReports(launch.id, records.empty() ? empty : records.mapped(), {}, ticket, launch);
         completedLaunches_.insert_or_assign(launch.id, LaunchDelivery{launch.stream, launch.deviceId, ticket, failed});
         if (failed) {
             reportDeliveryFailed_ = true;

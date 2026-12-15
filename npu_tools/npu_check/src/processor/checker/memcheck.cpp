@@ -716,7 +716,7 @@ std::vector<NpuCheckMemcheckReport> Memcheck::CollectCompletedLaunch(uint64_t la
     if (analysis_->Managed()) {
         if (observedLaunches_.erase(launchId) == 0) {
             unfinishedLaunches_ = true;
-            MarkLaunchIncomplete(launchId);
+            MarkLaunchIncomplete(launchId, {"missing_launch_event"});
             return reports;
         }
         CollectLaunch(launchId, reports);

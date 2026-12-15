@@ -140,6 +140,11 @@ std::string FormatBlockType(std::uint32_t blockType)
     }
 }
 
+std::string LaunchContext(std::uint64_t launchId)
+{
+    return launchId == 0 ? "" : " launch (" + std::to_string(launchId) + ")";
+}
+
 std::string FormatLaunchId(std::uint64_t launchId) { return launchId == 0 ? "<unknown>" : std::to_string(launchId); }
 
 std::string FormatLocation(const NpuCheckReportExecContext& exec, bool includeAt)
@@ -181,6 +186,7 @@ void PutExecFields(const NpuCheckReportExecContext& exec, ReportFields* fields)
     (*fields)["blockType"] = FormatBlockType(exec.blockType);
     (*fields)["blockId"] = std::to_string(exec.blockId);
     (*fields)["pipeName"] = OrUnknown(exec.pipeName);
+    (*fields)["launchContext"] = LaunchContext(exec.launchId);
     (*fields)["launchId"] = FormatLaunchId(exec.launchId);
     (*fields)["binaryId"] = std::to_string(exec.binaryId);
     (*fields)["functionId"] = std::to_string(exec.functionId);

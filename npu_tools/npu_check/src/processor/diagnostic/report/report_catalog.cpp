@@ -18,9 +18,9 @@ namespace {
 constexpr char kRaceHazardTemplate[] =
     "========= {{Severity}}:[RACECHECK] {{raceKind}} race detected.\n"
     "=========     current access: {{currentAccess}} {{currentActor}}, range [0x{{currentRangeBegin}}, "
-    "0x{{currentRangeEnd}})\n"
+    "0x{{currentRangeEnd}}){{currentLaunchContext}}\n"
     "=========     previous access: {{previousAccess}} {{previousActor}}, range [0x{{previousRangeBegin}}, "
-    "0x{{previousRangeEnd}})\n"
+    "0x{{previousRangeEnd}}){{previousLaunchContext}}\n"
     "=========     memory: {{space}}{{memoryOwner}}, overlap [0x{{overlapBegin}}, 0x{{overlapEnd}}), "
     "{{overlapBytes}} bytes\n";
 
@@ -43,14 +43,14 @@ const PatternCatalog& Catalog()
             "========= {{Severity}}:[MEMCHECK] Invalid {{space}} {{access}} of size {{accessBytes}} bytes\n"
             "=========     {{location}}\n"
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}){{threadContext}} "
-            "pipe ({{pipeName}})\n"
+            "pipe ({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{address}} is out of bounds{{capacityContext}}{{ubContext}}\n"),
         MakePattern(
             ReportTool::MEMCHECK, NpuCheckReportPattern::MEMCHECK_MISALIGNED_ACCESS, "misaligned_access",
             "========= {{Severity}}:[MEMCHECK] Invalid {{space}} {{access}} of size {{accessBytes}} bytes\n"
             "=========     {{location}}\n"
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}){{threadContext}} "
-            "pipe ({{pipeName}})\n"
+            "pipe ({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{address}} is misaligned\n"
             "=========     required alignment is {{requiredAlign}} bytes\n"),
         MakePattern(
@@ -58,7 +58,7 @@ const PatternCatalog& Catalog()
             "========= {{Severity}}:[MEMCHECK] Invalid {{space}} {{access}} of size {{accessBytes}} bytes\n"
             "=========     {{location}}\n"
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}){{threadContext}} "
-            "pipe ({{pipeName}})\n"
+            "pipe ({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{address}} is used after free\n"
             "=========     and belongs to allocation at 0x{{base}} of size {{bytes}} bytes\n"),
         MakePattern(
@@ -66,20 +66,22 @@ const PatternCatalog& Catalog()
             "========= {{Severity}}:[MEMCHECK] Invalid {{space}} {{access}} of size {{accessBytes}} bytes\n"
             "=========     {{location}}\n"
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}){{threadContext}} "
-            "pipe ({{pipeName}})\n"
+            "pipe ({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{address}} is used before allocation is available\n"
             "=========     allocation 0x{{base}} of size {{bytes}} bytes was created at serial {{allocSerialNo}}\n"),
         MakePattern(
             ReportTool::MEMCHECK, NpuCheckReportPattern::MEMCHECK_INVALID_FREE, "invalid_free",
             "========= {{Severity}}:[MEMCHECK] Malloc/Free error encountered : Invalid pointer to free\n"
             "=========     at pc 0x{{pc}} in {{kernelName}}\n"
-            "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}) pipe ({{pipeName}})\n"
+            "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}) pipe "
+            "({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{address}}\n"),
         MakePattern(
             ReportTool::MEMCHECK, NpuCheckReportPattern::MEMCHECK_DOUBLE_FREE, "double_free",
             "========= {{Severity}}:[MEMCHECK] Malloc/Free error encountered : Double free\n"
             "=========     at pc 0x{{pc}} in {{kernelName}}\n"
-            "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}) pipe ({{pipeName}})\n"
+            "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}) pipe "
+            "({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{base}}\n"),
         MakePattern(
             ReportTool::MEMCHECK, NpuCheckReportPattern::MEMCHECK_LEAK, "leak",
@@ -150,7 +152,7 @@ const PatternCatalog& Catalog()
             "========= {{Severity}}:[SYNCCHECK] Barrier error detected. {{reason}}.\n"
             "=========     trigger point: {{triggerOperation}} at {{triggerLocation}}\n"
             "=========     by aicore ({{triggerCoreId}}) type ({{triggerType}}) block ({{triggerBlock}}) "
-            "pipe ({{triggerPipe}})\n"
+            "pipe ({{triggerPipe}}){{triggerLaunchContext}}\n"
             "=========     scope {{scope}}, active mask 0x{{activeMask}}, expected mask 0x{{expectedMask}}\n"
             "{{objectLine}}"),
         MakePattern(
@@ -158,7 +160,7 @@ const PatternCatalog& Catalog()
             "========= {{Severity}}:[SYNCCHECK] Barrier error detected. {{reason}}.\n"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) at "
-            "{{triggerLocation}}\n"
+            "{{triggerLocation}}{{triggerLaunchContext}}\n"
             "{{relatedPointLine}}"
             "=========     scope {{scope}}, active mask 0x{{activeMask}}, expected mask 0x{{expectedMask}}\n"
             "{{objectLine}}"),
@@ -167,14 +169,14 @@ const PatternCatalog& Catalog()
             "========= {{Severity}}:[SYNCCHECK] Synchronization error detected. {{reason}}.\n"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
-            "pipe ({{triggerPipe}}) at {{triggerLocation}}\n"
+            "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
             "{{objectLine}}"),
         MakePattern(
             ReportTool::SYNCCHECK, NpuCheckReportPattern::SYNCCHECK_PAIRING_MISMATCH, "pairing_mismatch",
             "========= {{Severity}}:[SYNCCHECK] Synchronization pairing mismatch: {{reasonText}}.\n"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
-            "pipe ({{triggerPipe}}) at {{triggerLocation}}\n"
+            "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
             "{{relatedPointLine}}"
             "{{expectedOperationLine}}"
             "=========     pair kind {{pairKind}}, key ({{pairKey}})\n"),
@@ -183,7 +185,7 @@ const PatternCatalog& Catalog()
             "========= {{Severity}}:[SYNCCHECK] Synchronization error detected. {{reason}}.\n"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
-            "pipe ({{triggerPipe}}) at {{triggerLocation}}\n"
+            "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
             "{{relatedPointLine}}"
             "=========     scope {{scope}}, active mask 0x{{activeMask}}, expected mask 0x{{expectedMask}}\n"
             "{{objectLine}}"),
@@ -192,7 +194,7 @@ const PatternCatalog& Catalog()
             "========= {{Severity}}:[SYNCCHECK] Deadlock detected. {{reason}}.\n"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
-            "pipe ({{triggerPipe}}) at {{triggerLocation}}\n"
+            "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
             "{{relatedPointLine}}"
             "=========     waiting mask 0x{{waitingMask}}, timeout {{timeoutNs}} ns\n"
             "{{objectLine}}"),
@@ -201,7 +203,7 @@ const PatternCatalog& Catalog()
             "========= {{Severity}}:[SYNCCHECK] Synchronization error detected. {{reason}}.\n"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
-            "pipe ({{triggerPipe}}) at {{triggerLocation}}\n"
+            "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
             "=========     primitive {{primitiveKind}}\n"
             "{{objectLine}}"),
         MakePattern(
@@ -210,7 +212,7 @@ const PatternCatalog& Catalog()
             "========= {{Severity}}:[SYNCCHECK] Synchronization instruction sequence error detected. {{reason}}.\n"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
-            "pipe ({{triggerPipe}}) at {{triggerLocation}}\n"
+            "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
             "{{relatedPointLine}}"
             "=========     sequence index {{sequenceIndex}}, active mask 0x{{activeMask}}\n"),
 

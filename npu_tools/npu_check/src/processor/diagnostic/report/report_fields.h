@@ -24,6 +24,7 @@ std::string HexWithPrefix(std::uint64_t value);
 std::string OrUnknown(const std::string& value);
 std::string FormatCoreId(std::uint32_t coreId);
 std::string FormatBlockType(std::uint32_t blockType);
+std::string LaunchContext(std::uint64_t launchId);
 std::string FormatLaunchId(std::uint64_t launchId);
 std::string FormatLocation(const NpuCheckReportExecContext& exec, bool includeAt);
 std::string FormatLocation(const ReportFrame& frame, bool includeAt);

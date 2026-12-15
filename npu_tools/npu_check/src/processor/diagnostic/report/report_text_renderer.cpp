@@ -283,12 +283,16 @@ ReportRenderStatus RenderReportRecord(
     fields.try_emplace("capacityContext", "");
     fields.try_emplace("threadContext", "");
     fields.try_emplace("ubContext", "");
+    fields.try_emplace("launchContext", "");
+    fields.try_emplace("triggerLaunchContext", "");
     PutDerivedLocations(&fields);
     fields["Severity"] = ReportSeverityName(record.severity);
     fields["pattern"] = record.key.pattern;
     const char* raceKind = RaceKindName(record.key);
     if (raceKind != nullptr) {
         fields["raceKind"] = raceKind;
+        fields.try_emplace("previousLaunchContext", "");
+        fields.try_emplace("currentLaunchContext", "");
     }
     const ReportRenderStatus status = RenderReportText(*tpl, fields, out);
     if (status == ReportRenderStatus::SUCCESS) {

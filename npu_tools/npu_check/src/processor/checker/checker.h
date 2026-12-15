@@ -14,6 +14,7 @@
 #include "acl_san/aclsan_api.h"
 #include "diagnostic/report_message.h"
 #include "wire_protocol.h"
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -55,16 +56,24 @@ public:
     virtual std::string TakeLaunchUncertainty(uint64_t) { return {}; }
     virtual bool TakeLaunchIncomplete(uint64_t launchId) { return incompleteLaunches_.erase(launchId) != 0; }
 
+    std::set<std::string> TakeLaunchReasons(uint64_t launchId)
+    {
+        auto entry = launchReasons_.extract(launchId);
+        return entry.empty() ? std::set<std::string>{} : std::move(entry.mapped());
+    }
+
 protected:
-    void MarkLaunchIncomplete(uint64_t launchId)
+    void MarkLaunchIncomplete(uint64_t launchId, const std::set<std::string>& reasons)
     {
         if (launchId != 0) {
             incompleteLaunches_.insert(launchId);
+            launchReasons_[launchId].insert(reasons.begin(), reasons.end());
         }
     }
 
 private:
     std::set<uint64_t> incompleteLaunches_;
+    std::map<uint64_t, std::set<std::string>> launchReasons_;
 };
 
 std::unique_ptr<Checker> CreateChecker(npucheck::ipc::ToolId tool, std::shared_ptr<MemoryAnalysis> analysis = {});

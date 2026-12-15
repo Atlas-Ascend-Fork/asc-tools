@@ -766,7 +766,7 @@ void Initcheck::ReplayMemoryBatch(
         ++stats_.malformedEvents;
         ++replayFailures_["allocation_failure"];
         if (analysis_->Managed()) {
-            MarkLaunchIncomplete(launchId);
+            MarkLaunchIncomplete(launchId, {"allocation_failure"});
         }
         for (const auto& access : memory)
             uncertainDevices_.insert(access.header.deviceId);
@@ -926,7 +926,10 @@ void Initcheck::FinishReplayLaunch(
             evidence.initializationSourcesVisited, evidence.initializationSourcesPruned);
     }
     if (analysis_->Managed() && (!reasons.empty() || degradedInstructions != 0)) {
-        MarkLaunchIncomplete(launchId);
+        MarkLaunchIncomplete(launchId, reasons);
+        if (degradedInstructions != 0) {
+            MarkLaunchIncomplete(launchId, {"degraded_instruction"});
+        }
     }
     if (!reasons.empty()) {
         ++stats_.malformedEvents;

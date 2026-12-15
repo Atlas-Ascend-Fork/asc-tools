@@ -76,7 +76,7 @@ private:
     {
         ++stats_.droppedDeviceOperations;
         if (analysis_->Managed()) {
-            MarkLaunchIncomplete(launchId);
+            MarkLaunchIncomplete(launchId, {"dropped_device_operation"});
         }
     }
     void OnHostMemory(const AclsanCallbackCommonData& common, CheckerReportList& reports);

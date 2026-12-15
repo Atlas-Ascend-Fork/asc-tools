@@ -22,6 +22,7 @@ void PutSyncPointFields(
     const NpuCheckReportCommon& common, const NpuCheckSyncPoint& point, const std::string& prefix, ReportFields* fields)
 {
     PutPrefixedExecFields(point.exec, prefix, fields);
+    (*fields)[prefix + "LaunchContext"] = LaunchContext(point.exec.launchId);
     (*fields)[prefix + "Operation"] = OrUnknown(point.operation);
     if (point.stackRole != ReportStackRole::NONE) {
         if (const ReportFrame* frame = FirstStructuredFrame(common, point.stackRole)) {
@@ -337,7 +338,7 @@ std::string ActualRelatedPointLine(const NpuCheckSyncPoint& point, const ReportF
        << FieldOr(fields, "relatedCoreId", "<unknown>") << ") type (" << FieldOr(fields, "relatedType", "UNKNOWN")
        << ") block (" << FieldOr(fields, "relatedBlock", "0") << ") pipe ("
        << FieldOr(fields, "relatedPipe", "<unknown>") << ") at "
-       << FieldOr(fields, "relatedLocation", "pc 0x0 in <unknown>") << '\n';
+       << FieldOr(fields, "relatedLocation", "pc 0x0 in <unknown>") << LaunchContext(point.exec.launchId) << '\n';
     return os.str();
 }
 

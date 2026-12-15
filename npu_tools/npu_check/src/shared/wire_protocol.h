@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace npucheck::ipc {
@@ -25,7 +26,8 @@ namespace npucheck::ipc {
 constexpr uint32_t PROTOCOL_MAGIC = 0x4e53414eu;
 constexpr uint16_t PROTOCOL_MAJOR = 1;
 constexpr uint16_t LAUNCH_REPORT_MINOR = 1;
-constexpr uint16_t PROTOCOL_MINOR = LAUNCH_REPORT_MINOR;
+constexpr uint16_t LAUNCH_REASONS_MINOR = 2;
+constexpr uint16_t PROTOCOL_MINOR = LAUNCH_REASONS_MINOR;
 // 帧头固定 36 字节，布局见下方 EncodeFrame。字段顺序、宽度与偏移属于 wire ABI，
 // 增删字段或改变偏移都是 major 变更。
 constexpr size_t WIRE_HEADER_SIZE = 36;
@@ -238,6 +240,7 @@ struct LaunchReport {
     ToolSummary counts;
     std::string diagnostics;
     std::optional<bool> analysisComplete;
+    std::set<std::string> incompleteReasons{};
 };
 
 std::string EncodeLaunchReport(const LaunchReport& report);

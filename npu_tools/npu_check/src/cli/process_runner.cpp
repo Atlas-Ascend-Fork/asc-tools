@@ -11,6 +11,7 @@
 #include "process_runner.h"
 
 #include "uds_client.h"
+#include "launch_summary.h"
 #include "npu_tool_log.h"
 
 #include <algorithm>
@@ -982,11 +983,6 @@ struct ReportState {
     bool instrumentationFailed = false;
 };
 
-struct LaunchCheckCounts {
-    size_t complete = 0;
-    size_t incomplete = 0;
-};
-
 std::string CommonFailureStage(std::string_view reason)
 {
     if (reason == "jti_unsupported" || reason == "deferred_instrumentation_failed" ||
@@ -1013,9 +1009,17 @@ std::string IncompleteLaunchPrefix(pid_t pid, uint64_t launchId)
 
 using CheckerTerminals = std::map<std::pair<uint64_t, ReportTool>, bool>;
 
+struct SessionTotals {
+    Summaries diagnostics;
+    LaunchCounts checks;
+    LaunchSummary summary;
+    size_t commonFailures = 0;
+    bool hasLaunch = false;
+};
+
 void CompleteMissingChecks(
     const PeerReport& peer, const ipc::ConfigureRequest& config, OutputSink& output, CheckerTerminals& checks,
-    size_t& commonFailures)
+    SessionTotals& totals)
 {
     for (const auto& [id, common] : peer.report.commonLaunches) {
         const bool commonComplete = common.analysisComplete.value_or(false);
@@ -1024,6 +1028,8 @@ void CompleteMissingChecks(
             const auto key = std::make_pair(id, ipc::ToReportTool(checker));
             const auto [terminal, inserted] = checks.emplace(key, false);
             if (commonComplete && inserted) {
+                totals.summary.AddIncomplete(
+                    peer.pid, id, "checker_analysis", "missing_terminal_report", ipc::ToolName(checker));
                 output.Report(
                     IncompleteLaunchPrefix(peer.pid, id) + " checker=" + ipc::ToolName(checker) +
                         " stage=checker_analysis reason=missing_terminal_report\n",
@@ -1036,9 +1042,10 @@ void CompleteMissingChecks(
             }
         }
         if (!commonComplete) {
-            ++commonFailures;
+            ++totals.commonFailures;
             const std::string reason = common.diagnostics.empty() ? "missing_terminal_report" : common.diagnostics;
             const auto stage = CommonFailureStage(reason);
+            totals.summary.AddIncomplete(peer.pid, id, stage, reason, affected);
             output.Report(
                 IncompleteLaunchPrefix(peer.pid, id) + " stage=" + stage + " reason=" + reason +
                     (affected.empty() ? "" : " affected_checkers=" + affected) + '\n',
@@ -1102,8 +1109,7 @@ public:
     {
         ReportState state;
         state.failed = !anyReady_.load() || failed_;
-        Summaries summaries;
-        std::map<ReportTool, LaunchCheckCounts> launchChecks;
+        SessionTotals totals;
         const bool grouped = std::any_of(
             peers_.begin(), peers_.end(), [child](const auto& peer) { return peer->pid != child && peer->ready; });
         const bool showSummary = std::any_of(
@@ -1111,39 +1117,26 @@ public:
         if (showSummary) {
             output_.Report("========= NPU-CHECK\n", true);
         }
-        size_t commonFailures = 0;
         for (const auto& peer : peers_) {
             EmitPeer(*peer, grouped);
-            CheckerTerminals terminals;
-            for (const auto& launch : peer->report.launchReports) {
-                if (launch.analysisComplete.has_value() &&
-                    !terminals.emplace(std::make_pair(launch.launchId, launch.tool), *launch.analysisComplete).second) {
-                    continue;
-                }
-                if (launch.counts.HasDiagnostics()) {
-                    summaries[launch.tool] += launch.counts;
-                }
-            }
-            CompleteMissingChecks(*peer, configure_, output_, terminals, commonFailures);
-            for (const auto& [key, complete] : terminals) {
-                auto& count = launchChecks[key.second];
-                if (complete) {
-                    ++count.complete;
-                } else {
-                    ++count.incomplete;
-                }
-            }
+            CollectTotals(*peer, grouped, totals);
             AccumulateReportState(*peer, state);
         }
-        state.launchAnalysisIncomplete =
-            commonFailures != 0 || std::any_of(launchChecks.begin(), launchChecks.end(), [](const auto& entry) {
-                return entry.second.incomplete != 0;
-            });
+        state.launchAnalysisIncomplete = totals.commonFailures != 0 ||
+                                         std::any_of(totals.checks.begin(), totals.checks.end(), [](const auto& entry) {
+                                             return entry.second.incomplete != 0;
+                                         });
         if (anyReady_) {
             std::string text;
-            AppendReportSummaries(summaries, &text);
-            text += "common_stage_incomplete=" + std::to_string(commonFailures) + '\n';
-            AppendLaunchCheckCounts(configure_, launchChecks, text);
+            if (!totals.hasLaunch && !state.failed && !state.instrumentationFailed && !state.truncated) {
+                text += "========= WARNING: No kernel launches were checked.\n"
+                        "=========          The application may not have launched any kernels,\n"
+                        "=========          or the launch path may not be supported by npu-check.\n\n";
+            }
+            totals.summary.Append(grouped, text);
+            AppendReportSummaries(totals.diagnostics, &text);
+            text += "common_stage_incomplete=" + std::to_string(totals.commonFailures) + '\n';
+            AppendLaunchCheckCounts(configure_, totals.checks, text);
             output_.Report(text, showSummary);
             EmitAnalysisStatus(state.launchAnalysisIncomplete, grouped, showSummary);
         }
@@ -1151,6 +1144,59 @@ public:
     }
 
 private:
+    static void CollectReasons(const PeerReport& peer, const ipc::LaunchReport& launch, LaunchSummary& summary)
+    {
+        const auto common = peer.report.commonLaunches.find(launch.launchId);
+        const bool commonFailed =
+            common != peer.report.commonLaunches.end() && !common->second.analysisComplete.value_or(false);
+        const auto checker = ipc::CheckerName(launch.tool);
+        if (launch.incompleteReasons.empty() && !commonFailed) {
+            summary.AddIncomplete(peer.pid, launch.launchId, "checker_analysis", "unknown", checker);
+        }
+        for (const auto& reason : launch.incompleteReasons) {
+            summary.AddIncomplete(peer.pid, launch.launchId, "checker_analysis", reason, checker);
+        }
+    }
+
+    void CollectTotals(const PeerReport& peer, bool grouped, SessionTotals& totals) const
+    {
+        CheckerTerminals terminals;
+        Summaries diagnostics;
+        totals.hasLaunch = totals.hasLaunch || !peer.report.commonLaunches.empty();
+        for (const auto& launch : peer.report.launchReports) {
+            totals.hasLaunch = totals.hasLaunch || launch.launchId != 0;
+            if (launch.analysisComplete.has_value()) {
+                const auto key = std::make_pair(launch.launchId, launch.tool);
+                if (!terminals.emplace(key, *launch.analysisComplete).second) {
+                    continue;
+                }
+                if (!*launch.analysisComplete) {
+                    CollectReasons(peer, launch, totals.summary);
+                }
+            }
+            if (launch.counts.HasDiagnostics()) {
+                diagnostics[launch.tool] += launch.counts;
+                totals.diagnostics[launch.tool] += launch.counts;
+            }
+        }
+        CompleteMissingChecks(peer, configure_, output_, terminals, totals);
+        LaunchCounts checks;
+        for (const auto& [key, complete] : terminals) {
+            auto& count = checks[key.second];
+            auto& global = totals.checks[key.second];
+            if (complete) {
+                ++count.complete;
+                ++global.complete;
+            } else {
+                ++count.incomplete;
+                ++global.incomplete;
+            }
+        }
+        if (grouped && peer.ready) {
+            totals.summary.AddProcess(peer.pid, configure_, checks, diagnostics);
+        }
+    }
+
     void EmitAnalysisStatus(bool incomplete, bool grouped, bool showSummary) const
     {
         const std::string_view status =

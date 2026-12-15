@@ -18,6 +18,10 @@
 namespace npucheck::ipc {
 namespace {
 
+// Minor 2 reserves the high bit of the tool field for a length-prefixed reason list.
+constexpr uint32_t HAS_LAUNCH_REASONS = 0x8000U;
+constexpr size_t MAX_LAUNCH_REASONS = 256;
+constexpr size_t MAX_REASON_BYTES = 1024;
 constexpr unsigned BITS_PER_WIRE_BYTE = 8;
 
 class Encoder {
@@ -392,7 +396,13 @@ std::string EncodeLaunchReport(const LaunchReport& report)
 {
     Encoder encoder;
     encoder.PutU64(report.launchId);
-    encoder.PutU16(static_cast<uint16_t>(report.tool));
+    const auto tool = static_cast<uint32_t>(report.tool);
+    const auto& reasons = report.incompleteReasons;
+    if (reasons.size() > MAX_LAUNCH_REASONS) {
+        return {};
+    }
+    const uint32_t encodedTool = reasons.empty() ? tool : (tool | HAS_LAUNCH_REASONS);
+    encoder.PutU16(static_cast<uint16_t>(encodedTool));
     encoder.PutU64(report.counts.errors);
     encoder.PutU64(report.counts.warnings);
     encoder.PutU64(report.counts.infos);
@@ -400,6 +410,14 @@ std::string EncodeLaunchReport(const LaunchReport& report)
     encoder.PutU64(report.counts.unused);
     encoder.PutU64(report.counts.hazards);
     encoder.PutU64(report.counts.deadlocks);
+    if (!reasons.empty()) {
+        encoder.PutU16(static_cast<uint16_t>(reasons.size()));
+        for (const auto& reason : reasons) {
+            if (reason.empty() || reason.size() > MAX_REASON_BYTES || !encoder.PutString(reason)) {
+                return {};
+            }
+        }
+    }
     const auto header = encoder.Take();
     std::string payload(header.begin(), header.end());
     payload += report.diagnostics;
@@ -410,12 +428,28 @@ bool DecodeLaunchReport(std::string_view bytes, LaunchReport& report)
 {
     const auto* data = reinterpret_cast<const uint8_t*>(bytes.data());
     Decoder decoder(data, bytes.size());
-    uint16_t tool = 0;
+    uint16_t encodedTool = 0;
     auto& counts = report.counts;
-    if (!decoder.GetU64(report.launchId) || !decoder.GetU16(tool) || !decoder.GetU64(counts.errors) ||
+    if (!decoder.GetU64(report.launchId) || !decoder.GetU16(encodedTool) || !decoder.GetU64(counts.errors) ||
         !decoder.GetU64(counts.warnings) || !decoder.GetU64(counts.infos) || !decoder.GetU64(counts.leaks) ||
         !decoder.GetU64(counts.unused) || !decoder.GetU64(counts.hazards) || !decoder.GetU64(counts.deadlocks)) {
         return false;
+    }
+    report.incompleteReasons.clear();
+    uint32_t tool = encodedTool;
+    if ((tool & HAS_LAUNCH_REASONS) != 0U) {
+        tool ^= HAS_LAUNCH_REASONS;
+        uint16_t count = 0;
+        if (!decoder.GetU16(count) || count == 0 || count > MAX_LAUNCH_REASONS) {
+            return false;
+        }
+        for (uint16_t i = 0; i < count; ++i) {
+            std::string reason;
+            if (!decoder.GetString(reason, MAX_REASON_BYTES) || reason.empty()) {
+                return false;
+            }
+            report.incompleteReasons.insert(std::move(reason));
+        }
     }
     report.tool = static_cast<ReportTool>(tool);
     report.diagnostics.assign(bytes.substr(decoder.Offset()));

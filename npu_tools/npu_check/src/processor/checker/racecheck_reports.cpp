@@ -199,6 +199,7 @@ void PutActor(
     if (!host) {
         PutAccess(device, range, prefix, accessPrefix, fields);
         fields[name + "Actor"] = DeviceActor(device);
+        fields[name + "LaunchContext"] = detail::LaunchContext(device.header.launchId);
         return;
     }
     fields[name + "Actor"] = "by Host API " + host->apiName + " (device " + std::to_string(host->deviceId) + ")";
