@@ -33,9 +33,13 @@ MC² 算子 = AIC（matmul 计算）+ AIV（UDMA/shmem 跨卡通信）分离架�
 **执行载体**：`ops-mechanism/scripts/mc2_search.py`——上述算法的脚本化：
 
 ```bash
-python3 skills/ops-mechanism/scripts/mc2_search.py \
+# 在 tool-ops-tune 套件根目录运行。将工程绝对路径和算子名替换为实际值。
+project_dir="/absolute/path/to/operator-project"
+output_dir="$project_dir/tuning_artifacts/<op>"
+mkdir -p "$output_dir"
+python3 ops-mechanism/scripts/mc2_search.py \
     --m 4096 --base-n 128 --base-k 64 --used-core-num 16 \
-    --r-value 2.4 --soc a5 -o candidates.json
+    --r-value 2.4 --soc a5 -o "$output_dir/mc2_candidates.json"
 ```
 
 - 容量剪枝②读 `ops-verdict/references/soc-spec.yaml`（不硬编码）；

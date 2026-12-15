@@ -31,10 +31,13 @@ description: 调优结果可视化报告。把 tuning_artifacts（verdict 判定
 
 ```bash
 # 前置：batch_pipeline 已产出矩阵目录（comparison_matrix.md + 逐 case 子目录）
-python3 skills/ops-verdict/scripts/render_html.py \
-    --matrix-dir tuning_artifacts/<op>/matrix \
+# 在 tool-ops-tune 套件根目录运行。将 project_dir、<op> 和 <soc> 替换为实际值。
+project_dir="/absolute/path/to/operator-project"
+output_dir="$project_dir/tuning_artifacts/<op>"
+python3 ops-verdict/scripts/render_html.py \
+    --matrix-dir "$output_dir/matrix" \
     --title "OpsTune 调优报告 — <op>@<soc>" \
-    -o tuning_artifacts/<op>/report.html
+    -o "$output_dir/report.html"
 ```
 
 | 区块 | 内容 | 数据源 |
@@ -59,12 +62,17 @@ REPORT.md 六要素中「逐 case 对比表」「保留与回滚清单」两节�
 ## 与生成链的完整编排（调优结束时一条链）
 
 ```bash
-# ① 矩阵（batch_pipeline --from-collect 或显式 --perf）
-python3 .../batch_pipeline.py --cases cases.csv --from-collect <collect_root> \
-    --baseline-variant baseline --after-variants round-01-<mech> \
-    --scope scope.json --output-dir tuning_artifacts/<op>/matrix
-# ② 静态 HTML
-python3 .../render_html.py --matrix-dir tuning_artifacts/<op>/matrix -o tuning_artifacts/<op>/report.html
+# 在 tool-ops-tune 套件根目录运行。替换工程路径、<op> 和 <mech>。
+# 示例从工程根读取 cases.csv，从算子产物目录读取 scope.json 和 collect_out/perf_data.csv。
+project_dir="/absolute/path/to/operator-project"
+output_dir="$project_dir/tuning_artifacts/<op>"
+# 生成矩阵成功后再渲染报告。已有性能 CSV 时可将 --from-collect 及其参数替换为 --perf 和 CSV 绝对路径。
+python3 ops-verdict/scripts/batch_pipeline.py \
+    --cases "$project_dir/cases.csv" --from-collect "$output_dir/collect_out" \
+    --baseline-variant baseline --after-variants "round-01-<mech>" \
+    --scope "$output_dir/scope.json" --output-dir "$output_dir/matrix" && \
+    python3 ops-verdict/scripts/render_html.py \
+        --matrix-dir "$output_dir/matrix" -o "$output_dir/report.html"
 ```
 
 产物索引：comparison_matrix.md 末尾自动生成归档清单；report.html 一并
