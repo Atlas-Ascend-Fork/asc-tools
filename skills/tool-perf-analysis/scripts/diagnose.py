@@ -86,10 +86,11 @@ def find_ops_tune(explicit: str | None) -> Path:
             return root
     found = "\n  ".join(str(c) for c in cands)
     raise SystemExit(
-        "ERROR: 未找到 tool-ops-tune 套件（需含 ops-verdict 与 ops-mechanism 子域）。\n"
-        f"  已探测:\n  {found}\n"
-        "  安装方式见 https://gitcode.com/cann/asc-tools skills/tool-ops-tune，"
-        "或用 --ops-tune <路径> 显式指定。"
+        "ERROR: tool-ops-tune suite not found "
+        "(must contain the ops-verdict and ops-mechanism subdomains).\n"
+        f"  searched:\n  {found}\n"
+        "  See https://gitcode.com/cann/asc-tools skills/tool-ops-tune for "
+        "installation, or pass --ops-tune <path> explicitly."
     )
 
 
@@ -101,37 +102,49 @@ def run(cmd: list[str], label: str, t0: float) -> float:
             f"[{label}] FAILED (exit {r.returncode})\n{r.stdout}\n{r.stderr}",
             file=sys.stderr,
         )
-        raise SystemExit(f"{label} 失败（exit {r.returncode}）")
+        raise SystemExit(f"{label} failed (exit {r.returncode})")
     for line in r.stdout.splitlines():
         print(f"[{label}] {line}")
     return dt
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="tool-perf-analysis 性能报告解读主执行器")
+    ap = argparse.ArgumentParser(
+        description="tool-perf-analysis performance report reader (main entry)"
+    )
     g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument("--rep", help="npu-compute .npu-rep 报告（Ascend 950 / dav-3510）")
-    g.add_argument("--prof", help="msopprof 采集目录（非 950 芯片）")
+    g.add_argument(
+        "--rep", help="npu-compute .npu-rep report path (Ascend 950 / dav-3510)"
+    )
+    g.add_argument("--prof", help="msopprof collection directory (non-950 chip)")
     ap.add_argument(
         "--soc",
         default=None,
         choices=["a2", "a3", "a5"],
-        help="SoC（msopprof 源必填；npu-rep 源从 HardwareInfo 自动识别）",
+        help="SoC (required for msopprof sources; npu-rep sources auto-detect it from HardwareInfo)",
     )
     ap.add_argument("--kernel-name", default=None)
     ap.add_argument(
-        "--ops-tune", default=None, help="tool-ops-tune 根目录（缺省自动探测）"
+        "--ops-tune",
+        default=None,
+        help="tool-ops-tune root directory (auto-detected by default)",
     )
-    ap.add_argument("--max-findings", type=int, default=3, help="候选方案上限")
     ap.add_argument(
-        "-o", "--output-dir", default=None, help="输出目录（缺省 diagnose_out/<名字>）"
+        "--max-findings", type=int, default=3, help="maximum number of candidate plans"
+    )
+    ap.add_argument(
+        "-o",
+        "--output-dir",
+        default=None,
+        help="output directory (default: diagnose_out/<name>)",
     )
     args = ap.parse_args()
 
     if args.prof and not args.soc:
         raise SystemExit(
-            "ERROR: msopprof 源（--prof）必须显式 --soc a2|a3|a5"
-            "（产物无 HardwareInfo，峰值标尺无法自动识别）"
+            "ERROR: msopprof source (--prof) requires an explicit --soc a2|a3|a5 "
+            "(the products carry no HardwareInfo, so the peak scale cannot be "
+            "auto-detected)"
         )
 
     t0 = time.time()
@@ -140,7 +153,7 @@ def main() -> int:
 
     src = Path(args.rep) if args.rep else Path(args.prof)
     if not src.exists():
-        raise SystemExit(f"ERROR: 输入不存在: {src}")
+        raise SystemExit(f"ERROR: input does not exist: {src}")
     name = src.stem or src.name
 
     outdir = Path(args.output_dir) if args.output_dir else Path("diagnose_out") / name
@@ -172,9 +185,11 @@ def main() -> int:
     soc = facts.get("soc")
     if not soc:
         raise SystemExit(
-            "ERROR: 无法确定 SoC——msopprof 源必须显式 --soc a2|a3|a5；"
-            "npu-compute 源需报告含 HardwareInfo.jsonl（chip info）。"
-            "不做静默回落（A2 与 A5 的 GM 峰值/核数标尺差异足以改变 Bound 结论）。"
+            "ERROR: cannot determine SoC -- msopprof sources must pass "
+            "--soc a2|a3|a5 explicitly; npu-compute sources need a report that "
+            "carries HardwareInfo.jsonl (chip info). No silent fallback: the GM "
+            "peak / core-count scales of A2 and A5 differ enough to change the "
+            "Bound verdict."
         )
     rules = ops_tune / "ops-verdict" / "rules"
     vcmd = [
@@ -206,8 +221,9 @@ def main() -> int:
         # 无任何标量：不伪造数值标量送判定引擎（伪造 task_duration_us=0 会把
         # 「缺失」伪装成「实测 0」，掩盖本应出现的 INSUFFICIENT_DATA）
         print(
-            "WARN: 无可用标量（OpBasicInfo/summary 均未产出），"
-            "判定引擎将按绑定契约输出 INSUFFICIENT_DATA",
+            "WARN: no usable scalars (neither OpBasicInfo nor summary produced "
+            "any), the verdict engine will report INSUFFICIENT_DATA per its "
+            "binding contract",
             file=sys.stderr,
         )
     run(vcmd, "verdict", t0)
@@ -220,6 +236,8 @@ def main() -> int:
     # 人读化补强（不改判定，只改呈现）：L0_STALL_DOMINANT 的规则名是占位文案，
     # 用 PcSampling top_stall 枚举补全为「指令 stall 主导：<stall 语义>」
     pcs = facts.get("pcsampling") or {}
+    # The display name is report body prose (Chinese), not terminal log output:
+    # keep it in the report language so a finding does not mix languages.
     stall_zh = {
         "scoreboard_not_ready": "访存依赖等待（scoreboard not ready）",
         "nop_cycles": "空转周期主导",
@@ -317,7 +335,7 @@ def main() -> int:
     run(rcmd, "render", t0)
 
     elapsed = time.time() - t0
-    print(f"[done] {elapsed:.2f}s  → {outdir}/report.md + {outdir}/report.html")
+    print(f"[done] {elapsed:.2f}s  -> {outdir}/report.md + {outdir}/report.html")
     return 0
 
 

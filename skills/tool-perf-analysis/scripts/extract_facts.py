@@ -207,8 +207,14 @@ def filter_rows_by_kernel(
 
 def kernel_selection_reason(names: list[str], kernel_name: str | None) -> str:
     if kernel_name and kernel_name not in names:
-        return f"--kernel-name {kernel_name!r} 不在 CSV Op Name 集合中（实际：{names}）"
-    return f"多个 kernel（{names}）且未指定 --kernel-name，无法确定目标归属"
+        return (
+            f"--kernel-name {kernel_name!r} is not in the CSV Op Name set "
+            f"(actual: {names})"
+        )
+    return (
+        f"multiple kernels ({names}) and no --kernel-name given, "
+        "cannot attribute the target"
+    )
 
 
 def col_first(row: dict, cols: list[str]):
@@ -256,7 +262,7 @@ def _report_digest(rep_path: Path) -> str:
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(chunk)
     except OSError as error:
-        raise RuntimeError(f"读取 npu-rep 失败: {rep_path}: {error}") from error
+        raise RuntimeError(f"failed to read npu-rep: {rep_path}: {error}") from error
     return digest.hexdigest()
 
 
@@ -306,9 +312,9 @@ def unpack_rep(rep_path: Path, workdir: Path) -> Path:
                 text=True,
             )
             if r.returncode != 0:
-                raise RuntimeError(f"npu-rep 解包失败: {r.stderr.strip()}")
+                raise RuntimeError(f"failed to unpack npu-rep: {r.stderr.strip()}")
             if _report_digest(rep_path) != digest:
-                raise RuntimeError("npu-rep 在解包期间发生变化；请重试")
+                raise RuntimeError("the npu-rep changed while being unpacked; retry")
             out = workdir / f"rep-{digest}-{uuid.uuid4().hex}"
             metadata = {
                 "directory": out.name,
@@ -607,35 +613,45 @@ def detect_source(arg: Path) -> str:
     if arg.suffix == ".npu-rep" or arg.name.endswith(".npu-rep"):
         return "npu-compute"
     raise SystemExit(
-        f"ERROR: 无法判定输入形态（需 .npu-rep 文件或 msopprof PROF_* 目录）: {arg}"
+        "ERROR: cannot determine the input form "
+        f"(expected a .npu-rep file or an msopprof PROF_* directory): {arg}"
     )
 
 
 def main() -> int:
     here = Path(__file__).resolve().parent
     default_spec = here.parents[0] / "references" / "soc-spec.yaml"
-    ap = argparse.ArgumentParser(description="tool-perf-analysis 事实抽取器")
+    ap = argparse.ArgumentParser(description="tool-perf-analysis fact extractor")
     g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument("--rep", help="npu-compute 生成的 .npu-rep 报告路径")
-    g.add_argument("--prof", help="msopprof 采集目录（PROF_*，含 OpBasicInfo.csv）")
-    ap.add_argument("--kernel-name", default=None, help="多 kernel CSV 过滤（防混采）")
+    g.add_argument("--rep", help="path to the .npu-rep report produced by npu-compute")
+    g.add_argument(
+        "--prof",
+        help="msopprof collection directory (PROF_*, contains OpBasicInfo.csv)",
+    )
+    ap.add_argument(
+        "--kernel-name",
+        default=None,
+        help="multi-kernel CSV filter (avoids mixed sampling)",
+    )
     ap.add_argument(
         "--soc",
         default=None,
         choices=["a2", "a3", "a5"],
-        help="SoC 覆盖（msopprof 产物无 HardwareInfo 时必填：a2=910B/910_93, a3=910_9x, a5=950）",
+        help="SoC override (required when an msopprof product has no HardwareInfo: a2=910B/910_93, a3=910_9x, a5=950)",
     )
     ap.add_argument("--soc-spec", default=str(default_spec))
     ap.add_argument(
-        "--workdir", default=None, help="解包临时目录（相同内容且解包完成时复用）"
+        "--workdir",
+        default=None,
+        help="temporary unpack directory (reused when content matches and unpacking finished)",
     )
-    ap.add_argument("-o", "--output", required=True, help="facts JSON 输出路径")
+    ap.add_argument("-o", "--output", required=True, help="facts JSON output path")
     args = ap.parse_args()
 
     missing: list[dict] = []
     src_arg = Path(args.rep) if args.rep else Path(args.prof)
     if not src_arg.exists():
-        print(f"ERROR: 输入不存在: {src_arg}", file=sys.stderr)
+        print(f"ERROR: input does not exist: {src_arg}", file=sys.stderr)
         return 1
     source = detect_source(src_arg)
 
@@ -668,7 +684,7 @@ def main() -> int:
                 missing.append(
                     {
                         "metric": "op_info",
-                        "reason": f"OpBasicInfo：{kernel_selection_reason(mixed, args.kernel_name)}",
+                        "reason": f"OpBasicInfo: {kernel_selection_reason(mixed, args.kernel_name)}",
                     }
                 )
             elif rows:
@@ -693,7 +709,9 @@ def main() -> int:
                     )
                 opinfo_path = opbi
         else:
-            missing.append({"metric": "op_info", "reason": "OpBasicInfo.csv 缺失"})
+            missing.append(
+                {"metric": "op_info", "reason": "OpBasicInfo.csv is missing"}
+            )
 
     # ---- SoC 识别（--soc 覆盖 > HardwareInfo 芯片识别 > 未知）----
     chip = hw.get("Device Info", {}).get("chip info", "") if hw else ""
@@ -727,14 +745,14 @@ def main() -> int:
             missing.append(
                 {
                     "metric": "block_stats",
-                    "reason": f"PipeUtilization：{kernel_selection_reason(mixed, args.kernel_name)}",
+                    "reason": f"PipeUtilization: {kernel_selection_reason(mixed, args.kernel_name)}",
                 }
             )
     else:
         missing.append(
             {
                 "metric": "block_stats",
-                "reason": "PipeUtilization.csv 缺失（L1/L2 判定不可用）",
+                "reason": "PipeUtilization.csv is missing (L1/L2 verdicts unavailable)",
             }
         )
 
@@ -744,7 +762,7 @@ def main() -> int:
 
     def bridge(csv_path, cols, name, transform=None, agg="mean", *, percent_cols=()):
         if csv_path is None:
-            missing.append({"metric": name, "reason": "产物缺失"})
+            missing.append({"metric": name, "reason": "product is missing"})
             return
         rows = load_csv_rows(Path(csv_path))
         rows, mixed = filter_rows_by_kernel(rows, args.kernel_name)
@@ -763,13 +781,21 @@ def main() -> int:
             v, n, col = mean_of(rows, cols, percent_cols=percent_cols)
         if v is None:
             missing.append(
-                {"metric": name, "reason": f"列不存在或全 NA（候选 {cols[:3]}…）"}
+                {
+                    "metric": name,
+                    "reason": f"column is missing or all NA (candidates {cols[:3]}...)",
+                }
             )
             return
         if transform:
             v = transform(v)
             if v is None:
-                missing.append({"metric": name, "reason": "换算失败（峰值标尺缺失）"})
+                missing.append(
+                    {
+                        "metric": name,
+                        "reason": "conversion failed (peak scale missing)",
+                    }
+                )
                 return
         scalars[name] = round(
             v, 6 if name in {"icache_miss_rate", "l2_hit_rate"} else 2
@@ -814,7 +840,10 @@ def main() -> int:
         missing.append(
             {
                 "metric": "mte2_active_bw_pct_of_peak",
-                "reason": f"soc-spec 无 {soc or '<未知 soc>'} GM 峰值标尺（chip={chip or '未知'}），需 --soc-spec 或 --soc 指定",
+                "reason": (
+                    f"soc-spec has no GM peak scale for {soc or '<unknown soc>'} "
+                    f"(chip={chip or 'unknown'}); pass --soc-spec or --soc"
+                ),
             }
         )
     # L1 反证：vec_fp32_ratio / vec_total_cflt_ratio
@@ -852,10 +881,12 @@ def main() -> int:
     if aiv is not None or aic is not None:
         if op_type == "vector" and aiv:
             scalars["physical_cores"] = float(aiv)
-            sources["physical_cores"] = "HardwareInfo ai vector count（芯片实测）"
+            sources["physical_cores"] = (
+                "HardwareInfo ai vector count (measured on chip)"
+            )
         elif aic:
             scalars["physical_cores"] = float(aic)
-            sources["physical_cores"] = "HardwareInfo ai cube count（芯片实测）"
+            sources["physical_cores"] = "HardwareInfo ai cube count (measured on chip)"
     elif soc and soc_spec:
         block_spec = soc_spec.get("socs", {}).get(soc, {})
         sku_hit = None
@@ -875,10 +906,10 @@ def main() -> int:
             ref = soc_reference(soc_spec, soc)
             if ref.get(core_key):
                 scalars["physical_cores"] = float(ref[core_key]["value"])
-                chip_note = f"（chip={chip}）" if chip else ""
+                chip_note = f" (chip={chip})" if chip else ""
             sources["physical_cores"] = (
-                f"soc-spec:{soc} reference {core_key}（典型 SKU 口径，"
-                f"未命中实际 SKU{chip_note}，核利用率可能有偏差）"
+                f"soc-spec:{soc} reference {core_key} (typical SKU scale, "
+                f"no actual SKU matched{chip_note}; core utilization may deviate)"
             )
     # PcSampling → top_stall_pct（L0_STALL_DOMINANT 的生产者；npu-rep 独有）
     pcs = pcsampling(unpacked) if source == "npu-compute" else None
@@ -938,8 +969,8 @@ def main() -> int:
         print(f"[pcsampling] top_stall={pcs['top_stall']}={pcs['top_stall_pct']}%")
     print(f"[scalars] {out['scalar_str']}")
     for m in missing:
-        print(f"  ⚠ missing: {m['metric']} — {m['reason']}", file=sys.stderr)
-    print(f"→ {out_path}")
+        print(f"  WARNING missing: {m['metric']} - {m['reason']}", file=sys.stderr)
+    print(f"-> {out_path}")
     return 0
 
 
