@@ -280,6 +280,9 @@ ReportRenderStatus RenderReportRecord(
     }
 
     ReportFields fields = record.fields;
+    fields.try_emplace("kernelLine", "");
+    fields.try_emplace("currentKernelLine", "");
+    fields.try_emplace("previousKernelLine", "");
     fields.try_emplace("capacityContext", "");
     fields.try_emplace("threadContext", "");
     fields.try_emplace("ubContext", "");

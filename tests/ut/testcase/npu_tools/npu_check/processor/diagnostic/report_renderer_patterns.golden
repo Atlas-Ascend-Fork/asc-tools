@@ -12,7 +12,7 @@
 ===== memcheck.double_free =====
 ========= ERROR:[MEMCHECK] Malloc/Free error encountered : Double free
 =========     at pc 0x<pc> in <kernelName>
-=========     by aicore (<coreId>) type (<blockType>) block (<blockId>) pipe (<pipeName>)
+<kernelLine>=========     by aicore (<coreId>) type (<blockType>) block (<blockId>) pipe (<pipeName>)<launchContext>
 =========     Address 0x<base>
 
 ===== memcheck.host_invalid_access =====
@@ -26,13 +26,13 @@
 ===== memcheck.invalid_access =====
 ========= ERROR:[MEMCHECK] Invalid <space> <access> of size <accessBytes> bytes
 =========     <location>
-=========     by aicore (<coreId>) type (<blockType>) block (<blockId>)<threadContext> pipe (<pipeName>)
+<kernelLine>=========     by aicore (<coreId>) type (<blockType>) block (<blockId>)<threadContext> pipe (<pipeName>)<launchContext>
 =========     Address 0x<address> is out of bounds<capacityContext><ubContext>
 
 ===== memcheck.invalid_free =====
 ========= ERROR:[MEMCHECK] Malloc/Free error encountered : Invalid pointer to free
 =========     at pc 0x<pc> in <kernelName>
-=========     by aicore (<coreId>) type (<blockType>) block (<blockId>) pipe (<pipeName>)
+<kernelLine>=========     by aicore (<coreId>) type (<blockType>) block (<blockId>) pipe (<pipeName>)<launchContext>
 =========     Address 0x<address>
 
 ===== memcheck.leak =====
@@ -42,21 +42,21 @@
 ===== memcheck.misaligned_access =====
 ========= ERROR:[MEMCHECK] Invalid <space> <access> of size <accessBytes> bytes
 =========     <location>
-=========     by aicore (<coreId>) type (<blockType>) block (<blockId>)<threadContext> pipe (<pipeName>)
+<kernelLine>=========     by aicore (<coreId>) type (<blockType>) block (<blockId>)<threadContext> pipe (<pipeName>)<launchContext>
 =========     Address 0x<address> is misaligned
 =========     required alignment is <requiredAlign> bytes
 
 ===== memcheck.use_after_free =====
 ========= ERROR:[MEMCHECK] Invalid <space> <access> of size <accessBytes> bytes
 =========     <location>
-=========     by aicore (<coreId>) type (<blockType>) block (<blockId>)<threadContext> pipe (<pipeName>)
+<kernelLine>=========     by aicore (<coreId>) type (<blockType>) block (<blockId>)<threadContext> pipe (<pipeName>)<launchContext>
 =========     Address 0x<address> is used after free
 =========     and belongs to allocation at 0x<base> of size <bytes> bytes
 
 ===== memcheck.use_before_alloc =====
 ========= ERROR:[MEMCHECK] Invalid <space> <access> of size <accessBytes> bytes
 =========     <location>
-=========     by aicore (<coreId>) type (<blockType>) block (<blockId>)<threadContext> pipe (<pipeName>)
+<kernelLine>=========     by aicore (<coreId>) type (<blockType>) block (<blockId>)<threadContext> pipe (<pipeName>)<launchContext>
 =========     Address 0x<address> is used before allocation is available
 =========     allocation 0x<base> of size <bytes> bytes was created at serial <allocSerialNo>
 
@@ -70,13 +70,13 @@
 =========     Access start: 0x<address>; first uninitialized byte: 0x<firstUninitAddress>
 =========     Allocation base: 0x<base>; initialized bytes: <allocationInitializedBytes>; allocation instance: <allocSerialNo>
 =========     <location>
-=========     device <deviceId>, aicore (<coreId>) type (<blockType>) block (<blockId>) pipe (<pipeName>) in launch (<launchId>)
+<kernelLine>=========     device <deviceId>, aicore (<coreId>) type (<blockType>) block (<blockId>) pipe (<pipeName>) in launch (<launchId>)
 
 ===== initcheck.uninitialized_register_use =====
 ========= ERROR:[INITCHECK] Register <registerName> was used before initialization
 =========     <consumerInstruction> requires initializing register <registerName> before execution
 =========     <location>
-=========     by aicore (<coreId>) type (<blockType>) block (<blockId>) pipe (<pipeName>) in launch (<launchId>)
+<kernelLine>=========     by aicore (<coreId>) type (<blockType>) block (<blockId>) pipe (<pipeName>) in launch (<launchId>)
 
 ===== initcheck.unused_memory =====
 ========= ERROR:[INITCHECK] Unused <space> memory in allocation 0x<base> of size <bytes> bytes
@@ -85,70 +85,70 @@
 
 ===== racecheck.analysis =====
 ========= ERROR:[RACECHECK] Race reported between <firstAccess> access at <firstLocation>
-=========     and <secondAccess> access at <secondLocation> [<hazardCount> hazards]
-
+<previousKernelLine>=========     and <secondAccess> access at <secondLocation> [<hazardCount> hazards]
+<currentKernelLine>
 ===== racecheck.atomic_semantic =====
 ========= ERROR:[RACECHECK] ATOMIC_SEMANTIC race detected.
-=========     current access: <currentAccess> <currentActor>, range [0x<currentRangeBegin>, 0x<currentRangeEnd>)
-=========     previous access: <previousAccess> <previousActor>, range [0x<previousRangeBegin>, 0x<previousRangeEnd>)
-=========     memory: <space><memoryOwner>, overlap [0x<overlapBegin>, 0x<overlapEnd>), <overlapBytes> bytes
+=========     current access: <currentAccess> <currentActor>, range [0x<currentRangeBegin>, 0x<currentRangeEnd>)<currentLaunchContext>
+<currentKernelLine>=========     previous access: <previousAccess> <previousActor>, range [0x<previousRangeBegin>, 0x<previousRangeEnd>)<previousLaunchContext>
+<previousKernelLine>=========     memory: <space><memoryOwner>, overlap [0x<overlapBegin>, 0x<overlapEnd>), <overlapBytes> bytes
 
 ===== racecheck.hazard_raw =====
 ========= ERROR:[RACECHECK] RAW (read after write) race detected.
-=========     current access: <currentAccess> <currentActor>, range [0x<currentRangeBegin>, 0x<currentRangeEnd>)
-=========     previous access: <previousAccess> <previousActor>, range [0x<previousRangeBegin>, 0x<previousRangeEnd>)
-=========     memory: <space><memoryOwner>, overlap [0x<overlapBegin>, 0x<overlapEnd>), <overlapBytes> bytes
+=========     current access: <currentAccess> <currentActor>, range [0x<currentRangeBegin>, 0x<currentRangeEnd>)<currentLaunchContext>
+<currentKernelLine>=========     previous access: <previousAccess> <previousActor>, range [0x<previousRangeBegin>, 0x<previousRangeEnd>)<previousLaunchContext>
+<previousKernelLine>=========     memory: <space><memoryOwner>, overlap [0x<overlapBegin>, 0x<overlapEnd>), <overlapBytes> bytes
 
 ===== racecheck.hazard_war =====
 ========= ERROR:[RACECHECK] WAR (write after read) race detected.
-=========     current access: <currentAccess> <currentActor>, range [0x<currentRangeBegin>, 0x<currentRangeEnd>)
-=========     previous access: <previousAccess> <previousActor>, range [0x<previousRangeBegin>, 0x<previousRangeEnd>)
-=========     memory: <space><memoryOwner>, overlap [0x<overlapBegin>, 0x<overlapEnd>), <overlapBytes> bytes
+=========     current access: <currentAccess> <currentActor>, range [0x<currentRangeBegin>, 0x<currentRangeEnd>)<currentLaunchContext>
+<currentKernelLine>=========     previous access: <previousAccess> <previousActor>, range [0x<previousRangeBegin>, 0x<previousRangeEnd>)<previousLaunchContext>
+<previousKernelLine>=========     memory: <space><memoryOwner>, overlap [0x<overlapBegin>, 0x<overlapEnd>), <overlapBytes> bytes
 
 ===== racecheck.hazard_waw =====
 ========= ERROR:[RACECHECK] WAW (write after write) race detected.
-=========     current access: <currentAccess> <currentActor>, range [0x<currentRangeBegin>, 0x<currentRangeEnd>)
-=========     previous access: <previousAccess> <previousActor>, range [0x<previousRangeBegin>, 0x<previousRangeEnd>)
-=========     memory: <space><memoryOwner>, overlap [0x<overlapBegin>, 0x<overlapEnd>), <overlapBytes> bytes
+=========     current access: <currentAccess> <currentActor>, range [0x<currentRangeBegin>, 0x<currentRangeEnd>)<currentLaunchContext>
+<currentKernelLine>=========     previous access: <previousAccess> <previousActor>, range [0x<previousRangeBegin>, 0x<previousRangeEnd>)<previousLaunchContext>
+<previousKernelLine>=========     memory: <space><memoryOwner>, overlap [0x<overlapBegin>, 0x<overlapEnd>), <overlapBytes> bytes
 
 ===== synccheck.deadlock =====
 ========= ERROR:[SYNCCHECK] Deadlock detected. <reason>.
-=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation>
+<kernelLine>=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation><triggerLaunchContext>
 <relatedPointLine>=========     waiting mask 0x<waitingMask>, timeout <timeoutNs> ns
 <objectLine>
 ===== synccheck.instruction_sequence_mismatch =====
 ========= ERROR:[SYNCCHECK] Synchronization instruction sequence error detected. <reason>.
-=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation>
+<kernelLine>=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation><triggerLaunchContext>
 <relatedPointLine>=========     sequence index <sequenceIndex>, active mask 0x<activeMask>
 
 ===== synccheck.inter_core_divergent =====
 ========= ERROR:[SYNCCHECK] Barrier error detected. <reason>.
-=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) at <triggerLocation>
+<kernelLine>=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) at <triggerLocation><triggerLaunchContext>
 <relatedPointLine>=========     scope <scope>, active mask 0x<activeMask>, expected mask 0x<expectedMask>
 <objectLine>
 ===== synccheck.intra_core_divergent =====
 ========= ERROR:[SYNCCHECK] Barrier error detected. <reason>.
-=========     trigger point: <triggerOperation> at <triggerLocation>
-=========     by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>)
+<kernelLine>=========     trigger point: <triggerOperation> at <triggerLocation>
+=========     by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>)<triggerLaunchContext>
 =========     scope <scope>, active mask 0x<activeMask>, expected mask 0x<expectedMask>
 <objectLine>
 ===== synccheck.invalid_argument =====
 ========= ERROR:[SYNCCHECK] Synchronization error detected. <reason>.
-=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation>
+<kernelLine>=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation><triggerLaunchContext>
 <objectLine>
 ===== synccheck.object_not_initialized =====
 ========= ERROR:[SYNCCHECK] Synchronization error detected. <reason>.
-=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation>
+<kernelLine>=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation><triggerLaunchContext>
 =========     primitive <primitiveKind>
 <objectLine>
 ===== synccheck.pairing_mismatch =====
 ========= ERROR:[SYNCCHECK] Synchronization pairing mismatch: <reasonText>.
-=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation>
+<kernelLine>=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation><triggerLaunchContext>
 <relatedPointLine><expectedOperationLine>=========     pair kind <pairKind>, key (<pairKey>)
 
 ===== synccheck.participant_mismatch =====
 ========= ERROR:[SYNCCHECK] Synchronization error detected. <reason>.
-=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation>
+<kernelLine>=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation><triggerLaunchContext>
 <relatedPointLine>=========     scope <scope>, active mask 0x<activeMask>, expected mask 0x<expectedMask>
 <objectLine>
 ===== soccheck.cross_core_state_inconsistent =====

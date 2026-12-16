@@ -105,6 +105,7 @@ private:
     bool EnableCallbacks(std::string& error);
     void RollbackSanitizer();
     static void LogHandshakeFailure(const std::string& reason) noexcept;
+    std::string KernelLine(uint64_t launchId) const;
     void StoreReportsLocked(CheckerReportList& reports);
     uint64_t PublishCheckerReport(
         uint64_t launchId, ReportTool tool, const ToolSummary& counts, std::string diagnostics,
@@ -149,6 +150,7 @@ private:
     ipc::UdsServer server_{};
     // 权威报告的聚合缓冲。Finalize 一次性写入已渲染的完整 bundle 后取走发出。
     diagnostic::ReportBuffer report_{};
+    std::unordered_map<uint64_t, std::string> kernelNames_;
     std::vector<ReportRecord> sessionRecords_;
     std::unordered_map<uint64_t, std::vector<ReportRecord>> launchRecords_;
     std::unordered_map<uint64_t, std::map<ReportTool, std::string>> checkerFailures_;

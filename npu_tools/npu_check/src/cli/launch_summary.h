@@ -14,7 +14,6 @@
 #include "wire_protocol.h"
 #include <algorithm>
 #include <map>
-#include <set>
 #include <string>
 #include <sys/types.h>
 #include <tuple>
@@ -46,10 +45,11 @@ public:
     }
 
     void AddIncomplete(
-        pid_t pid, uint64_t id, const std::string& stage, const std::string& reason, const std::string& checkers)
+        pid_t pid, const ipc::LaunchReport& launch, const std::string& stage, const std::string& reason,
+        const std::string& checkers)
     {
-        if (id != 0) {
-            failures_[{pid, stage, reason, checkers}].insert(id);
+        if (launch.launchId != 0) {
+            failures_[{pid, stage, reason, checkers}].try_emplace(launch.launchId, launch.kernelName);
         }
     }
 
@@ -81,14 +81,16 @@ private:
     using Table = std::vector<Row>;
     using FailureKey = std::tuple<pid_t, std::string, std::string, std::string>;
     Table processes_{{"PID", "CHECKER", "COMPLETE", "INCOMPLETE", "ERRORS", "WARNINGS"}};
-    std::map<FailureKey, std::set<uint64_t>> failures_;
+    using LaunchNames = std::map<uint64_t, std::string>;
+    std::map<FailureKey, LaunchNames> failures_;
 
-    static std::string FormatIds(const std::set<uint64_t>& ids)
+    static std::string FormatIds(const LaunchNames& ids)
     {
         constexpr size_t maxDisplayed = 5;
         size_t shown = 0;
         std::string result;
-        for (const auto id : ids) {
+        std::string names;
+        for (const auto& [id, name] : ids) {
             if (shown == maxDisplayed) {
                 result += ",... (+" + std::to_string(ids.size() - shown) + ")";
                 break;
@@ -97,9 +99,12 @@ private:
                 result += ',';
             }
             result += std::to_string(id);
+            if (!name.empty()) {
+                names += "\n         launch " + std::to_string(id) + ": " + name;
+            }
             ++shown;
         }
-        return result;
+        return result + names;
     }
 
     static void AppendTable(const std::string& title, const Table& rows, std::string& text)

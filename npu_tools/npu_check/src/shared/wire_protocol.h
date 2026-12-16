@@ -27,7 +27,9 @@ constexpr uint32_t PROTOCOL_MAGIC = 0x4e53414eu;
 constexpr uint16_t PROTOCOL_MAJOR = 1;
 constexpr uint16_t LAUNCH_REPORT_MINOR = 1;
 constexpr uint16_t LAUNCH_REASONS_MINOR = 2;
-constexpr uint16_t PROTOCOL_MINOR = LAUNCH_REASONS_MINOR;
+// Only non-terminal common frames carry the optional launch name in diagnostics.
+constexpr uint16_t LAUNCH_NAME_MINOR = 3;
+constexpr uint16_t PROTOCOL_MINOR = LAUNCH_NAME_MINOR;
 // 帧头固定 36 字节，布局见下方 EncodeFrame。字段顺序、宽度与偏移属于 wire ABI，
 // 增删字段或改变偏移都是 major 变更。
 constexpr size_t WIRE_HEADER_SIZE = 36;
@@ -241,6 +243,7 @@ struct LaunchReport {
     std::string diagnostics;
     std::optional<bool> analysisComplete;
     std::set<std::string> incompleteReasons{};
+    std::string kernelName{}; // CLI retains the start metadata across the terminal frame.
 };
 
 std::string EncodeLaunchReport(const LaunchReport& report);

@@ -802,7 +802,17 @@ void ToolManager::HandleLaunchLifecycleCallback(AclsanCallbackId cbid, const Acl
     if (error.version == ACLSAN_API_VERSION && error.size >= sizeof(error) && error.correlationId != 0 &&
         error.result == ACL_SUCCESS) {
         std::lock_guard<std::mutex> lock(stateMutex_);
-        (void)PublishCommonLaunch(error.correlationId, std::nullopt, {}, false);
+        std::string name = error.apiName == nullptr ? "" : error.apiName;
+        if (name == "<unknown>" || name.find_first_of("\r\n") != std::string::npos) {
+            name.clear();
+        }
+        if (!name.empty()) {
+            kernelNames_.emplace(error.correlationId, name);
+        }
+        if (server_.NegotiatedMinor() < ipc::LAUNCH_NAME_MINOR) {
+            name.clear();
+        }
+        (void)PublishCommonLaunch(error.correlationId, std::nullopt, name, false);
         return;
     }
     HandleErrorCallback(cbid, error);
@@ -876,6 +886,12 @@ void ToolManager::OnCallbackException(const char* reason) noexcept
     }
 }
 
+std::string ToolManager::KernelLine(uint64_t launchId) const
+{
+    const auto found = kernelNames_.find(launchId);
+    return found == kernelNames_.end() ? "" : "=========     Kernel: " + found->second + '\n';
+}
+
 void ToolManager::StoreReportsLocked(CheckerReportList& reports)
 {
     for (auto& report : reports) {
@@ -886,6 +902,17 @@ void ToolManager::StoreReportsLocked(CheckerReportList& reports)
                 "checker report normalization failed report_id=%llu status=%d",
                 static_cast<unsigned long long>(result.reportId), static_cast<int>(result.status));
             continue;
+        }
+        const auto* race = std::get_if<NpuCheckRacecheckReport>(&report);
+        if (race == nullptr) {
+            result.record.fields["kernelLine"] = KernelLine(result.launchId);
+        } else {
+            if (!race->currentHost) {
+                result.record.fields["currentKernelLine"] = KernelLine(race->current.header.launchId);
+            }
+            if (!race->previousHost) {
+                result.record.fields["previousKernelLine"] = KernelLine(race->previous.header.launchId);
+            }
         }
         if (result.launchId == 0 || completedLaunches_.count(result.launchId) != 0) {
             sessionRecords_.push_back(std::move(result.record));
@@ -913,13 +940,13 @@ uint64_t ToolManager::PublishCheckerReport(
     if (tool == ReportTool::INITCHECK && !initcheckUncertainty.empty()) {
         flags |= static_cast<uint32_t>(ipc::FLAG_INITCHECK_ORDER_UNCERTAIN);
         diagnostics += "npu_check: Initcheck analysis incomplete for launch " + std::to_string(launchId) + ":" +
-                       initcheckUncertainty + '\n';
+                       initcheckUncertainty + '\n' + KernelLine(launchId);
     }
     const auto failure = checkerFailures.find(tool);
     if (failure != checkerFailures.end()) {
         diagnostics += "========= INCOMPLETE: pid=" + std::to_string(getpid()) +
                        " launch_id=" + std::to_string(launchId) + " checker=" + ipc::CheckerName(tool) +
-                       " stage=checker_analysis reason=" + failure->second + '\n';
+                       " stage=checker_analysis reason=" + failure->second + '\n' + KernelLine(launchId);
     }
     ipc::LaunchReport report{launchId, tool, counts, std::move(diagnostics), {}};
     const auto reasons = completion.reasons.find(tool);

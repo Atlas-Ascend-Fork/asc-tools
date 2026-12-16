@@ -704,6 +704,19 @@ bool AppendReportText(const ipc::Frame& frame, OutputSink& output, std::string& 
     return true;
 }
 
+void MergeCommonLaunch(ipc::LaunchReport& common, ipc::LaunchReport launch)
+{
+    if (common.analysisComplete.has_value()) {
+        return;
+    }
+    if (!launch.analysisComplete.has_value()) {
+        launch.kernelName.swap(launch.diagnostics);
+    } else {
+        launch.kernelName = std::move(common.kernelName);
+    }
+    common = std::move(launch);
+}
+
 bool AppendLaunchReport(const ipc::Frame& frame, OutputSink& output, ReceivedReport& received)
 {
     if (frame.payload.size() > received.pendingLaunch.max_size() - received.pendingLaunch.size()) {
@@ -727,10 +740,7 @@ bool AppendLaunchReport(const ipc::Frame& frame, OutputSink& output, ReceivedRep
             received.launchInternalError || ipc::HasFrameFlag(frame.flags, ipc::FLAG_LAUNCH_INTERNAL_ERROR);
         received.pendingLaunch.clear();
         if (ipc::HasFrameFlag(frame.flags, ipc::FLAG_LAUNCH_COMMON)) {
-            auto& common = received.commonLaunches[launch.launchId];
-            if (!common.analysisComplete.has_value()) {
-                common = std::move(launch);
-            }
+            MergeCommonLaunch(received.commonLaunches[launch.launchId], std::move(launch));
         } else {
             received.launchReports.push_back(std::move(launch));
         }
@@ -1023,21 +1033,20 @@ void CompleteMissingChecks(
 {
     for (const auto& [id, common] : peer.report.commonLaunches) {
         const bool commonComplete = common.analysisComplete.value_or(false);
+        const auto kernelLine = common.kernelName.empty() ? "" : "=========     Kernel: " + common.kernelName + '\n';
         std::string affected;
         for (const auto& checker : config.tools) {
             const auto key = std::make_pair(id, ipc::ToReportTool(checker));
             const auto [terminal, inserted] = checks.emplace(key, false);
             if (commonComplete && inserted) {
                 totals.summary.AddIncomplete(
-                    peer.pid, id, "checker_analysis", "missing_terminal_report", ipc::ToolName(checker));
+                    peer.pid, common, "checker_analysis", "missing_terminal_report", ipc::ToolName(checker));
                 output.Report(
                     IncompleteLaunchPrefix(peer.pid, id) + " checker=" + ipc::ToolName(checker) +
-                        " stage=checker_analysis reason=missing_terminal_report\n",
+                        " stage=checker_analysis reason=missing_terminal_report\n" + kernelLine,
                     true);
             } else if (!commonComplete && !terminal->second) {
-                if (!affected.empty()) {
-                    affected += ',';
-                }
+                affected += affected.empty() ? "" : ",";
                 affected += ipc::ToolName(checker);
             }
         }
@@ -1045,10 +1054,10 @@ void CompleteMissingChecks(
             ++totals.commonFailures;
             const std::string reason = common.diagnostics.empty() ? "missing_terminal_report" : common.diagnostics;
             const auto stage = CommonFailureStage(reason);
-            totals.summary.AddIncomplete(peer.pid, id, stage, reason, affected);
+            totals.summary.AddIncomplete(peer.pid, common, stage, reason, affected);
             output.Report(
                 IncompleteLaunchPrefix(peer.pid, id) + " stage=" + stage + " reason=" + reason +
-                    (affected.empty() ? "" : " affected_checkers=" + affected) + '\n',
+                    (affected.empty() ? "" : " affected_checkers=" + affected) + '\n' + kernelLine,
                 true);
         }
     }
@@ -1149,12 +1158,13 @@ private:
         const auto common = peer.report.commonLaunches.find(launch.launchId);
         const bool commonFailed =
             common != peer.report.commonLaunches.end() && !common->second.analysisComplete.value_or(false);
+        const auto& identity = common == peer.report.commonLaunches.end() ? launch : common->second;
         const auto checker = ipc::CheckerName(launch.tool);
         if (launch.incompleteReasons.empty() && !commonFailed) {
-            summary.AddIncomplete(peer.pid, launch.launchId, "checker_analysis", "unknown", checker);
+            summary.AddIncomplete(peer.pid, identity, "checker_analysis", "unknown", checker);
         }
         for (const auto& reason : launch.incompleteReasons) {
-            summary.AddIncomplete(peer.pid, launch.launchId, "checker_analysis", reason, checker);
+            summary.AddIncomplete(peer.pid, identity, "checker_analysis", reason, checker);
         }
     }
 

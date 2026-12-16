@@ -19,8 +19,10 @@ constexpr char kRaceHazardTemplate[] =
     "========= {{Severity}}:[RACECHECK] {{raceKind}} race detected.\n"
     "=========     current access: {{currentAccess}} {{currentActor}}, range [0x{{currentRangeBegin}}, "
     "0x{{currentRangeEnd}}){{currentLaunchContext}}\n"
+    "{{currentKernelLine}}"
     "=========     previous access: {{previousAccess}} {{previousActor}}, range [0x{{previousRangeBegin}}, "
     "0x{{previousRangeEnd}}){{previousLaunchContext}}\n"
+    "{{previousKernelLine}}"
     "=========     memory: {{space}}{{memoryOwner}}, overlap [0x{{overlapBegin}}, 0x{{overlapEnd}}), "
     "{{overlapBytes}} bytes\n";
 
@@ -30,18 +32,14 @@ PatternCatalog::value_type MakePattern(
     return {{tool, name}, {value, ReportTemplate{reportTemplate}}};
 }
 
-const PatternCatalog& Catalog()
+void AddMemoryAccessPatterns(PatternCatalog& catalog)
 {
-    // ToolManager::Finalize runs from the injection library's global destructor. The
-    // catalog can be initialized by callback processing after that destructor is
-    // registered, so a normal function-local static could be destroyed before
-    // Finalize renders the final bundle. Keep this immutable catalog alive until
-    // process exit instead.
-    static const auto* const catalog = new PatternCatalog{
+    catalog.insert({
         MakePattern(
             ReportTool::MEMCHECK, NpuCheckReportPattern::MEMCHECK_INVALID_ACCESS, "invalid_access",
             "========= {{Severity}}:[MEMCHECK] Invalid {{space}} {{access}} of size {{accessBytes}} bytes\n"
             "=========     {{location}}\n"
+            "{{kernelLine}}"
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}){{threadContext}} "
             "pipe ({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{address}} is out of bounds{{capacityContext}}{{ubContext}}\n"),
@@ -49,6 +47,7 @@ const PatternCatalog& Catalog()
             ReportTool::MEMCHECK, NpuCheckReportPattern::MEMCHECK_MISALIGNED_ACCESS, "misaligned_access",
             "========= {{Severity}}:[MEMCHECK] Invalid {{space}} {{access}} of size {{accessBytes}} bytes\n"
             "=========     {{location}}\n"
+            "{{kernelLine}}"
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}){{threadContext}} "
             "pipe ({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{address}} is misaligned\n"
@@ -57,6 +56,7 @@ const PatternCatalog& Catalog()
             ReportTool::MEMCHECK, NpuCheckReportPattern::MEMCHECK_USE_AFTER_FREE, "use_after_free",
             "========= {{Severity}}:[MEMCHECK] Invalid {{space}} {{access}} of size {{accessBytes}} bytes\n"
             "=========     {{location}}\n"
+            "{{kernelLine}}"
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}){{threadContext}} "
             "pipe ({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{address}} is used after free\n"
@@ -65,14 +65,22 @@ const PatternCatalog& Catalog()
             ReportTool::MEMCHECK, NpuCheckReportPattern::MEMCHECK_USE_BEFORE_ALLOC, "use_before_alloc",
             "========= {{Severity}}:[MEMCHECK] Invalid {{space}} {{access}} of size {{accessBytes}} bytes\n"
             "=========     {{location}}\n"
+            "{{kernelLine}}"
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}){{threadContext}} "
             "pipe ({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{address}} is used before allocation is available\n"
             "=========     allocation 0x{{base}} of size {{bytes}} bytes was created at serial {{allocSerialNo}}\n"),
+    });
+}
+
+void AddMemoryLifetimePatterns(PatternCatalog& catalog)
+{
+    catalog.insert({
         MakePattern(
             ReportTool::MEMCHECK, NpuCheckReportPattern::MEMCHECK_INVALID_FREE, "invalid_free",
             "========= {{Severity}}:[MEMCHECK] Malloc/Free error encountered : Invalid pointer to free\n"
             "=========     at pc 0x{{pc}} in {{kernelName}}\n"
+            "{{kernelLine}}"
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}) pipe "
             "({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{address}}\n"),
@@ -80,6 +88,7 @@ const PatternCatalog& Catalog()
             ReportTool::MEMCHECK, NpuCheckReportPattern::MEMCHECK_DOUBLE_FREE, "double_free",
             "========= {{Severity}}:[MEMCHECK] Malloc/Free error encountered : Double free\n"
             "=========     at pc 0x{{pc}} in {{kernelName}}\n"
+            "{{kernelLine}}"
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}) pipe "
             "({{pipeName}}){{launchContext}}\n"
             "=========     Address 0x{{base}}\n"),
@@ -100,6 +109,12 @@ const PatternCatalog& Catalog()
             "========= {{Severity}}:[MEMCHECK] Program hit {{apiErrorName}} (error {{apiErrorCode}}) due to "
             "\"{{apiErrorMessage}}\" on ACL runtime API call to {{apiName}}.\n"),
 
+    });
+}
+
+void AddInitcheckPatterns(PatternCatalog& catalog)
+{
+    catalog.insert({
         MakePattern(
             ReportTool::INITCHECK, NpuCheckReportPattern::INITCHECK_UNINITIALIZED_READ, "uninitialized_read",
             "========= {{Severity}}:[INITCHECK] Uninitialized {{space}} memory read\n"
@@ -109,6 +124,7 @@ const PatternCatalog& Catalog()
             "=========     Allocation base: 0x{{base}}; initialized bytes: {{allocationInitializedBytes}}; allocation "
             "instance: {{allocSerialNo}}\n"
             "=========     {{location}}\n"
+            "{{kernelLine}}"
             "=========     device {{deviceId}}, aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}) pipe "
             "({{pipeName}}) in launch ({{launchId}})\n"),
         MakePattern(
@@ -129,15 +145,23 @@ const PatternCatalog& Catalog()
             "before initialization\n"
             "=========     {{consumerInstruction}} requires initializing register {{registerName}} before execution\n"
             "=========     {{location}}\n"
+            "{{kernelLine}}"
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}) pipe ({{pipeName}}) "
             "in launch ({{launchId}})\n"),
 
+    });
+}
+
+void AddRacecheckPatterns(PatternCatalog& catalog)
+{
+    catalog.insert({
         MakePattern(
             ReportTool::RACECHECK, NpuCheckReportPattern::RACECHECK_ANALYSIS, "analysis",
             "========= {{Severity}}:[RACECHECK] Race reported between {{firstAccess}} access at "
             "{{firstLocation}}\n"
+            "{{previousKernelLine}}"
             "=========     and {{secondAccess}} access at {{secondLocation}} "
-            "[{{hazardCount}} hazards]\n"),
+            "[{{hazardCount}} hazards]\n{{currentKernelLine}}"),
         MakePattern(
             ReportTool::RACECHECK, NpuCheckReportPattern::RACECHECK_HAZARD_RAW, "hazard_raw", kRaceHazardTemplate),
         MakePattern(
@@ -147,9 +171,16 @@ const PatternCatalog& Catalog()
         MakePattern(
             ReportTool::RACECHECK, NpuCheckReportPattern::RACECHECK_ATOMIC_SEMANTIC, "atomic_semantic",
             kRaceHazardTemplate),
+    });
+}
+
+void AddSyncParticipantsPatterns(PatternCatalog& catalog)
+{
+    catalog.insert({
         MakePattern(
             ReportTool::SYNCCHECK, NpuCheckReportPattern::SYNCCHECK_INTRA_CORE_DIVERGENT, "intra_core_divergent",
             "========= {{Severity}}:[SYNCCHECK] Barrier error detected. {{reason}}.\n"
+            "{{kernelLine}}"
             "=========     trigger point: {{triggerOperation}} at {{triggerLocation}}\n"
             "=========     by aicore ({{triggerCoreId}}) type ({{triggerType}}) block ({{triggerBlock}}) "
             "pipe ({{triggerPipe}}){{triggerLaunchContext}}\n"
@@ -158,6 +189,7 @@ const PatternCatalog& Catalog()
         MakePattern(
             ReportTool::SYNCCHECK, NpuCheckReportPattern::SYNCCHECK_INTER_CORE_DIVERGENT, "inter_core_divergent",
             "========= {{Severity}}:[SYNCCHECK] Barrier error detected. {{reason}}.\n"
+            "{{kernelLine}}"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) at "
             "{{triggerLocation}}{{triggerLaunchContext}}\n"
@@ -167,6 +199,7 @@ const PatternCatalog& Catalog()
         MakePattern(
             ReportTool::SYNCCHECK, NpuCheckReportPattern::SYNCCHECK_INVALID_ARGUMENT, "invalid_argument",
             "========= {{Severity}}:[SYNCCHECK] Synchronization error detected. {{reason}}.\n"
+            "{{kernelLine}}"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
             "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
@@ -174,15 +207,23 @@ const PatternCatalog& Catalog()
         MakePattern(
             ReportTool::SYNCCHECK, NpuCheckReportPattern::SYNCCHECK_PAIRING_MISMATCH, "pairing_mismatch",
             "========= {{Severity}}:[SYNCCHECK] Synchronization pairing mismatch: {{reasonText}}.\n"
+            "{{kernelLine}}"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
             "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
             "{{relatedPointLine}}"
             "{{expectedOperationLine}}"
             "=========     pair kind {{pairKind}}, key ({{pairKey}})\n"),
+    });
+}
+
+void AddSyncStatePatterns(PatternCatalog& catalog)
+{
+    catalog.insert({
         MakePattern(
             ReportTool::SYNCCHECK, NpuCheckReportPattern::SYNCCHECK_PARTICIPANT_MISMATCH, "participant_mismatch",
             "========= {{Severity}}:[SYNCCHECK] Synchronization error detected. {{reason}}.\n"
+            "{{kernelLine}}"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
             "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
@@ -192,6 +233,7 @@ const PatternCatalog& Catalog()
         MakePattern(
             ReportTool::SYNCCHECK, NpuCheckReportPattern::SYNCCHECK_DEADLOCK, "deadlock",
             "========= {{Severity}}:[SYNCCHECK] Deadlock detected. {{reason}}.\n"
+            "{{kernelLine}}"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
             "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
@@ -201,6 +243,7 @@ const PatternCatalog& Catalog()
         MakePattern(
             ReportTool::SYNCCHECK, NpuCheckReportPattern::SYNCCHECK_OBJECT_NOT_INITIALIZED, "object_not_initialized",
             "========= {{Severity}}:[SYNCCHECK] Synchronization error detected. {{reason}}.\n"
+            "{{kernelLine}}"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
             "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
@@ -210,12 +253,19 @@ const PatternCatalog& Catalog()
             ReportTool::SYNCCHECK, NpuCheckReportPattern::SYNCCHECK_INSTRUCTION_SEQUENCE_MISMATCH,
             "instruction_sequence_mismatch",
             "========= {{Severity}}:[SYNCCHECK] Synchronization instruction sequence error detected. {{reason}}.\n"
+            "{{kernelLine}}"
             "=========     trigger point: {{triggerOperation}} by aicore ({{triggerCoreId}}) type ({{triggerType}}) "
             "block ({{triggerBlock}}) "
             "pipe ({{triggerPipe}}) at {{triggerLocation}}{{triggerLaunchContext}}\n"
             "{{relatedPointLine}}"
             "=========     sequence index {{sequenceIndex}}, active mask 0x{{activeMask}}\n"),
 
+    });
+}
+
+void AddSoccheckPatterns(PatternCatalog& catalog)
+{
+    catalog.insert({
         MakePattern(
             ReportTool::SOCCHECK, NpuCheckReportPattern::SOCCHECK_UNINITIALIZED_STATE_READ, "uninitialized_state_read",
             "========= {{Severity}}:[SOCCHECK] SOC state error detected. Uninitialized state read.\n"
@@ -259,7 +309,30 @@ const PatternCatalog& Catalog()
             "=========     by aicore ({{coreId}}) type ({{blockType}}) block ({{blockId}}) pipe ({{pipeName}}) "
             "in launch ({{launchId}})\n"
             "=========     state id {{stateId}}, invalid scope {{scope}}\n"),
-    };
+    });
+}
+
+PatternCatalog BuildCatalog()
+{
+    PatternCatalog catalog;
+    AddMemoryAccessPatterns(catalog);
+    AddMemoryLifetimePatterns(catalog);
+    AddInitcheckPatterns(catalog);
+    AddRacecheckPatterns(catalog);
+    AddSyncParticipantsPatterns(catalog);
+    AddSyncStatePatterns(catalog);
+    AddSoccheckPatterns(catalog);
+    return catalog;
+}
+
+const PatternCatalog& Catalog()
+{
+    // ToolManager::Finalize runs from the injection library's global destructor. The
+    // catalog can be initialized by callback processing after that destructor is
+    // registered, so a normal function-local static could be destroyed before
+    // Finalize renders the final bundle. Keep this immutable catalog alive until
+    // process exit instead.
+    static const auto* const catalog = new PatternCatalog(BuildCatalog());
     return *catalog;
 }
 
