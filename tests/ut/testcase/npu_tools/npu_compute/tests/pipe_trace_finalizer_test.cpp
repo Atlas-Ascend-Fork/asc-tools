@@ -12,6 +12,7 @@
 #include "report/pipe_trace_finalizer.h"
 
 #include <boost/filesystem.hpp>
+#include <boost/json.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <cstdint>
@@ -396,4 +397,49 @@ TEST(NpuComputePipeTraceFinalizer, DropsBackwardRegionButPublishesBothMarksAndLa
           "group0.veccore0"}) {
         EXPECT_NE(json.find(name), std::string::npos) << name;
     }
+}
+
+TEST(NpuComputePipeTraceFinalizer, GroupsMarksAndComplementsBusyUnion)
+{
+    const TestDirectory directory;
+    const auto process = directory.Path() / ".biu-staging/process-tracks";
+    ASSERT_TRUE(boost::filesystem::create_directories(process));
+    ASSERT_TRUE(Write(
+        process / "tracks.json",
+        R"({"displayTimeUnit":"ns","profilingType":"op","schemaVersion":1,"traceEvents":[)"
+        R"({"dur":6,"name":"MTE2","ph":"X","pid":"core","tid":"MTE2","ts":1},)"
+        R"({"dur":2,"name":"VECTOR","ph":"X","pid":"core","tid":"VECTOR","ts":2.5},)"
+        R"({"dur":2,"name":"inner","ph":"X","pid":"core","tid":"VECTOR","ts":1},)"
+        R"({"dur":1,"name":"VECTOR","ph":"X","pid":"core","tid":"VECTOR","ts":2},)"
+        R"({"dur":5,"name":"VECTOR","ph":"X","pid":"core","tid":"VECTOR","ts":1,"args":{"trace_id":0}},)"
+        R"({"dur":2,"name":"later","ph":"X","pid":"core","tid":"VECTOR","ts":7},)"
+        R"({"dur":0.001,"name":"MarkStamp1","ph":"X","pid":"core","tid":"SCALAR","ts":2},)"
+        R"({"dur":0.001,"name":"MarkStamp2","ph":"X","pid":"core","tid":"SCALAR","ts":2.001}]})"));
+    ASSERT_TRUE(Write(
+        process / "manifest.json",
+        R"({"version":1,"state":"complete","status":0,"fragments":[{"resultSequence":"0","replayId":"0",)"
+        R"("deviceId":0,"file":"tracks.json","eventCount":"8"}]})"));
+    std::string error;
+    ASSERT_TRUE(npucompute::cli::FinalizePipeTrace(directory.Path(), true, &error)) << error;
+    std::ifstream input((directory.Path() / "PipeTrace.json").string());
+    const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    const auto result = boost::json::parse(json);
+    std::vector<double> gaps;
+    std::vector<std::string> marks;
+    for (const auto& item : result.at("traceEvents").as_array()) {
+        const auto& event = item.as_object();
+        const auto& tid = event.at("tid").as_string();
+        if (event.at("ph") == "M") {
+            EXPECT_EQ(event.at("name"), "thread_sort_index");
+        } else if (tid == "VECTOR_BUBBLE") {
+            gaps.push_back(event.at("ts").to_number<double>());
+            gaps.push_back(event.at("dur").to_number<double>());
+        } else if (tid == "VECTOR_MARK") {
+            marks.emplace_back(event.at("name").as_string());
+        } else {
+            EXPECT_TRUE(tid == "VECTOR_PIPE" || tid == "SCALAR_MARK" || tid == "MTE2_PIPE");
+        }
+    }
+    EXPECT_EQ(gaps, (std::vector<double>{1, 1, 4.5, 2.5}));
+    EXPECT_EQ(marks, (std::vector<std::string>{"inner", "VECTOR", "later"}));
 }

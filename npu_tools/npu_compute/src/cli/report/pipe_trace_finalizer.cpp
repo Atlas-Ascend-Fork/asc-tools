@@ -26,12 +26,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -48,6 +49,7 @@ struct TraceEvent {
     std::string tid;
     double timestamp = 0.0;
     std::optional<std::string> argsJson;
+    bool isMark = false;
 };
 
 struct RawBiuFragment {
@@ -98,7 +100,14 @@ bool ParseUint64(const std::string& value, uint64_t* result)
 bool ReadJson(const boost::filesystem::path& path, boost::property_tree::ptree* root, std::string* error)
 {
     try {
-        boost::property_tree::read_json(path.string(), *root);
+        constexpr std::size_t bytesPerMiB = std::size_t{1024} * 1024U;
+        constexpr std::size_t maxManifestBytes = 64U * bytesPerMiB;
+        std::string content;
+        if (!asctools::security::ReadTextFile(path.string(), content, maxManifestBytes)) {
+            return Fail("read PipeTrace manifest failed: " + path.string(), error);
+        }
+        std::istringstream input(content);
+        boost::property_tree::read_json(input, *root);
         return true;
     } catch (const std::exception& exception) {
         return Fail("parse JSON failed: " + path.string() + ": " + exception.what(), error);
@@ -111,13 +120,42 @@ bool IsSafeFragmentName(const std::string& name)
     return !name.empty() && path == path.filename() && name != "." && name != ".." && name[0] != '.';
 }
 
+auto OpenFragment(const boost::filesystem::path& path)
+{
+    const auto closeFile = [](std::FILE* file) { std::fclose(file); };
+    return std::unique_ptr<std::FILE, decltype(closeFile)>(
+        asctools::security::OpenBinaryFile(path.string(), asctools::security::BinaryFileMode::Read), closeFile);
+}
+
+bool ReadFragmentJson(const boost::filesystem::path& path, boost::json::value& json, std::string* error)
+{
+    const auto input = OpenFragment(path);
+    if (!input) {
+        return Fail("open PipeTrace fragment failed: " + path.string(), error);
+    }
+    boost::json::parse_options options;
+    options.numbers = boost::json::number_precision::precise;
+    boost::json::stream_parser parser({}, options);
+    constexpr std::size_t readChunkBytes = 4096U;
+    std::array<char, readChunkBytes> buffer{};
+    while (const auto count = std::fread(buffer.data(), 1, buffer.size(), input.get())) {
+        parser.write(buffer.data(), count);
+    }
+    if (std::ferror(input.get()) != 0) {
+        return Fail("read PipeTrace fragment failed: " + path.string(), error);
+    }
+    parser.finish();
+    json = parser.release();
+    return true;
+}
+
 bool ReadFragment(const boost::filesystem::path& path, Fragment* fragment, std::string* error)
 {
     try {
-        std::ifstream input(path.string());
-        boost::json::parse_options options;
-        options.numbers = boost::json::number_precision::precise;
-        const auto json = boost::json::parse(input, {}, options);
+        boost::json::value json;
+        if (!ReadFragmentJson(path, json, error)) {
+            return false;
+        }
         const auto& root = json.as_object();
         if (root.at("displayTimeUnit").as_string() != "ns" || root.at("profilingType").as_string() != "op" ||
             root.at("schemaVersion").to_number<int>() != 1) {
@@ -135,7 +173,10 @@ bool ReadFragment(const boost::filesystem::path& path, Fragment* fragment, std::
             event.pid = std::string(node.at("pid").as_string());
             event.tid = std::string(node.at("tid").as_string());
             event.timestamp = node.at("ts").to_number<double>();
+            event.isMark = event.name != event.tid;
             if (const auto* args = node.if_contains("args")) {
+                event.isMark =
+                    event.isMark || args->as_object().contains("trace_id") || args->as_object().contains("markstamp");
                 event.argsJson = boost::json::serialize(args->as_object());
             }
             if (event.phase != "X" || event.pid.empty() || event.name.empty() || event.tid.empty() ||
@@ -337,9 +378,7 @@ bool ReadRawBiuChannels(
     std::vector<std::string>* issues)
 {
     const auto& raw = *fragment.rawBiu;
-    const auto closeFile = [](std::FILE* file) { std::fclose(file); };
-    const std::unique_ptr<std::FILE, decltype(closeFile)> input(
-        asctools::security::OpenBinaryFile(path.string(), asctools::security::BinaryFileMode::Read), closeFile);
+    const auto input = OpenFragment(path);
     if (!input) {
         return Fail("open raw BIU artifact failed: " + path.string(), error);
     }
@@ -423,7 +462,7 @@ bool DecodeRawBiuFragment(
                 fragment.events.push_back(
                     {event.color.empty() ? BiuTracePipeColor(event.pipe) : event.color, event.durationUs, event.name,
                      "X", BiuTraceProcessId(event.channel), BiuTracePipeName(event.pipe), event.startUs,
-                     BiuTraceArgs(event)});
+                     BiuTraceArgs(event), event.isDfx});
                 return ACLPTI_SUCCESS;
             },
             &stats);
@@ -516,6 +555,112 @@ std::string FinalProcessId(const Fragment& fragment, const std::string& pid, boo
            ".device" + std::to_string(fragment.deviceId) + ".replay" + std::to_string(fragment.replayId) + "." + pid;
 }
 
+struct PipeTracks {
+    std::vector<const TraceEvent*> busy;
+    std::vector<const TraceEvent*> marks;
+};
+
+struct TraceWindow {
+    double begin = std::numeric_limits<double>::max();
+    double end = 0.0;
+};
+
+std::string BubbleColor(const std::string& pipe)
+{
+    static const std::map<std::string, std::string> colors = {
+        {"FIXP", "thread_state_running"}, {"SCALAR", "rail_idle"},         {"MTE1", "thread_state_runnable"},
+        {"CUBE", "rail_animation"},       {"MTE2", "thread_state_iowait"}, {"VECTOR", "startup"},
+        {"MTE3", "rail_response"}};
+    const auto it = colors.find(pipe);
+    return it == colors.end() ? "thread_state_unknown" : it->second;
+}
+
+struct PipeIdentity {
+    const std::string& pidJson;
+    const std::string& pipe;
+};
+
+void WritePipeTracks(TraceWriter& trace, const PipeIdentity& identity, PipeTracks& tracks, const TraceWindow& window)
+{
+    const auto& pid = identity.pidJson;
+    const auto& pipe = identity.pipe;
+    const auto pipeTid = TraceQuote(pipe + "_PIPE");
+    const auto markTid = TraceQuote(pipe + "_MARK");
+    const auto bubble = pipe + "_BUBBLE";
+    const auto bubbleTid = TraceQuote(bubble);
+    const auto color = BubbleColor(pipe);
+    const auto writeGap = [&trace, &pid, &bubbleTid, &bubble, &color](double begin, double end) {
+        if (end > begin) {
+            trace.Duration({pid, bubbleTid, bubble, TraceNumber(begin), TraceNumber(end - begin), color, std::nullopt});
+        }
+    };
+    std::stable_sort(tracks.busy.begin(), tracks.busy.end(), [](const TraceEvent* lhs, const TraceEvent* rhs) {
+        return lhs->timestamp < rhs->timestamp;
+    });
+    // Bubbles are gaps in observed busy coverage. A missing sample does not prove hardware idle.
+    double cursor = window.begin;
+    for (const auto* event : tracks.busy) {
+        trace.Duration(
+            {pid, pipeTid, event->name, TraceNumber(event->timestamp), TraceNumber(event->duration), event->color,
+             event->argsJson});
+        writeGap(cursor, event->timestamp);
+        cursor = std::max(cursor, event->timestamp + event->duration);
+    }
+    if (!tracks.busy.empty()) {
+        writeGap(cursor, window.end);
+    }
+    for (const auto* event : tracks.marks) {
+        trace.Duration(
+            {pid, markTid, event->name, TraceNumber(event->timestamp), TraceNumber(event->duration), event->color,
+             event->argsJson});
+    }
+}
+
+void WriteFragmentEvents(TraceWriter& trace, const Fragment& fragment, bool qualifyPid)
+{
+    // Keep replay clocks independent, but use a common window across cores within a replay.
+    TraceWindow window;
+    std::map<std::string, std::map<std::string, PipeTracks>> groups;
+    for (const auto& event : fragment.events) {
+        auto& tracks = groups[event.pid][event.tid];
+        if (event.isMark) {
+            tracks.marks.push_back(&event);
+            continue;
+        }
+        const double end = event.timestamp + event.duration;
+        if (!std::isfinite(end)) {
+            throw std::overflow_error("invalid PipeTrace interval end");
+        }
+        window.begin = std::min(window.begin, event.timestamp);
+        window.end = std::max(window.end, end);
+        tracks.busy.push_back(&event);
+    }
+    static const std::vector<std::string> cubeOrder = {"FIXP", "SCALAR", "MTE1", "CUBE", "MTE2"};
+    static const std::vector<std::string> vectorOrder = {"MTE2", "SCALAR", "VECTOR", "MTE3"};
+    for (auto& [group, pipes] : groups) {
+        const auto pid = TraceQuote(FinalProcessId(fragment, group, qualifyPid));
+        const auto& order = group.find("veccore") != std::string::npos ? vectorOrder : cubeOrder;
+        size_t index = 1;
+        const auto emit = [&trace, &pid, &index, &window](const std::string& pipe, PipeTracks& tracks) {
+            for (const auto* suffix : {"_PIPE", "_BUBBLE", "_MARK"}) {
+                trace.Metadata(
+                    {pid, TraceQuote(pipe + suffix), "thread_sort_index", "sort_index", std::to_string(index++)});
+            }
+            WritePipeTracks(trace, {pid, pipe}, tracks, window);
+        };
+        for (const auto& name : order) {
+            const auto it = pipes.find(name);
+            if (it != pipes.end()) {
+                emit(it->first, it->second);
+                pipes.erase(it);
+            }
+        }
+        for (auto& [name, tracks] : pipes) {
+            emit(name, tracks);
+        }
+    }
+}
+
 bool WriteFinalTrace(
     const boost::filesystem::path& collectionDirectory, const std::vector<Fragment>& fragments, std::string* error)
 {
@@ -538,12 +683,7 @@ bool WriteFinalTrace(
         TraceWriter trace(*output, TraceLayout::Pipeline);
         const bool qualifyPid = fragments.size() > 1U;
         for (const Fragment& fragment : fragments) {
-            for (const TraceEvent& event : fragment.events) {
-                const auto pid = FinalProcessId(fragment, event.pid, qualifyPid);
-                trace.Duration(
-                    {TraceQuote(pid), TraceQuote(event.tid), event.name, TraceNumber(event.timestamp),
-                     TraceNumber(event.duration), event.color, event.argsJson});
-            }
+            WriteFragmentEvents(trace, fragment, qualifyPid);
         }
         trace.Finish();
         output->Close();
