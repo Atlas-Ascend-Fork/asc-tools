@@ -407,7 +407,7 @@ npu-compute --import ./reports/profile.npu-rep --export ./restored
 - `SourceCounter` Section的SIMT UB Bank冲突指标仅支持SIMT线程通过`__ubuf__`指针直接读写线程块共享的UB数据。SIMD VF的对应指标仅支持可识别的向量UB读写形式，也就是通过`asc_load`从UB读入向量寄存器，或通过`asc_store`从向量寄存器写回UB。
 - 使用`Communication` Section采集AIV预定义和自定义时间打点时，需在编译算子时添加`-DASCENDC_TIME_STAMP_ON`，使`AscendC::PrintTimeStamp`上报设备时间戳。
 - 为SIMT算子采集`Pipeline` Section或`PmSampling` Section时，算子不支持使用非`inline`的子函数，例如`printf`和`asc_dump`。
-- 使用`Pipeline` Section或`PmSampling` Section采集性能数据时，算子编译需要添加`-fno-jump-tables`编译参数，否则算子插桩执行可能运行异常，导致数据采集失败。
+- 使用`Occupancy`、`Pipeline`、`PmSampling`、`Roofline`或`SourceCounter` Section采集性能数据时，算子编译需要添加`-fno-jump-tables`编译参数，否则算子插桩执行可能运行异常，导致数据采集失败。
 
 ## 关键特性说明
 
