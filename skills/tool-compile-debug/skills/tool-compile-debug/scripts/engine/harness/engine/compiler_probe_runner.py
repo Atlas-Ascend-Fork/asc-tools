@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import shlex
@@ -620,12 +621,12 @@ def run_probes(
     timeout_s: float = DEFAULT_PROBE_TIMEOUT_S,
 ) -> dict[str, Any]:
     case_dir = case_dir.resolve()
+    timeout_s = float(timeout_s)
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        raise ValueError("probe timeout must be positive and finite")
     work = _new_scratch(case_dir, "acd-probes-")
     log_dir = work / "logs"
     probes: list[dict[str, Any]] = []
-    timeout_s = float(timeout_s)
-    if timeout_s <= 0:
-        raise ValueError("probe timeout must be positive")
     compile_cmd = _first_compile_command(context, case_dir=case_dir)
     selected = only_probe or "direct_kernel_compile"
     specs = [("probe_direct_kernel_compile", "direct_kernel_compile", None, False)]
