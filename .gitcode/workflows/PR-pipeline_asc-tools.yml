@@ -63,7 +63,7 @@ stages:
   stage2:
     name: Compile
     jobs:
-      JOB_codecheck:
+      JOB_codecheck_action:
         permissions:
           repository: read
           id-token: write
@@ -72,7 +72,7 @@ stages:
         with:
           precommit_image_version: ${{ jobs.JOB_image.outputs.precommit }}
           codecheck_image_version: ${{ jobs.JOB_image.outputs.codecheck }}
-      JOB_x86_compile:
+      JOB_Compile_x86:
         permissions:
           repository: read
           id-token: write
@@ -83,7 +83,7 @@ stages:
           image_version: ${{ jobs.JOB_image.outputs.Compile_Ascend_X86 }}
           arch: 'x64'
           package_name: 'cann-asc-tools_linux-x86_64.run'
-      JOB_x86_compile_ubuntu24:
+      JOB_Compile_x86_ubuntu24:
         permissions:
           repository: read
           id-token: write
@@ -94,7 +94,7 @@ stages:
           image_version: ${{ jobs.JOB_image.outputs.Compile_Ascend_X86_ubuntu24 }}
           arch: 'x64'
           package_name: 'cann-asc-tools_linux-x86_64_ubuntu24.run'
-      JOB_arm_compile:
+      JOB_Compile_arm:
         permissions:
           repository: read
           id-token: write
@@ -109,7 +109,7 @@ stages:
         permissions:
           repository: read
           id-token: write
-        name: staticcheck_md_check
+        name: CodeCheck_staticcheck_md_check
         uses: .gitcode/workflows/staticcheck_action.yml
         with:
           check_type: 'md_check'
@@ -164,7 +164,7 @@ stages:
   stage4:
     name: PreSmoke
     jobs:
-      A2_smoke:
+      PreSmoke_A2:
         permissions:
           repository: read
           id-token: write
@@ -212,11 +212,12 @@ stages:
                 bash ${{ steps.process_checkout.outputs.path }}/pre_smoke.sh
           - name: upload
             uses: obs-upload
+            if: ${{ always() }}
             with:
               endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
               bucket: "ascend-ci"
               artifact-path: "${{ steps.process_checkout.outputs.path }}/slog.tar.gz"
-              object-prefix: ${obs_smoke_path}/plog/
+              object-prefix: ${{ env.obs_smoke_path }}/plog/
         if: env.TARGET_BRANCH == 'master'
         runs-on: ['self-hosted','npu=1','smoke=204']
         container:

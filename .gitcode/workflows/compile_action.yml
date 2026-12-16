@@ -26,7 +26,7 @@ on:
         value: ${{jobs.JOB_compile.outputs.package_name}}
 jobs:
   JOB_compile:
-    name: compile
+    name: Compile
     steps:
       -
         name: Checkout

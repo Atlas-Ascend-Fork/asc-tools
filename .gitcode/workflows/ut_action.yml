@@ -1,4 +1,4 @@
-name: llt_action
+name: ut_action
 
 on:
   workflow_call:
@@ -19,14 +19,14 @@ on:
 
 jobs:
   JOB_ut:
-    name: ut
+    name: UT
     steps:
       -
         name: Checkout
         identifier: process_checkout
         uses: checkout
         with:
-          ref: ${{ atomgit.event.pull_request.merge_commit_sha || atomgit.sha }}
+          ref: ${{ atomgit.event.pull_request.merge_commit_sha }}
           allow-unsafe-pr-checkout: true
       -
         name: oidc_auth

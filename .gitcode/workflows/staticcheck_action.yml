@@ -66,6 +66,6 @@ jobs:
             ${{ steps.process_checkout.outputs.path }}/StaticCheck_*.json
           object-prefix: ${{ env.obs_path }}/
     if: "${{ default() }}"
-    runs-on: [self-hosted, arch=x64, spec=medium]
+    runs-on: [self-hosted, arch=x64, spec=small]
     container:
       image: swr.cn-north-4.myhuaweicloud.com/static_check/${{ inputs.image_version }}
