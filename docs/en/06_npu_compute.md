@@ -285,7 +285,7 @@ Forcibly terminating the process may leave incomplete directories. If collection
 
 <!-- Documentation maintenance. Preserve existing anchors when moving or shortening report descriptions. Check links and run `git diff --check` before submitting changes. -->
 
-A `.npu-rep` report can be viewed directly with a visualization tool (see [Visualization Tool Guide](https://gitcode.com/opdevtools/plugin_release/blob/dev/docs/user_guide.md)), or unpacked to inspect the collected files.
+A `.npu-rep` report can be viewed directly with a visualization tool (see [Visualization Tool Guide](https://gitcode.com/cann/asc-vscode/blob/master/docs/user_guide.en.md#visual-report-features)), or unpacked to inspect the collected files.
 
 To view a Chrome Trace timeline, open `chrome://tracing` in Chrome, select **Load**, and open the JSON file from the results directory.
 

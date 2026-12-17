@@ -293,7 +293,7 @@ npu-compute: directory= <parent-directory>/report_<timestamp-ms>_<8-lowercase-he
 
 <!-- 文档维护说明：移动或精简报告说明时保留已有锚点。交付前核对链接并运行`git diff --check`。 -->
 
-`.npu-rep`报告可直接使用可视化工具查看（参见[可视化工具使用说明](https://gitcode.com/opdevtools/plugin_release/blob/main/docs/user_guide.md)），也可解包后查看其中的采集文件。
+`.npu-rep`报告可直接使用可视化工具查看（参见[可视化工具使用说明](https://gitcode.com/cann/asc-vscode/blob/master/docs/user_guide.md#查看性能分析报告)），也可解包后查看其中的采集文件。
 
 查看Chrome Trace格式的时间线时，在Chrome地址栏打开`chrome://tracing`，选择**Load**并加载结果目录中的JSON文件。
 
