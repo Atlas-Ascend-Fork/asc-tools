@@ -52,7 +52,7 @@ DOWNLOAD_LIST=(
     "https://gitcode.com/cann-src-third-party/mockcpp/releases/download/v2.7-h3/mockcpp-2.7_py3-h3.patch 30f78d8173d50fa9af36efbc683aee82bcd5afc7acdc4dbef7381b92a1b4c800 patch/mockcpp-2.7_py3-h3.patch"
     "${OBS_URL}/makeself/makeself-release-2.5.0.tar.gz 705d0376db9109a8ef1d4f3876c9997ee6bed454a23619e1dbc03d25033e46ea makeself-release-2.5.0.tar.gz"
     "${OBS_URL}/makeself/fix/makeself-2.5.0.patch 0ecac3fe200221353322626900d5257a59d98347f83653b98456e08475994486 patch/makeself-2.5.0.patch"
-    "https://raw.gitcode.com/cann/cmake/archive/refs/heads/master-066.tar.gz dc3b4b2af23dfac66cf39760efc475181fc2d57844312d846c1dab5818c9e509 cmake-master-066.tar.gz"
+    "https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-master-066.tar.gz dc3b4b2af23dfac66cf39760efc475181fc2d57844312d846c1dab5818c9e509 cmake-master-066.tar.gz"
 )
 
 TEMP_FILE=""

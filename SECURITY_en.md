@@ -24,7 +24,7 @@ The public network addresses contained in the code of this project are as follow
 
 |      Type      |                                           Open-Source Code Address                                           |                            File Name                             |             Public IP Address/Public URL/Domain Name/Email Address/Archive Address             |                   Description                    |
 | :------------: |:------------------------------------------------------------------------------------------:|:----------------------------------------------------------| :---------------------------------------------------------- |:-----------------------------------------|
-|  Dependency  | N/A  | cmake/third_party/gtest.cmake | <https://gitcode.com/cann-src-third-party/googletest/releases/download/v1.14.0/googletest-1.14.0.tar.gz> | Downloads the googletest source code from GitCode as a compilation dependency. |
+|  Dependency  | N/A  | cmake/third_party/gtest.cmake | <https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz> | Downloads the googletest source code from OBS as a compilation dependency. |
 
 ---
 
