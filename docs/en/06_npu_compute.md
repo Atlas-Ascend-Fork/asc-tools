@@ -399,7 +399,7 @@ Each collection command profiles one Kernel in one process. The target program m
 - The `SourceCounter` Section collects SIMT UB bank conflicts only when SIMT threads use `__ubuf__` pointers to read or write UB data shared by a thread block directly. For SIMD VF, these metrics cover recognized vector UB accesses that use `asc_load` to read UB data into vector registers or `asc_store` to write vector register data back to UB.
 - To collect predefined and custom AIV timing markers with the `Communication` Section, compile the operator with `-DASCENDC_TIME_STAMP_ON` so that `AscendC::PrintTimeStamp` reports device timestamps.
 - When collecting the `Pipeline` Section or the `PmSampling` Section for a SIMT operator, the operator does not support non-inline subfunctions such as `printf` and `asc_dump`.
-- To collect performance data with the `Pipeline` or `PmSampling` Section, compile the operator with `-fno-jump-tables`. Without this option, the instrumented operator may run incorrectly and cause data collection to fail.
+- To collect performance data with any of the `Occupancy`, `Pipeline`, `PmSampling`, `Roofline`, or `SourceCounter` Sections, compile the operator with `-fno-jump-tables`. Without this option, the instrumented operator may run incorrectly and cause data collection to fail.
 
 ## Key Features
 
