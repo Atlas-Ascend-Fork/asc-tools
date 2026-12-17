@@ -44,6 +44,7 @@
 | <a name="section-memoryl0"></a> `MemoryL0`                           | L0存储访问数据。                                                                                              | `basic`、`full` | `kernel`模式      |
 | <a name="section-memoryub"></a> `MemoryUB`                           | Unified Buffer访问数据。                                                                                      | `basic`、`full` | `kernel`模式      |
 | <a name="section-occupancy"></a> `Occupancy`                         | SIMT Warp活动时间线，输出为`SimtWarpOccupancy.json`。                                                         | `full`          | `kernel`模式      |
+| <a name="section-overheadstat"></a> `OverheadStat`                   | 采集核函数的头开销数据，用于分析从 STARS 开始调度任务到 AI Core 开始执行核函数所用的时间。                  | `basic`、`full` | `kernel`模式      |
 | <a name="section-pipeline"></a> `Pipeline`                           | 流水时间线数据，输出为`PipeTrace.json`。                                                                      | `basic`、`full` | `kernel`模式      |
 | <a name="section-pipeutilization"></a> `PipeUtilization`             | 计算与流水线利用率数据，部分活跃带宽有[数据依赖](appendix/npu_compute_performance_data/pipe_utilization.md)。 | `basic`、`full` | `kernel`模式      |
 | <a name="section-pmsampling"></a> `PmSampling`                       | SIMT指令地址及各采样状态累计计数，另附反汇编和采样地址的函数及内联信息。                                      | `full`          | `kernel`模式      |
@@ -320,6 +321,8 @@ npu-compute: directory= <parent-directory>/report_<timestamp-ms>_<8-lowercase-he
 `Pipeline` Section基于采样机制生成流水图，与用户启用的核数无直接关系；即使启用全部核，流水图最多展示6个采样Group的数据。
 
 `Roofline`数据保存在`summary.jsonl`中`category`为`Roofline`的记录里。字段含义和绘图方法见[Roofline数据说明](appendix/npu_compute_performance_data/summary_jsonl.md#roofline)。
+
+`OverheadStat`为每次选中的业务核函数调用增加一次插桩重放。可用 `npu-compute --section OverheadStat ./app` 单独采集。默认集合`basic`已包含该项。每份摘要包含一条`OpOverhead`记录，字段与时间单位见[头开销数据说明](appendix/npu_compute_performance_data/summary_jsonl.md#opoverhead)。
 
 CSV中的`NA`表示该项指标未采集到有效值，其他指标仍可正常查看。
 ### 报告解包

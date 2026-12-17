@@ -168,6 +168,18 @@ void FinishRows(std::map<aclptiBlockKey, aclptiPmuDataRow>& rows)
     }
     rows = std::move(normalized);
 }
+void AccumulateReplayStats(uint64_t replayId, const aclptiReplayStats& stats, aclptiProfilingDataResult& result)
+{
+    result.stats.receivedBytes += stats.receivedBytes;
+    result.stats.acceptedBytes += stats.acceptedBytes;
+    result.stats.rejectedChunkCount += stats.rejectedChunkCount;
+    result.stats.failedRecordCount += stats.failedRecordCount;
+    result.errorStats.failedRecordCount += stats.failedRecordCount;
+    if (stats.failedRecordCount != 0) {
+        result.errorStats.failedRecordCountByReplay[replayId] = stats.failedRecordCount;
+    }
+}
+
 } // namespace
 
 bool DataProcessor::PrepareReplayResult(const ReplayPrepareInfo& info)
@@ -239,7 +251,7 @@ aclptiResult DataProcessor::FinishReplayResult(
             static_cast<unsigned long long>(replay.stats.rejectedChunkCount),
             static_cast<unsigned long long>(replay.stats.failedRecordCount), replay.pipelineData.size());
     }
-    if (result_.status == ACLPTI_SUCCESS || status == ACLPTI_ERROR_RESULT_UNRELIABLE) {
+    if (status == ACLPTI_ERROR_RESULT_UNRELIABLE || result_.status == ACLPTI_SUCCESS) {
         result_.status = status;
     }
     return status;
@@ -271,13 +283,9 @@ void DataProcessor::AssembleProfilingResult()
         replays_.begin(), replays_.end(), [](const auto& item) { return item.second.kind == ReplayKind::Pmu; });
     for (auto& [replayId, replay] : replays_) {
         PreserveReplayData(replayId, replay);
-        result_.stats.receivedBytes += replay.stats.receivedBytes;
-        result_.stats.acceptedBytes += replay.stats.acceptedBytes;
-        result_.stats.rejectedChunkCount += replay.stats.rejectedChunkCount;
-        result_.stats.failedRecordCount += replay.stats.failedRecordCount;
-        result_.errorStats.failedRecordCount += replay.stats.failedRecordCount;
-        if (replay.stats.failedRecordCount != 0) {
-            result_.errorStats.failedRecordCountByReplay[replayId] = replay.stats.failedRecordCount;
+        AccumulateReplayStats(replayId, replay.stats, result_);
+        if (replay.kind == ReplayKind::AiCoreOverhead) {
+            continue;
         }
         if (replay.kind == ReplayKind::RooflinePmu && replay.status != ACLPTI_SUCCESS) {
             continue;

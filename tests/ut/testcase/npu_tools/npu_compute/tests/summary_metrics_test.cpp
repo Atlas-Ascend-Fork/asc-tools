@@ -29,11 +29,16 @@ using npucompute::ReportConfig;
 using npucompute::WriteSummaryJsonl;
 class MetricsSink final : public ArtifactSink {
 public:
-    void Begin(const std::string&) override { content.clear(); }
+    void Begin(const std::string& name) override
+    {
+        names.push_back(name);
+        content.clear();
+    }
     void Write(std::string_view bytes) override { content.append(bytes); }
     void Commit(uint64_t count) override { rows = count; }
     void Abort() noexcept override {}
     std::string content;
+    std::vector<std::string> names;
     uint64_t rows = 0;
 };
 struct SummaryOutput {
@@ -109,6 +114,61 @@ TEST(SummaryMetrics, MissingRooflineDataDoesNotSuppressOtherSections)
     const auto roofline = Render(result, Metadata(KernelKind::Vector, 1), {"Roofline"}).records.front();
     EXPECT_EQ(roofline.size(), 1);
     EXPECT_EQ(sink.rows, 4);
+}
+
+TEST(SummaryMetrics, SelectedOverheadWithoutCaptureWritesOneDegradedRowAndNoCsv)
+{
+    aclptiProfilingDataResult result;
+    Row(result, 0, 0, ACLPTI_CORE_TYPE_AIV, 1000);
+    MetricsSink sink;
+    bool degraded = false;
+    ASSERT_EQ(
+        npucompute::WritePmuReport(result, {"OverheadStat", "OverheadStat"}, {}, {}, sink, {}, &degraded),
+        ACLPTI_SUCCESS);
+    EXPECT_TRUE(degraded);
+    EXPECT_EQ(sink.names, std::vector<std::string>{"summary.jsonl"});
+    const auto& summary = sink.content;
+    const std::string overhead = "{\"category\":\"OpOverhead\",\"Task Start\":\"NA\",\"Block Start\":\"NA\","
+                                 "\"Kernel Start\":\"NA\",\"First Instr Start\":\"NA\"}\n";
+    EXPECT_EQ(summary.find(overhead), 0U);
+    EXPECT_EQ(summary.find("OpOverhead", overhead.size()), std::string::npos);
+    EXPECT_NE(summary.find("\"category\":\"PerformanceHints\""), std::string::npos);
+    EXPECT_NE(summary.find("\"category\":\"OpInfoSummary\""), std::string::npos);
+}
+
+TEST(SummaryMetrics, OverheadTimestampsKeepUnsignedPrecisionAndRespectPerReportSelection)
+{
+    constexpr uint64_t taskStart = 9223372036854775809ULL;
+    constexpr uint64_t replayId = 3;
+    constexpr int32_t deviceId = 0;
+    constexpr uint16_t taskId = 4;
+    constexpr uint16_t streamId = 5;
+    aclptiProfilingDataResult result;
+    auto& replay = result.replayData[replayId];
+    replay.deviceId = deviceId;
+    replay.kind = aclptiReplayKind::AiCoreOverhead;
+    constexpr auto sqe = static_cast<uint8_t>(aclptiDavidSqeType::Aic);
+    replay.taskLogs = {
+        {replayId, 0, taskId, streamId, taskStart, 0, 0, ACLPTI_CORE_TYPE_AIC, 0, sqe},
+        {replayId, 1, taskId, streamId, taskStart + 50, 0, 0, ACLPTI_CORE_TYPE_AIC, 0, sqe},
+    };
+    replay.pmuRecords = {
+        {0x29, taskId, streamId, ACLPTI_CORE_TYPE_AIC, 0, 0, 0, taskStart + 10, taskStart + 40},
+    };
+    result.overheadData.emplace();
+    result.overheadData->replayId = replayId;
+    result.overheadData->deviceId = deviceId;
+    result.overheadData->records = {{0, 2, taskStart + 20, taskStart + 30}};
+    const auto summary = Render(result, {}, {"OverheadStat"});
+    ASSERT_EQ(summary.records.size(), 3U);
+    const auto& overhead = summary.records.front();
+    EXPECT_EQ(overhead.size(), 5U);
+    EXPECT_EQ(overhead.at("category").as_string(), "OpOverhead");
+    EXPECT_EQ(overhead.at("Task Start").as_uint64(), taskStart);
+    EXPECT_EQ(overhead.at("Block Start").as_uint64(), taskStart + 10);
+    EXPECT_EQ(overhead.at("Kernel Start").as_uint64(), taskStart + 20);
+    EXPECT_EQ(overhead.at("First Instr Start").as_uint64(), taskStart + 30);
+    EXPECT_EQ(Render(result, {}, {"Memory"}).text.find("OpOverhead"), std::string::npos);
 }
 
 TEST(SummaryMetrics, RooflineUsesItsOwnReplayTaskDurationAndWholeKernelBytes)

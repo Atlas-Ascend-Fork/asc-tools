@@ -14,7 +14,9 @@
 #include "binary_registry.h"
 #include "range_profiler.h"
 #include <cstdint>
+#include <functional>
 #include <optional>
+#include <string>
 
 namespace aclpti::profiling {
 
@@ -27,6 +29,17 @@ aclptiResult CollectNpubitRoofline(
     const BinarySource& source, const ReplayMemory& memory, const ReplayLaunchFunction& launch,
     aclrtSynchronizeStreamFunc synchronize, aclrtStream stream, std::int32_t deviceId,
     const std::function<void()>& beforeReplay, aclptiRooflineData& data);
+
+struct OverheadReplayResult {
+    aclptiResult status;
+    bool streamDrained;
+};
+
+using OverheadReplay = std::function<OverheadReplayResult(aclrtFuncHandle)>;
+
+aclptiResult CollectNpubitOverhead(
+    const BinarySource& source, std::int32_t deviceId, const OverheadReplay& replay, aclptiOverheadData& data,
+    std::string& error);
 
 } // namespace aclpti::profiling
 

@@ -44,6 +44,7 @@ public:
     ReplayResult RecordReplayStatus(const ReplayStopInfo& info);
     // Releases only the closed reception context; aggregated data remains until Shutdown.
     aclptiResult ReleaseReplay(uint64_t replayId);
+    aclptiResult SetOverheadData(aclptiOverheadData data);
     aclptiResult SetRooflineData(aclptiRooflineData data);
     aclptiResult SetSimtWarpData(aclptiSimtWarpData data);
     // Requires no active replay; drains the worker and publishes the result at most once.
@@ -72,6 +73,7 @@ private:
     DataProcessor processor_;
     std::optional<aclptiSourceCounterData> sourceCounterData_;
     std::optional<aclptiRooflineData> rooflineData_;
+    std::optional<aclptiOverheadData> overheadData_;
     std::shared_ptr<const aclptiSimtWarpData> simtWarpData_;
 };
 

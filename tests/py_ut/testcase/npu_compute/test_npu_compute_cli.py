@@ -39,7 +39,7 @@ FIXTURE = Path(
         "NPU_COMPUTE_REP_FIXTURE", str(BIN_DIR / "npu_compute_rep_fixture_app")
     )
 )
-BASIC_SECTIONS = ["Pipeline", *SECTIONS[:-2]]
+BASIC_SECTIONS = ["Pipeline", *SECTIONS[:-2], "OverheadStat"]
 
 
 def fixture_command(*arguments):
@@ -232,6 +232,7 @@ def test_list_sections_outputs_only_ids_in_alphabetical_order():
         [
             *SECTIONS,
             "Communication",
+            "OverheadStat",
             "Pipeline",
             "PmSampling",
             "SourceCounter",

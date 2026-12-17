@@ -88,6 +88,7 @@ constexpr uint32_t kMemoryUb[] = {1058, 1059, 1393, 1394, 1397, 1398, 1407, 1408
 constexpr uint32_t kL2Cache[] = {1060, 1061, 1062, 1063, 1064, 1065, 1066, 1067, 1068, 1069, 1070, 1071};
 
 constexpr uint32_t kRoofline[] = {data::pmu::CUBE_ACTIVE_CYCLES_EVENT, data::pmu::VECTOR_ACTIVE_CYCLES_EVENT};
+constexpr uint32_t kAiCoreOverheadEvents[] = {data::pmu::SCALAR_ACTIVE_CYCLES_EVENT};
 
 constexpr uint32_t kMsprofCollectionType = 8;
 
@@ -159,30 +160,43 @@ struct ParsedSectionConfig {
     bool sourceCounter = false;
     bool roofline = false;
     bool simtWarp = false;
+    bool overhead = false;
 };
+
+std::string_view ValidateSectionName(const char* name, std::size_t index)
+{
+    if (name == nullptr) {
+        ASCTOOL_ERROR(
+            "[aclpti] section configuration rejected: null section index=%zu code=%u", index,
+            NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
+        return {};
+    }
+    const std::size_t length = ::strnlen(name, ACLPTI_MAX_SECTION_NAME_LENGTH + 1);
+    if (length == 0 || length > ACLPTI_MAX_SECTION_NAME_LENGTH) {
+        ASCTOOL_ERROR(
+            "[aclpti] section configuration rejected: section index=%zu nameLengthBytes=%zu "
+            "expectedNameLengthBytes=[1, %zu] code=%u",
+            index, length, static_cast<size_t>(ACLPTI_MAX_SECTION_NAME_LENGTH), NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
+        return {};
+    }
+    return {name, length};
+}
 
 aclptiResult ParseSectionConfig(const aclptiRangeProfilerSetConfigParams& params, ParsedSectionConfig& parsed)
 {
     std::unordered_set<uint32_t> seen;
     for (std::size_t index = 0; index < params.numSections; ++index) {
         const char* name = params.sections[index];
-        if (name == nullptr) {
-            ASCTOOL_ERROR(
-                "[aclpti] section configuration rejected: null section index=%zu code=%u", index,
-                NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
+        const auto sectionName = ValidateSectionName(name, index);
+        if (sectionName.empty()) {
             return ACLPTI_ERROR_INVALID_PARAMETER;
         }
-        const std::size_t length = ::strnlen(name, ACLPTI_MAX_SECTION_NAME_LENGTH + 1);
-        if (length == 0 || length > ACLPTI_MAX_SECTION_NAME_LENGTH) {
-            ASCTOOL_ERROR(
-                "[aclpti] section configuration rejected: section index=%zu nameLengthBytes=%zu "
-                "expectedNameLengthBytes=[1, %zu] code=%u",
-                index, length, static_cast<size_t>(ACLPTI_MAX_SECTION_NAME_LENGTH), NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
-            return ACLPTI_ERROR_INVALID_PARAMETER;
-        }
-        const std::string_view sectionName(name, length);
         if (sectionName == "Occupancy") {
             parsed.simtWarp = true;
+            continue;
+        }
+        if (sectionName == "OverheadStat") {
+            parsed.overhead = true;
             continue;
         }
         const SectionDefinition* section = FindSection(sectionName);
@@ -190,12 +204,12 @@ aclptiResult ParseSectionConfig(const aclptiRangeProfilerSetConfigParams& params
             ASCTOOL_ERROR(
                 "[aclpti] section configuration rejected: unsupported section=%.*s at index=%zu code=%u; "
                 "use npu-compute --list-sections for supported names",
-                static_cast<int>(length), name, index, NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
+                static_cast<int>(sectionName.size()), name, index, NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
             return ACLPTI_ERROR_NOT_SUPPORTED;
         }
         parsed.sourceCounter = parsed.sourceCounter || section->name == "SourceCounter";
         parsed.roofline = parsed.roofline || section->name == "Roofline";
-        ASCTOOL_DEBUG("[aclpti] selected section name=%.*s", static_cast<int>(length), name);
+        ASCTOOL_DEBUG("[aclpti] selected section name=%.*s", static_cast<int>(sectionName.size()), name);
         if (section->name == "Roofline") {
             continue;
         }
@@ -210,6 +224,20 @@ aclptiResult ParseSectionConfig(const aclptiRangeProfilerSetConfigParams& params
         parsed.events.push_back(data::pmu::SCALAR_ACTIVE_CYCLES_EVENT);
     }
     return ACLPTI_SUCCESS;
+}
+
+const uint32_t* GetRoundPmuEvents(data::ReplayKind kind, const uint32_t* pmuEvents)
+{
+    switch (kind) {
+        case data::ReplayKind::Pmu:
+            return pmuEvents;
+        case data::ReplayKind::RooflinePmu:
+            return kRoofline;
+        case data::ReplayKind::AiCoreOverhead:
+            return kAiCoreOverheadEvents;
+        default:
+            return nullptr;
+    }
 }
 
 } // namespace
@@ -330,6 +358,7 @@ aclptiResult RangeProfiler::SetConfig(const aclptiRangeProfilerSetConfigParams* 
         collectSourceCounter_ = parsed.sourceCounter;
         collectRoofline_ = parsed.roofline;
         collectSimtWarp_ = parsed.simtWarp;
+        collectOverhead_ = parsed.overhead;
         blockResult_ = params->blockResult;
         collectPipeline_ = params->collectPipeline;
         if (collectPipeline_) {
@@ -396,7 +425,7 @@ std::vector<RangeProfiler::ReplayRound> RangeProfiler::BuildReplayRounds() const
     const std::size_t pmuRoundCount = (pmuEvents_.size() + COMPUTE_AICORE_METRICS_NUM - 1) / COMPUTE_AICORE_METRICS_NUM;
     rounds.reserve(
         pmuRoundCount + static_cast<std::size_t>(collectRoofline_) + static_cast<std::size_t>(collectPipeline_) +
-        static_cast<std::size_t>(collectPcSampling_));
+        static_cast<std::size_t>(collectPcSampling_) + static_cast<std::size_t>(collectOverhead_));
     if (collectRoofline_) {
         rounds.push_back(ReplayRound{data::ReplayKind::RooflinePmu, 0, std::size(kRoofline)});
     }
@@ -414,6 +443,9 @@ std::vector<RangeProfiler::ReplayRound> RangeProfiler::BuildReplayRounds() const
     if (collectPcSampling_) {
         rounds.push_back(ReplayRound{data::ReplayKind::PcSampling});
     }
+    if (collectOverhead_) {
+        rounds.push_back(ReplayRound{data::ReplayKind::AiCoreOverhead, 0, std::size(kAiCoreOverheadEvents)});
+    }
     return rounds;
 }
 
@@ -425,11 +457,11 @@ void RangeProfiler::ConfigureProfilingRound(
     config->prepareInfo.kind = round.kind;
     config->prepareInfo.pmuEventIds.fill(data::kInvalidPmuEvent);
     MsprofConfigAttr& primaryAttr = config->attrs[0];
-    if (round.kind == data::ReplayKind::Pmu || round.kind == data::ReplayKind::RooflinePmu) {
+    const uint32_t* events = GetRoundPmuEvents(round.kind, pmuEvents_.data());
+    if (events != nullptr) {
         config->msprof.profSwitch = PROF_TASK_TIME_MASK | PROF_AICORE_METRICS_MASK;
         primaryAttr.id = PROF_CONFIG_ATTR_AICORE_METRICS;
         std::fill_n(primaryAttr.value.aicoreMetrics, COMPUTE_AICORE_METRICS_NUM, MSPROF_INVALID_AICORE_METRIC);
-        const uint32_t* events = round.kind == data::ReplayKind::RooflinePmu ? kRoofline : pmuEvents_.data();
         for (std::size_t index = 0; index < round.pmuEventCount; ++index) {
             const uint32_t event = events[round.firstPmuEvent + index];
             primaryAttr.value.aicoreMetrics[index] = event;
@@ -443,7 +475,9 @@ void RangeProfiler::ConfigureProfilingRound(
     }
 
     std::size_t attrCount = 1;
-    const auto blockResult = round.kind == data::ReplayKind::RooflinePmu ? ACLPTI_BLOCK_RESULT_ALL : blockResult_;
+    const bool allBlocks =
+        round.kind == data::ReplayKind::RooflinePmu || round.kind == data::ReplayKind::AiCoreOverhead;
+    const auto blockResult = allBlocks ? ACLPTI_BLOCK_RESULT_ALL : blockResult_;
     if (round.kind != data::ReplayKind::Pipeline && blockResult != ACLPTI_BLOCK_RESULT_DISABLED) {
         MsprofConfigAttr& blockAttr = config->attrs[attrCount++];
         blockAttr.id = PROF_CONFIG_ATTR_TASK_BLOCK;
@@ -535,9 +569,9 @@ aclptiResult RangeProfiler::WarmupSamplingCompanion(
 }
 
 aclptiResult RangeProfiler::StartProfilingRound(
-    const ReplayRound& round, std::size_t roundId, std::int32_t deviceId, ProfilingRoundConfig* config)
+    const ReplayRound& round, std::size_t roundId, std::int32_t deviceId, const ProfilingRoundConfig& config)
 {
-    const aclptiResult prepareStatus = dataManager_.PrepareReplay(config->prepareInfo);
+    const aclptiResult prepareStatus = dataManager_.PrepareReplay(config.prepareInfo);
     if (prepareStatus != ACLPTI_SUCCESS) {
         ASCTOOL_ERROR(
             "[aclpti] error operation=replay_prepare status=%d replay=%llu round=%zu"
@@ -549,8 +583,8 @@ aclptiResult RangeProfiler::StartProfilingRound(
 
     ASCTOOL_DEBUG(
         "[aclpti] start profiling replay round=%zu device=%d pmuCount=%zu", roundId, deviceId, round.pmuEventCount);
-    LogMsprofConfig(config->msprof, roundId);
-    const int startResult = MsprofStart(kMsprofCollectionType, &config->msprof, sizeof(config->msprof));
+    LogMsprofConfig(config.msprof, roundId);
+    const int startResult = MsprofStart(kMsprofCollectionType, &config.msprof, sizeof(config.msprof));
     if (startResult != 0) {
         dataManager_.RecordReplayStatus({roundId, ACLPTI_ERROR_RESULT_UNRELIABLE});
         dataManager_.ReleaseReplay(roundId);
@@ -565,12 +599,9 @@ aclptiResult RangeProfiler::StartProfilingRound(
 }
 
 aclptiResult RangeProfiler::FinishProfilingRound(
-    std::size_t round, const ProfilingRoundConfig& config, aclError launchStatus,
-    aclrtSynchronizeStreamFunc synchronizeFunction, aclrtStream stream,
+    std::size_t round, const ProfilingRoundConfig& config, aclError launchStatus, aclError syncResult,
     const std::function<aclptiResult()>& readSamplingOffset)
 {
-    ASCTOOL_DEBUG("[aclpti] synchronize replay kernel round=%zu", round);
-    const aclError syncResult = synchronizeFunction(stream);
     const auto offsetStatus = launchStatus == ACL_SUCCESS && syncResult == ACL_SUCCESS && readSamplingOffset ?
                                   readSamplingOffset() :
                                   ACLPTI_SUCCESS;
@@ -861,11 +892,82 @@ aclptiResult RangeProfiler::RecordWarmupFailure(
     return status;
 }
 
+aclptiResult RangeProfiler::RestoreReplayInputs(const ReplayInvocation& invocation, std::size_t round) const
+{
+    const auto status = invocation.replayMemory.Restore();
+    if (status != ACLPTI_SUCCESS) {
+        ASCTOOL_ERROR(
+            "[aclpti] error operation=replay_restore_result status=%d round=%zu"
+            " code=%u",
+            static_cast<int>(status), round, static_cast<unsigned>(static_cast<uint32_t>(status)));
+        return status;
+    }
+    if (cacheControl_ == ACLPTI_CACHE_CONTROL_ALL) {
+        TryFlushL2Cache(invocation.logicDeviceId, round);
+    }
+    return ACLPTI_SUCCESS;
+}
+
+aclptiResult RangeProfiler::ReplayOverheadRound(
+    const ReplayInvocation& invocation, const ReplayRound& replayRound, const ProfilingRoundConfig& config)
+{
+    const auto round = static_cast<std::size_t>(config.prepareInfo.replayId);
+    aclptiOverheadData overhead{};
+    overhead.replayId = round;
+    overhead.deviceId = invocation.logicDeviceId;
+    overhead.status = ACLPTI_ERROR_PROFILING_FAILED;
+    std::string error;
+    aclptiResult restoreStatus = ACLPTI_SUCCESS;
+    const OverheadReplay replay = [&](aclrtFuncHandle function) -> OverheadReplayResult {
+        restoreStatus = RestoreReplayInputs(invocation, round);
+        if (restoreStatus != ACLPTI_SUCCESS) {
+            return {restoreStatus, true};
+        }
+        const auto startStatus = StartProfilingRound(replayRound, round, invocation.logicDeviceId, config);
+        if (startStatus != ACLPTI_SUCCESS) {
+            return {startStatus, true};
+        }
+        aclError launchStatus = ACL_ERROR_INTERNAL_ERROR;
+        try {
+            launchStatus = invocation.launchFunction(function, false);
+        } catch (...) {
+            ASCTOOL_ERROR("[aclpti] overhead replay launch threw an exception");
+        }
+        ASCTOOL_DEBUG("[aclpti] synchronize overhead replay round=%zu", round);
+        const auto syncStatus = invocation.synchronizeFunction(invocation.stream);
+        if (syncStatus != ACL_SUCCESS) {
+            ASCTOOL_WARNING(
+                "[aclpti] overhead sync failed, status=%d. Retaining in-flight device resources", syncStatus);
+        }
+        const auto roundStatus = FinishProfilingRound(round, config, launchStatus, syncStatus);
+        return {roundStatus, syncStatus == ACL_SUCCESS};
+    };
+    BinarySource source;
+    if (!invocation.binaryRegistry.GetSource(invocation.originalFunction, source)) {
+        error = "original ELF/function locator unavailable";
+    } else {
+        const auto status = CollectNpubitOverhead(source, invocation.userDeviceId, replay, overhead, error);
+        if (status != ACLPTI_SUCCESS) {
+            if (restoreStatus == ACLPTI_SUCCESS) {
+                (void)dataManager_.SetOverheadData(std::move(overhead));
+            }
+            return status;
+        }
+    }
+    ASCTOOL_INFO(
+        "[aclpti] overhead replay=%zu device=%d status=%d records=%zu %s", round, overhead.deviceId,
+        static_cast<int>(overhead.status), overhead.records.size(), error.c_str());
+    return dataManager_.SetOverheadData(std::move(overhead));
+}
+
 aclptiResult RangeProfiler::ReplayProfilingRound(
     const ReplayInvocation& invocation, const ReplayRound& replayRound, std::size_t round)
 {
     ProfilingRoundConfig config{};
     ConfigureProfilingRound(replayRound, round, invocation.logicDeviceId, &config);
+    if (replayRound.kind == data::ReplayKind::AiCoreOverhead) {
+        return ReplayOverheadRound(invocation, replayRound, config);
+    }
     const bool pcSampling = replayRound.kind == data::ReplayKind::PcSampling;
     if (pcSampling && !PrepareSamplingContext(invocation, config)) {
         // Publish collection failure without replaying an unsymbolizable kernel.
@@ -890,18 +992,11 @@ aclptiResult RangeProfiler::ReplayProfilingRound(
             return RecordWarmupFailure(round, config, status);
         }
     }
-    status = invocation.replayMemory.Restore();
+    status = RestoreReplayInputs(invocation, round);
     if (status != ACLPTI_SUCCESS) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=replay_restore_result status=%d round=%zu"
-            " code=%u",
-            static_cast<int>(status), round, static_cast<unsigned>(static_cast<uint32_t>(status)));
         return status;
     }
-    if (cacheControl_ == ACLPTI_CACHE_CONTROL_ALL) {
-        TryFlushL2Cache(invocation.logicDeviceId, round);
-    }
-    status = StartProfilingRound(replayRound, round, invocation.logicDeviceId, &config);
+    status = StartProfilingRound(replayRound, round, invocation.logicDeviceId, config);
     if (status != ACLPTI_SUCCESS) {
         return status;
     }
@@ -944,8 +1039,9 @@ aclptiResult RangeProfiler::LaunchProfilingRound(
                        ACLPTI_ERROR_PROFILING_FAILED;
         };
     }
-    return FinishProfilingRound(
-        round, config, launchStatus, invocation.synchronizeFunction, invocation.stream, readOffset);
+    ASCTOOL_DEBUG("[aclpti] synchronize replay kernel round=%zu", round);
+    const auto syncStatus = invocation.synchronizeFunction(invocation.stream);
+    return FinishProfilingRound(round, config, launchStatus, syncStatus, readOffset);
 }
 
 } // namespace aclpti::profiling

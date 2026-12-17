@@ -296,7 +296,7 @@ int main(int argc, char** argv)
                 publish("HardwareInfo.jsonl", kHardwareInfo);
             }
             for (const auto& section : hello.config.sections) {
-                if (section == "Roofline" || section == "SourceCounter") {
+                if (section == "Roofline" || section == "SourceCounter" || section == "OverheadStat") {
                     continue;
                 }
                 if (section == "Pipeline") {

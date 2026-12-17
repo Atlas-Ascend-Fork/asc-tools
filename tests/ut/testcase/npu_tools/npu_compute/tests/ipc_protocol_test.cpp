@@ -55,6 +55,7 @@ TEST(NpuComputeIpcProtocol, Codecs)
         "ArithmeticUtilization",
         "ResourceConflictRatio",
         "PmSampling",
+        "OverheadStat",
         "Roofline",
     };
     auto bytes = EncodeConfig(config);

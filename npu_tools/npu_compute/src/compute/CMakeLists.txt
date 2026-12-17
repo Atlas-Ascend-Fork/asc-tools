@@ -29,6 +29,7 @@ add_library(npu_compute SHARED
   pmu/pmu_metric_builder.cpp
   performance_hints/performance_hint_analyzer.cpp
   performance_hints/performance_hint_utils.cpp
+  report/overhead_summary.cpp
   report/summary_jsonl_writer.cpp
   report/summary_metrics.cpp
   report/application_report.cpp

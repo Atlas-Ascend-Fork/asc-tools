@@ -439,7 +439,7 @@ struct ComputeService::Session {
             };
             result.complete = hasResult && status == ACLPTI_SUCCESS && reportStatus == 0 && result.errorCount == 0 &&
                               (result.rowCount > 0 || requested("Pipeline") || requested("PmSampling") ||
-                               requested("SourceCounter")) &&
+                               requested("SourceCounter") || requested("OverheadStat")) &&
                               kernel->PmSamplingComplete() && !publisher.Cancelled();
             result.status = result.complete ? 0 : 1;
             result.code = result.status;

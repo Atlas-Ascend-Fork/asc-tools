@@ -54,6 +54,7 @@ public:
     bool CollectPcSampling() const { return collectPcSampling_; }
     bool CollectRoofline() const { return collectRoofline_; }
     bool CollectSimtWarp() const { return collectSimtWarp_; }
+    bool CollectOverhead() const { return collectOverhead_; }
 
     /// Replays a kernel and distinguishes profiling-only failures from unreliable device results.
     aclptiResult ReplayKernel(
@@ -89,12 +90,11 @@ private:
 
     /// Prepares raw-data collection and starts Msprof for one profiling round.
     aclptiResult StartProfilingRound(
-        const ReplayRound& round, std::size_t roundId, std::int32_t deviceId, ProfilingRoundConfig* config);
+        const ReplayRound& round, std::size_t roundId, std::int32_t deviceId, const ProfilingRoundConfig& config);
 
-    /// Synchronizes the replayed kernel, stops Msprof, records its data, and releases the round.
+    /// Stops Msprof after synchronization, records its data, and releases the round.
     aclptiResult FinishProfilingRound(
-        std::size_t round, const ProfilingRoundConfig& config, aclError launchStatus,
-        aclrtSynchronizeStreamFunc synchronizeFunction, aclrtStream stream,
+        std::size_t round, const ProfilingRoundConfig& config, aclError launchStatus, aclError syncResult,
         const std::function<aclptiResult()>& readSamplingOffset = {});
 
     /// Maps launch, synchronization, collection, recording, and release results to an ACL PTI status.
@@ -111,6 +111,9 @@ private:
     aclptiResult RecordWarmupFailure(std::size_t round, const ProfilingRoundConfig& config, aclptiResult status);
     aclptiResult ReplayProfilingRound(
         const ReplayInvocation& invocation, const ReplayRound& replayRound, std::size_t round);
+    aclptiResult ReplayOverheadRound(
+        const ReplayInvocation& invocation, const ReplayRound& replayRound, const ProfilingRoundConfig& config);
+    aclptiResult RestoreReplayInputs(const ReplayInvocation& invocation, std::size_t round) const;
     aclptiResult LaunchProfilingRound(
         const ReplayInvocation& invocation, std::size_t round, const ProfilingRoundConfig& config,
         aclrtFuncHandle function, bool pcSampling, bool pipeline, bool samplingInstrumented);
@@ -123,6 +126,7 @@ private:
     bool collectSimtWarp_ = false;
     bool collectPcSampling_ = false;
     bool collectRoofline_ = false;
+    bool collectOverhead_ = false;
     data::ProfilingDataManager& dataManager_;
     bool managedSession_ = false;
 };

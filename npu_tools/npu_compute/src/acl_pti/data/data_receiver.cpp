@@ -60,6 +60,7 @@ bool IsPrimaryPayload(ReplayKind kind, RawDataType type, bool biu)
         case ReplayKind::Pipeline:
             return biu;
         case ReplayKind::Pmu:
+        case ReplayKind::AiCoreOverhead:
         case ReplayKind::RooflinePmu:
             return type == PMU_DATA_TYPE;
         case ReplayKind::PcSampling:

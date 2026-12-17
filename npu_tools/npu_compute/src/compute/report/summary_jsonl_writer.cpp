@@ -11,17 +11,20 @@
 #include "report/report_writer.h"
 #include "artifact_sink.h"
 #include "pmu/pmu_metric_builder.h"
+#include "report/overhead_summary.h"
 #include "report/summary_metrics.h"
 #include "performance_hints/performance_hint_analyzer.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cxxabi.h>
 #include <cstdlib>
 #include <iomanip>
 #include <locale>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <unistd.h>
 namespace npucompute {
@@ -312,6 +315,73 @@ bool Roofline(
     return complete;
 }
 
+void WriteOverheadTimestamp(std::ostream& output, const std::optional<uint64_t>& ticks)
+{
+    if (ticks) {
+        output << *ticks;
+    } else {
+        output << "\"NA\"";
+    }
+}
+
+void DescribeOverheadBlock(std::ostream& output, std::string_view label, const std::optional<aclptiBlockKey>& block)
+{
+    if (block) {
+        output << ' ' << label << "={coreType=" << static_cast<unsigned>(block->coreType)
+               << ",coreId=" << static_cast<unsigned>(block->coreId) << ",blockId=" << block->blockId
+               << ",subBlockId=" << block->subBlockId << '}';
+    }
+}
+
+void LogOverheadSummary(const aclptiProfilingDataResult& result, const OverheadSummary& summary)
+{
+    if (!summary.degraded && !ASCTOOL_DEBUG_ENABLED()) {
+        return;
+    }
+    const auto& details = summary.diagnostics;
+    std::ostringstream message;
+    message << "[npu-compute] OverheadStat reason=" << details.reason;
+    if (result.overheadData) {
+        message << " device=" << result.overheadData->deviceId << " replay=" << result.overheadData->replayId
+                << " status=" << static_cast<int>(result.overheadData->status);
+    }
+    if (details.rtStreamId) {
+        message << " stream=" << *details.rtStreamId;
+    }
+    if (details.taskId) {
+        message << " task=" << *details.taskId;
+    }
+    message << " pmu=" << details.pmuCount << " trace=" << details.traceCount << " zero=" << details.zeroCount
+            << " invalid=" << details.invalidCount << " invalidPmu=" << details.invalidPmuCount
+            << " unmatched=" << details.unmatchedCount << " ambiguous=" << details.ambiguousCount
+            << " conflicts=" << details.conflictCount << " matched=" << details.matchedCount;
+    DescribeOverheadBlock(message, "selected", details.selectedBlock);
+    const auto diagnostic = message.str();
+    if (summary.degraded) {
+        ASCTOOL_WARNING("%s", diagnostic.c_str());
+    } else {
+        ASCTOOL_DEBUG("%s", diagnostic.c_str());
+    }
+}
+
+void WriteOverheadSummary(std::ostream& output, const aclptiProfilingDataResult& result, bool* degraded)
+{
+    const auto summary = BuildOverheadSummary(result);
+    if (summary.degraded && degraded != nullptr) {
+        *degraded = true;
+    }
+    LogOverheadSummary(result, summary);
+    output << "{\"category\":\"OpOverhead\",\"Task Start\":";
+    WriteOverheadTimestamp(output, summary.taskStart);
+    output << ",\"Block Start\":";
+    WriteOverheadTimestamp(output, summary.blockStart);
+    output << ",\"Kernel Start\":";
+    WriteOverheadTimestamp(output, summary.kernelStart);
+    output << ",\"First Instr Start\":";
+    WriteOverheadTimestamp(output, summary.firstInstrStart);
+    output << "}\n";
+}
+
 void OpInfo(
     OpInfoOutput& output, const aclptiProfilingDataResult& result, const std::vector<std::string>& sections,
     const ReportConfig& config, const KernelMetadata& metadata, Fields memory, bool requireTaskPmuForFrequency)
@@ -356,6 +426,10 @@ aclptiResult WriteSelectedSummary(
     const auto summaryConfig = SummaryReportConfig(metadata, config);
     for (const auto& section : sections) {
         if (section == "SourceCounter") {
+            continue;
+        }
+        if (section == "OverheadStat") {
+            WriteOverheadSummary(output, result, degraded);
             continue;
         }
         if (section == "Roofline") {

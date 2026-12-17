@@ -195,7 +195,7 @@ struct aclptiPmuIdentity {
     bool overflow = false;
 };
 
-enum class aclptiReplayKind { Pmu, Pipeline, PcSampling, RooflinePmu };
+enum class aclptiReplayKind { Pmu, Pipeline, PcSampling, RooflinePmu, AiCoreOverhead };
 
 // Preserved before cross-replay metric aggregation, including unsuccessful replay diagnostics.
 struct aclptiReplayData {
@@ -308,6 +308,21 @@ struct aclptiSimtWarpData {
     std::string alignmentError;
 };
 
+// Device timestamps belong to one instrumented launch, identified by replayId.
+struct aclptiOverheadRecord {
+    uint8_t aicoreId = 0;
+    uint8_t subcoreType = 0;
+    uint64_t kernelStart = 0;
+    uint64_t firstInstrStart = 0;
+};
+
+struct aclptiOverheadData {
+    uint64_t replayId = 0;
+    int32_t deviceId = -1;
+    aclptiResult status = ACLPTI_SUCCESS;
+    std::vector<aclptiOverheadRecord> records;
+};
+
 // Complete collection for one original launch, including all of its profiling replays.
 // PMU events are merged before delivery; distinct original launches must never share a result.
 struct aclptiProfilingDataResult {
@@ -330,6 +345,7 @@ struct aclptiProfilingDataResult {
     // Appended to retain offsets of existing callback fields; rebuild consumers using this expanded result.
     std::map<uint64_t, aclptiReplayData> replayData;
     std::shared_ptr<const aclptiSimtWarpData> simtWarpData;
+    std::optional<aclptiOverheadData> overheadData;
 };
 
 using aclptiProfilingDataCallback = std::function<aclptiResult(std::shared_ptr<const aclptiProfilingDataResult>)>;

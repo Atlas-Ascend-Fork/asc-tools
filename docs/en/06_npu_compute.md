@@ -40,6 +40,7 @@ The following Sections are supported.
 | <a name="section-memoryl0"></a> `MemoryL0`                           | L0 memory access data.                                                                                                                                        | `basic`, `full` | `kernel` mode         |
 | <a name="section-memoryub"></a> `MemoryUB`                           | Unified Buffer access data.                                                                                                                                   | `basic`, `full` | `kernel` mode         |
 | <a name="section-occupancy"></a> `Occupancy`                         | SIMT Warp activity timeline, written to `SimtWarpOccupancy.json`.                                                                                             | `full`          | `kernel` mode         |
+| <a name="section-overheadstat"></a> `OverheadStat`                   | Collects timestamps to measure the time from when STARS starts scheduling a task until the AI Core starts executing the kernel.          | `basic`, `full` | `kernel` mode         |
 | <a name="section-pipeline"></a> `Pipeline`                           | Pipeline timeline data, written to `PipeTrace.json`.                                                                                                          | `basic`, `full` | `kernel` mode         |
 | <a name="section-pipeutilization"></a> `PipeUtilization`             | Compute and pipeline utilization data, with [data dependencies](appendix/npu_compute_performance_data/pipe_utilization.md) for some active bandwidth metrics. | `basic`, `full` | `kernel` mode         |
 | <a name="section-pmsampling"></a> `PmSampling`                       | Sampled SIMT instruction addresses and state counts, plus disassembly and function and inline information for sampled addresses.                              | `full`          | `kernel` mode         |
@@ -312,6 +313,8 @@ A report can contain the following files:
 `Pipeline` uses sampling to generate the pipeline diagram, independent of the number of cores enabled; even when all cores are enabled, the diagram shows data for at most six sampled Groups.
 
 `summary.jsonl` stores Roofline data in a record whose `category` is `Roofline`. For field definitions and plotting formulas, see [Roofline data](appendix/npu_compute_performance_data/summary_jsonl.md#roofline).
+
+`OverheadStat` adds one instrumented replay for each selected kernel invocation. The default `basic` set includes this Section. To collect it alone, run `npu-compute --section OverheadStat ./app`. Each summary contains one `OpOverhead` record. For field definitions and time units, see [Kernel launch overhead](appendix/npu_compute_performance_data/summary_jsonl.md#opoverhead).
 
 `NA` in a CSV means that no valid value was collected for that metric; other metrics remain available.
 ### Unpacking a Report

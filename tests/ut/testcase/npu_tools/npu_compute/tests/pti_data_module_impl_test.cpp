@@ -412,6 +412,76 @@ TEST(NpuComputePtiDataModule, TaskReplayMergeKeepsAicAndAivIndependent)
     EXPECT_EQ(aiv.values, (std::map<uint32_t, double>{{0x422, 20}, {0x200, 21}, {0x501, 91}}));
 }
 
+TEST(NpuComputePtiDataModule, AiCoreOverheadKeepsRawSnapshotOutOfNormalCounters)
+{
+    ResultSink sink;
+    auto& module = data::ProfilingDataManager::Instance();
+    ASSERT_EQ(module.Initialize([&sink](const auto& result) { return sink.Accept(result); }), ACLPTI_SUCCESS);
+    const auto callback = module.GetRawDataCallback();
+    ASSERT_NE(callback, nullptr);
+    constexpr uint64_t normal = 7;
+    constexpr uint64_t overhead = 8;
+    constexpr uint32_t event = 0x001;
+    for (const auto id : {normal, overhead}) {
+        const auto kind = id == normal ? data::ReplayKind::Pmu : data::ReplayKind::AiCoreOverhead;
+        ASSERT_EQ(module.PrepareReplay({id, PmuEvents({event}), kind}), ACLPTI_SUCCESS);
+        auto start = RawData(TaskLog(0, 1, 2, 100, 0, 0, ACLPTI_CORE_TYPE_AIC, 0), LOG_DATA_TYPE);
+        auto pmu = RawData(PmuRecord(1, 2, 0, id), PMU_DATA_TYPE);
+        ASSERT_EQ(callback(&start), 0);
+        ASSERT_EQ(callback(&pmu), 0);
+        ASSERT_EQ(module.RecordReplayStatus({id, ACLPTI_SUCCESS}).status, ACLPTI_SUCCESS);
+        ASSERT_EQ(module.ReleaseReplay(id), ACLPTI_SUCCESS);
+    }
+    aclptiOverheadData data;
+    data.replayId = overhead;
+    ASSERT_EQ(module.SetOverheadData(std::move(data)), ACLPTI_SUCCESS);
+    ASSERT_EQ(module.Shutdown(), ACLPTI_SUCCESS);
+    const auto result = sink.Wait();
+    ASSERT_NE(result, nullptr);
+    ASSERT_TRUE(result->overheadData);
+    EXPECT_EQ(result->overheadData->replayId, overhead);
+    EXPECT_EQ(result->replayData.at(overhead).pmuRecords.size(), 1U);
+    EXPECT_EQ(result->replayData.at(overhead).taskLogs.size(), 1U);
+    ASSERT_EQ(result->taskLogs.at(1).size(), 1U);
+    EXPECT_EQ(result->taskLogs.at(1).front().replayId, normal);
+    ASSERT_EQ(result->pmuLogs.size(), 1U);
+    EXPECT_EQ(result->pmuLogs.begin()->second.systemCounters.size(), 1U);
+    EXPECT_DOUBLE_EQ(result->pmuLogs.begin()->second.values.at(event), normal);
+}
+
+TEST(NpuComputePtiDataModule, AiCoreOverheadPublishesReplayAndRecordFailures)
+{
+    constexpr uint64_t overhead = 8;
+    for (const bool malformedRecord : {false, true}) {
+        SCOPED_TRACE(malformedRecord);
+        ResultSink sink;
+        auto& module = data::ProfilingDataManager::Instance();
+        ASSERT_EQ(module.Initialize([&sink](const auto& result) { return sink.Accept(result); }), ACLPTI_SUCCESS);
+        ASSERT_EQ(module.PrepareReplay({overhead, PmuEvents({0x1}), data::ReplayKind::AiCoreOverhead}), ACLPTI_SUCCESS);
+        if (malformedRecord) {
+            auto record = PmuRecord(1, 2, 3, 4);
+            StoreWord(record.data(), 0, 0x0000002aU);
+            auto raw = RawData(record, PMU_DATA_TYPE);
+            ASSERT_EQ(module.GetRawDataCallback()(&raw), ACLPTI_SUCCESS);
+        }
+        const auto status = malformedRecord ? ACLPTI_SUCCESS : ACLPTI_ERROR_PROFILING_FAILED;
+        EXPECT_EQ(module.RecordReplayStatus({overhead, status}).status, ACLPTI_ERROR_PROFILING_FAILED);
+        ASSERT_EQ(module.ReleaseReplay(overhead), ACLPTI_SUCCESS);
+        ASSERT_EQ(module.Shutdown(), ACLPTI_SUCCESS);
+
+        const auto result = sink.Wait();
+        ASSERT_NE(result, nullptr);
+        EXPECT_EQ(result->status, ACLPTI_ERROR_PROFILING_FAILED);
+        EXPECT_EQ(result->errorStats.failedRecordCount, malformedRecord ? 1U : 0U);
+        if (malformedRecord) {
+            ASSERT_EQ(result->errorStats.failedRecordCountByReplay.count(overhead), 1U);
+            EXPECT_EQ(result->errorStats.failedRecordCountByReplay.at(overhead), 1U);
+        } else {
+            EXPECT_TRUE(result->errorStats.failedRecordCountByReplay.empty());
+        }
+    }
+}
+
 TEST(NpuComputePtiDataModule, RooflineReplayKeepsTimingSeparateFromOtherPmuData)
 {
     struct Scenario {

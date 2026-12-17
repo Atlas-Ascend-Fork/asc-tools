@@ -47,6 +47,7 @@ public:
         return binaryRegistry_.GetPmSamplingSnapshot(function, snapshot);
     }
     bool CollectSimtWarp() const { return rangeProfiler_.CollectSimtWarp(); }
+    bool CollectOverhead() const { return rangeProfiler_.CollectOverhead(); }
     bool GetInstrumentedTraceArgumentOffset(aclrtFuncHandle function, std::uint32_t& offset)
     {
         return binaryRegistry_.GetInstrumentedTraceArgumentOffset(function, offset);
@@ -90,6 +91,8 @@ public:
     aclError SynchronizeSourceCounterStreamWithTimeout(aclrtStream stream);
 
 private:
+    bool NeedsOriginalBinary() const { return CollectSourceCounter() || CollectRoofline() || CollectOverhead(); }
+    bool NeedsBinaryRegistration() const;
     static constexpr std::int32_t kDefaultSourceCounterSyncTimeoutMs = 60000;
     static std::int32_t ReadSourceCounterSyncTimeoutMs();
 

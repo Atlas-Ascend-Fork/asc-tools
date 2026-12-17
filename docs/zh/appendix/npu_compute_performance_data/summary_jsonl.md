@@ -12,7 +12,7 @@
 
 | 模式 | 每份摘要的内容 |
 |---|---|
-| `kernel`模式 | 包含所选Section中适用的汇总记录、性能提示（`PerformanceHints`）和算子概览（`OpInfoSummary`）。选择`Roofline`时还包含对应记录。没有提示命中时，`hints`为空数组。 |
+| `kernel`模式 | 包含所选Section中适用的汇总记录、性能提示（`PerformanceHints`）和算子概览（`OpInfoSummary`）。选择`Roofline`或`OverheadStat`时包含对应记录。没有提示命中时，`hints`为空数组。 |
 | `application`模式 | 每次名称和设备可确定的成功核函数调用各生成一份摘要。每份只有一条`OpInfoSummary`，包含基础指标、调用标识、采集状态和字段不可用原因。 |
 
 文件位置和目录命名见[结果目录结构](../../06_npu_compute.md#结果目录结构)。
@@ -21,7 +21,7 @@
 
 ## kernel模式摘要
 
-Section汇总和`Roofline`记录按名称升序排列，每类至多一条。最后依次为`PerformanceHints`和`OpInfoSummary`。
+Section汇总及`Roofline`、`OpOverhead`记录按所属Section的名称升序排列，每类至多一条。最后依次为`PerformanceHints`和`OpInfoSummary`。
 
 指标的汇总口径见[Block与Task指标的关系](common.md#block与task指标的关系)。
 
@@ -92,6 +92,29 @@ CSV和JSONL中的命中率、缺失率和带宽使用率按无量纲比值输出
 ```json
 {"category":"Roofline","aiv_simd_b16":{"p_peak":27033600000000,"b_peak":1600,"w":8388608,"t":0.00001,"q":524288}}
 ```
+
+### OpOverhead
+
+核函数的头开销是指从 STARS 开始调度任务到 AI Core 开始执行核函数所用的时间。工具以首条 MTE2 或 VF SIMT 指令开始执行的时刻作为核函数开始执行的时刻。
+
+启用 `OverheadStat` 后，工具为每次选中的核函数调用在 `summary.jsonl` 中写入一条 `OpOverhead` 记录。记录中的四个时间戳来自同一次插桩重放。
+
+| 字段 | 含义 |
+| :--- | :--- |
+| `Task Start` | STARS 开始调度目标任务的时点。 |
+| `Block Start` | 选中 Block 对应的 AI Core 开始初始化的时点。 |
+| `Kernel Start` | 选中 Block 对应的子核取回首条指令的时点。 |
+| `First Instr Start` | 同一子核开始执行首条 MTE2 或 VF SIMT 指令的时点。 |
+
+有效值以十进制无符号 JSON 整数保存，单位为设备系统计数器的原始 tick。使用支持无损读取 64 位整数的解析器。计算头开销时，先用 `First Instr Start` 减去 `Task Start`，再按该设备的系统计数器频率换算。
+
+工具按 `Block Start`、`Kernel Start`、`First Instr Start` 的顺序比较有效候选，选取时点最早的一组。无有效候选时保留可信的 `Task Start` 和最早可信的 `Block Start`，其余字段写为字符串 `"NA"`。
+
+```json
+{"category":"OpOverhead","Task Start":100,"Block Start":115,"Kernel Start":125,"First Instr Start":155}
+```
+
+本例中，核函数的头开销为 `155 - 100 = 55` 个 tick。
 
 ## OpInfoSummary字段
 

@@ -38,6 +38,7 @@ def test_list_sets_and_errors_do_not_launch(tmp_path):
         "MemoryUB",
         "L2Cache",
         "ArithmeticUtilization",
+        "OverheadStat",
     ]
     expected = ""
     for name, members in (

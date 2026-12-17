@@ -19,10 +19,16 @@ aclptiResult WritePmuReport(
 {
     try {
         auto pmuSections = sections;
-        pmuSections.erase(std::remove(pmuSections.begin(), pmuSections.end(), "Roofline"), pmuSections.end());
-        const auto status = WritePmuCsv(result, pmuSections, config, sink, artifactPrefix, degraded);
-        if (status != ACLPTI_SUCCESS) {
-            return status;
+        pmuSections.erase(
+            std::remove_if(
+                pmuSections.begin(), pmuSections.end(),
+                [](const std::string& section) { return section == "Roofline" || section == "OverheadStat"; }),
+            pmuSections.end());
+        if (!pmuSections.empty()) {
+            const auto status = WritePmuCsv(result, pmuSections, config, sink, artifactPrefix, degraded);
+            if (status != ACLPTI_SUCCESS) {
+                return status;
+            }
         }
         return WriteSummaryJsonl(result, sections, config, metadata, sink, artifactPrefix, degraded);
     } catch (const std::exception& error) {

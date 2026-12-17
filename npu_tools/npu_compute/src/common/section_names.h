@@ -25,6 +25,7 @@ inline constexpr std::array kSupportedSections = {
     "L2Cache",
     "Pipeline",
     "ArithmeticUtilization",
+    "OverheadStat",
     "ResourceConflictRatio",
     "PmSampling",
     "SourceCounter",

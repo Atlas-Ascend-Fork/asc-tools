@@ -8,7 +8,7 @@
 
 | Mode | Contents of each summary |
 |---|---|
-| `kernel` mode | Contains summaries for applicable selected Sections, performance hints (`PerformanceHints`), and an operator overview (`OpInfoSummary`). Selecting `Roofline` adds a corresponding record. If no hint triggers, `hints` is an empty array. |
+| `kernel` mode | Contains summaries for applicable selected Sections, performance hints (`PerformanceHints`), and an operator overview (`OpInfoSummary`). Selecting `Roofline` adds a `Roofline` record. Selecting `OverheadStat` adds an `OpOverhead` record. If no hint triggers, `hints` is an empty array. |
 | `application` mode | Produces one summary for each successful Kernel invocation with a known name and device. Each summary contains a single `OpInfoSummary` record with basic metrics, invocation identifiers, collection status, and reasons for unavailable fields. |
 
 For file locations and directory names, see [Result Directory Structure](../../06_npu_compute.md#result-directory-structure).
@@ -17,7 +17,7 @@ For file locations and directory names, see [Result Directory Structure](../../0
 
 ## Summary in kernel mode
 
-Section summary and `Roofline` records appear in alphabetical order, with at most one record per category. `PerformanceHints` and `OpInfoSummary` follow in that order.
+Section summaries and the `Roofline` and `OpOverhead` records appear in alphabetical order by Section name, with at most one record per category. `PerformanceHints` and `OpInfoSummary` follow in that order.
 
 See [Relationship between Block and Task metrics](common.md#relationship-between-block-and-task-metrics) for metric aggregation.
 
@@ -88,6 +88,29 @@ The following example contains a single AIV SIMD b16 point:
 ```json
 {"category":"Roofline","aiv_simd_b16":{"p_peak":27033600000000,"b_peak":1600,"w":8388608,"t":0.00001,"q":524288}}
 ```
+
+### OpOverhead
+
+Kernel launch overhead is the time from when STARS starts scheduling a task until the AI Core starts executing the kernel. The tool uses the start of the first MTE2 or VF SIMT instruction as the start of kernel execution.
+
+With `OverheadStat` enabled, the tool writes one `OpOverhead` record to `summary.jsonl` for each selected kernel invocation. All four timestamps come from the same instrumented replay.
+
+| Field | Meaning |
+| :--- | :--- |
+| `Task Start` | When STARS starts scheduling the task. |
+| `Block Start` | When the AI Core for the selected block begins initialization. |
+| `Kernel Start` | When the selected subcore fetches its first instruction. |
+| `First Instr Start` | When the same subcore starts executing the first MTE2 or VF SIMT instruction identified by instrumentation during that launch. |
+
+Valid timestamps are unsigned decimal JSON integers in raw ticks of the device system counter. Use a parser that preserves 64-bit integers exactly. To calculate kernel launch overhead in seconds, subtract `Task Start` from `First Instr Start`, then divide the difference by the device system counter frequency in Hz.
+
+The tool selects the valid candidate with the earliest `Block Start`. It breaks ties by choosing the earliest `Kernel Start`, then the earliest `First Instr Start`. If no candidate is valid, the tool keeps the valid `Task Start` and the earliest valid `Block Start` when available and writes the string `"NA"` for all remaining timestamps.
+
+```json
+{"category":"OpOverhead","Task Start":100,"Block Start":115,"Kernel Start":125,"First Instr Start":155}
+```
+
+In this example, the kernel launch overhead is `155 - 100 = 55` ticks.
 
 ## OpInfoSummary fields
 

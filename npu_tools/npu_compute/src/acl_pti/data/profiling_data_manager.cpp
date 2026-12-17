@@ -21,7 +21,7 @@ namespace {
 bool IsValidReplayInfo(const ReplayPrepareInfo& info)
 {
     if (info.kind != ReplayKind::Pmu && info.kind != ReplayKind::Pipeline && info.kind != ReplayKind::PcSampling &&
-        info.kind != ReplayKind::RooflinePmu) {
+        info.kind != ReplayKind::RooflinePmu && info.kind != ReplayKind::AiCoreOverhead) {
         return false;
     }
     bool unused = false;
@@ -64,6 +64,7 @@ aclptiResult ProfilingDataManager::Initialize(aclptiProfilingDataCallback callba
     sourceCounterData_.reset();
     callback_ = std::move(callback);
     rooflineData_.reset();
+    overheadData_.reset();
     simtWarpData_.reset();
     borrowedCallback_ = borrowed;
     shutdownStatus_ = ACLPTI_SUCCESS;
@@ -125,6 +126,16 @@ aclptiResult ProfilingDataManager::SetSourceCounterData(aclptiSourceCounterData 
     return ACLPTI_SUCCESS;
 }
 
+aclptiResult ProfilingDataManager::SetOverheadData(aclptiOverheadData data)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (state_ != ManagerState::Running) {
+        return ACLPTI_ERROR_NOT_INITIALIZED;
+    }
+    overheadData_ = std::move(data);
+    return ACLPTI_SUCCESS;
+}
+
 aclptiResult ProfilingDataManager::SetRooflineData(aclptiRooflineData data)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -163,12 +174,13 @@ aclptiResult ProfilingDataManager::PublishFinalResult()
             throw std::bad_alloc();
         }
 #endif
-        if (!processedResult && (sourceCounterData_ || rooflineData_ || simtWarpData_)) {
+        if (!processedResult && (sourceCounterData_ || rooflineData_ || overheadData_ || simtWarpData_)) {
             processedResult.emplace();
         }
         // Publish after the worker exits: the consumer owns a stable snapshot, not live state.
         if (processedResult) {
             processedResult->sourceCounterData = std::move(sourceCounterData_);
+            processedResult->overheadData = std::move(overheadData_);
             processedResult->rooflineData = std::move(rooflineData_);
             processedResult->simtWarpData = std::move(simtWarpData_);
             if (borrowedCallback_ != nullptr) {

@@ -382,8 +382,8 @@ int TestSets()
 {
     CliConfig config;
     std::vector<std::string> errors;
-    const std::vector<std::string> basic = {"Pipeline", "PipeUtilization",      "Memory", "MemoryL0", "MemoryUB",
-                                            "L2Cache",  "ArithmeticUtilization"};
+    const std::vector<std::string> basic = {"Pipeline", "PipeUtilization",       "Memory",      "MemoryL0", "MemoryUB",
+                                            "L2Cache",  "ArithmeticUtilization", "OverheadStat"};
     auto full = basic;
     full.push_back("ResourceConflictRatio");
     full.push_back("PmSampling");
@@ -449,6 +449,20 @@ int TestSets()
     CHECK(Parse({"npu-compute", "--list-sets", "--help"}, &config, &errors));
     CHECK(!Parse({"npu-compute", "--help", "--set", "invalid"}, &config, &errors));
     return 0;
+}
+
+TEST(NpuComputeCli, OverheadStatIsKernelOnlyAndExplicitSelectionIsDeduplicated)
+{
+    CliConfig config;
+    std::vector<std::string> errors;
+    ASSERT_TRUE(
+        Parse({"npu-compute", "--section", "OverheadStat", "--section", "OverheadStat", "./app"}, &config, &errors));
+    EXPECT_EQ(config.sections, std::vector<std::string>{"OverheadStat"});
+    ASSERT_TRUE(Parse({"npu-compute", "--section", "Memory", "./app"}, &config, &errors));
+    EXPECT_EQ(config.sections, std::vector<std::string>{"Memory"});
+    EXPECT_FALSE(Parse({"npu-compute", "--section", "overheadstat", "./app"}, &config, &errors));
+    EXPECT_FALSE(
+        Parse({"npu-compute", "--replay-mode=application", "--section", "OverheadStat", "./app"}, &config, &errors));
 }
 
 int TestSeparatorBoundary()
@@ -684,6 +698,7 @@ TEST(NpuComputeCli, HelpGroupsOptionsByUsage)
     EXPECT_EQ(usage.find("Required for collection."), std::string::npos);
     EXPECT_EQ(usage.find("file path"), std::string::npos);
     EXPECT_NE(usage.find("Accepted values: basic, full. Names are case-sensitive."), std::string::npos);
+    EXPECT_NE(usage.find("--set nor --section is specified.\n"), std::string::npos);
     EXPECT_NE(
         usage.find("Accepted values: kernel, application. Default: kernel.\n"
                    "                                  In application mode, select only --section Communication.\n\n"),

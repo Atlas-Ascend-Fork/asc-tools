@@ -20,9 +20,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <regex>
+#include <securec.h>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -151,6 +154,16 @@ struct NpubitOutput {
     }
 };
 
+struct NpubitHandleOwner {
+    NpubitHandle handle = nullptr;
+    ~NpubitHandleOwner()
+    {
+        if (handle != nullptr) {
+            NpubitReleaseHandle(handle);
+        }
+    }
+};
+
 // Only original Runtime functions are used: tool buffers/images must not enter replay mirroring/hooks.
 struct NpubitReplay {
     void* trace = nullptr;
@@ -168,17 +181,12 @@ struct NpubitReplay {
 
     ~NpubitReplay()
     {
-        if (trace != nullptr) {
-            const auto free = reinterpret_cast<aclrtFreeFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtFree));
-            if (free != nullptr && free(trace) != ACL_SUCCESS) {
-                ASCTOOL_WARNING("[aclpti] NPUBIT trace buffer release failed");
-            }
+        const auto free = reinterpret_cast<aclrtFreeFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtFree));
+        if (trace != nullptr && (free == nullptr || free(trace) != ACL_SUCCESS)) {
+            ASCTOOL_WARNING("[aclpti] NPUBIT trace buffer release failed");
         }
-        if (bbMapDevice != nullptr) {
-            const auto free = reinterpret_cast<aclrtFreeFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtFree));
-            if (free != nullptr && free(bbMapDevice) != ACL_SUCCESS) {
-                ASCTOOL_WARNING("[aclpti] NPUBIT BB-map device buffer release failed");
-            }
+        if (bbMapDevice != nullptr && (free == nullptr || free(bbMapDevice) != ACL_SUCCESS)) {
+            ASCTOOL_WARNING("[aclpti] NPUBIT BB-map device buffer release failed");
         }
         if (bbMapHost != nullptr) {
             NpubitFree(&bbMapHost);
@@ -206,7 +214,6 @@ bool PrepareBasicBlocks(NpubitHandle handle, NpubitReplay& replay, std::string& 
         return false;
     }
     if (replay.bbMapBytes == 0) {
-        replay.bbMapHost = nullptr;
         return true; // no indirect jumps: no Device map, no instrumentation args
     }
     if (replay.bbMapHost == nullptr) {
@@ -254,9 +261,11 @@ bool ExtractObject(NpubitHandle handle, std::vector<char>& image, std::string& e
 {
     std::size_t objectSize = 0;
     if (!CheckNpubit(
-            NpubitGetObjectSize(handle, NPUBIT_OBJECT_INSTRUMENTED, &objectSize), "NpubitGetObjectSize", error) ||
-        objectSize == 0) {
-        error = "npubit instrumented object is empty";
+            NpubitGetObjectSize(handle, NPUBIT_OBJECT_INSTRUMENTED, &objectSize), "NpubitGetObjectSize", error)) {
+        return false;
+    }
+    if (objectSize == 0 || objectSize > image.max_size()) {
+        error = "invalid npubit instrumented object size";
         return false;
     }
     image.resize(objectSize);
@@ -312,9 +321,66 @@ bool LoadFunction(const BinarySource& source, NpubitReplay& replay, std::string&
         return false;
     }
     auto* image = RetainNpubitCompanionImage(std::move(replay.image));
-    if (load(image->data(), image->size(), &loadOptions, &replay.binary) != ACL_SUCCESS ||
-        get(replay.binary, source.name.c_str(), &replay.function) != ACL_SUCCESS) {
+    if (load(image->data(), image->size(), &loadOptions, &replay.binary) != ACL_SUCCESS || replay.binary == nullptr ||
+        get(replay.binary, source.name.c_str(), &replay.function) != ACL_SUCCESS || replay.function == nullptr) {
         error = "cannot load/resolve npubit companion";
+        return false;
+    }
+    return true;
+}
+
+bool PrepareNpubitReplay(
+    NpubitInstrumentationType type, const NpubitDevice& device, const BinarySource& source, NpubitHandleOwner& owner,
+    NpubitReplay& replay, std::string& error)
+{
+    if (!source.image || source.image->empty()) {
+        error = "original ELF unavailable for npubit companion";
+        return false;
+    }
+    const NpubitHwContext hardwareContext{device.topology.dieCount, device.topology.coresPerDie};
+    if (!CheckNpubit(
+            NpubitCreateHandle(source.image->data(), source.image->size(), &owner.handle, device.platform, true),
+            "NpubitCreateHandle", error)) {
+        return false;
+    }
+    if (owner.handle == nullptr) {
+        error = "NpubitCreateHandle returned a null handle";
+        return false;
+    }
+    const auto handle = owner.handle;
+    std::string args;
+    if (!CheckNpubit(NpubitSetHardwareContext(handle, &hardwareContext), "NpubitSetHardwareContext", error) ||
+        !PrepareBasicBlocks(handle, replay, args, error) ||
+        !CheckNpubit(NpubitGetBufferSize(handle, type, &replay.traceBytes), "NpubitGetBufferSize", error)) {
+        return false;
+    }
+    if (replay.traceBytes == std::numeric_limits<std::size_t>::max()) {
+        replay.traceBytes = kDefaultTraceBytes;
+    }
+    const auto allocate = reinterpret_cast<aclrtMallocFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtMalloc));
+    if (replay.traceBytes == 0 || replay.traceBytes > std::vector<std::uint8_t>().max_size() || allocate == nullptr ||
+        allocate(&replay.trace, replay.traceBytes, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS ||
+        replay.trace == nullptr) {
+        error = "cannot allocate npubit Device trace buffer";
+        return false;
+    }
+    return CheckNpubit(
+               NpubitInstrument(handle, type, replay.trace, replay.traceBytes, args.c_str()), "NpubitInstrument",
+               error) &&
+           InitializeBasicBlockMap(handle, replay, error) && ExtractObject(handle, *replay.image, error) &&
+           LoadFunction(source, replay, error) && InitializeTrace(replay, error);
+}
+
+bool CopyTrace(const NpubitReplay& replay, std::vector<std::uint8_t>& raw, std::string& error)
+{
+    const auto copy = reinterpret_cast<aclrtMemcpyFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtMemcpy));
+    if (copy == nullptr) {
+        error = "npubit trace Device to Host copy unavailable";
+        return false;
+    }
+    raw.resize(replay.traceBytes);
+    if (copy(raw.data(), raw.size(), replay.trace, replay.traceBytes, ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
+        error = "cannot copy npubit trace Device to Host";
         return false;
     }
     return true;
@@ -679,43 +745,9 @@ aclptiResult CollectPass(
     const std::function<void()>& beforeReplay, NpubitOutput& analysis, std::string& error,
     aclptiRooflineData* rooflineData = nullptr, std::map<std::uint64_t, NpubitDataType>* simtDtypeByAddr = nullptr)
 {
-    const NpubitHwContext hardwareContext{device.topology.dieCount, device.topology.coresPerDie};
-    NpubitHandle handle{};
-    if (!CheckNpubit(
-            NpubitCreateHandle(source.image->data(), source.image->size(), &handle, device.platform, true),
-            "NpubitCreateHandle", error)) {
-        return ACLPTI_SUCCESS;
-    }
-    struct ReleaseHandle {
-        NpubitHandle handle;
-        ~ReleaseHandle() { NpubitReleaseHandle(handle); }
-    } release{handle};
-    if (NpubitSetHardwareContext(handle, &hardwareContext) != NPUBIT_SUCCESS) {
-        error = "NpubitSetHardwareContext failed";
-        return ACLPTI_SUCCESS;
-    }
+    NpubitHandleOwner owner;
     auto replay = std::make_unique<NpubitReplay>();
-    std::string args;
-    if (!PrepareBasicBlocks(handle, *replay, args, error)) {
-        return ACLPTI_SUCCESS;
-    }
-    if (!CheckNpubit(NpubitGetBufferSize(handle, type, &replay->traceBytes), "NpubitGetBufferSize", error)) {
-        return ACLPTI_SUCCESS;
-    }
-    if (replay->traceBytes == std::numeric_limits<std::size_t>::max()) {
-        replay->traceBytes = kDefaultTraceBytes;
-    }
-    const auto allocate = reinterpret_cast<aclrtMallocFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtMalloc));
-    if (!allocate || replay->traceBytes == 0 ||
-        allocate(&replay->trace, replay->traceBytes, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS) {
-        error = "cannot allocate npubit Device trace buffer";
-        return ACLPTI_SUCCESS;
-    }
-    if (!CheckNpubit(
-            NpubitInstrument(handle, type, replay->trace, replay->traceBytes, args.c_str()), "NpubitInstrument",
-            error) ||
-        !InitializeBasicBlockMap(handle, *replay, error) || !ExtractObject(handle, *replay->image, error) ||
-        !LoadFunction(source, *replay, error) || !InitializeTrace(*replay, error)) {
+    if (!PrepareNpubitReplay(type, device, source, owner, *replay, error)) {
         return ACLPTI_SUCCESS;
     }
     const auto restore = memory.Restore();
@@ -739,21 +771,101 @@ aclptiResult CollectPass(
         error = "NPUBIT replay launch failed: status=" + std::to_string(launchStatus);
         return ACLPTI_ERROR_RESULT_UNRELIABLE;
     }
-    std::vector<std::uint8_t> raw(replay->traceBytes);
-    const auto copy = reinterpret_cast<aclrtMemcpyFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtMemcpy));
-    if (!copy ||
-        copy(raw.data(), raw.size(), replay->trace, replay->traceBytes, ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
-        error = "cannot copy npubit trace Device to Host";
+    std::vector<std::uint8_t> raw;
+    if (!CopyTrace(*replay, raw, error)) {
         return ACLPTI_SUCCESS;
     }
-    (void)AnalyzeTrace(handle, type, raw, analysis, error);
+    (void)AnalyzeTrace(owner.handle, type, raw, analysis, error);
     // 在handle释放前解码，过滤计算指令。
     if (rooflineData != nullptr && error.empty()) {
-        DecodeRoofline(handle, type, analysis, *rooflineData, simtDtypeByAddr);
+        DecodeRoofline(owner.handle, type, analysis, *rooflineData, simtDtypeByAddr);
     }
     return ACLPTI_SUCCESS;
 }
+
+aclptiResult DecodeOverheadRecords(const NpubitOutput& output, aclptiOverheadData& data, std::string& error)
+{
+    const auto count = output.size / sizeof(NpubitAicoreOverheadRecord);
+    if (output.size % sizeof(NpubitAicoreOverheadRecord) != 0 || (count != 0 && output.data == nullptr) ||
+        count > data.records.max_size()) {
+        error = "invalid npubit overhead record buffer size";
+        return ACLPTI_ERROR_DECODE;
+    }
+    const auto* records = static_cast<const NpubitAicoreOverheadRecord*>(output.data);
+    data.records.reserve(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto& record = records[index];
+        // Read the underlying value before validating the SDK enum.
+        std::underlying_type_t<NpubitSubcoreType> type{};
+        if (memcpy_s(&type, sizeof(type), &record.subcore_type, sizeof(record.subcore_type)) != EOK ||
+            (type != NPUBIT_SUBCORE_TYPE_VEC0 && type != NPUBIT_SUBCORE_TYPE_VEC1 &&
+             type != NPUBIT_SUBCORE_TYPE_CUBE)) {
+            continue;
+        }
+        data.records.push_back(
+            {record.aicore_id, static_cast<std::uint8_t>(type), record.kernel_start_time,
+             record.first_instruction_start_time});
+    }
+    if (count != data.records.size()) {
+        ASCTOOL_WARNING(
+            "[aclpti] overhead replay=%llu device=%d invalid subcore records=%zu",
+            static_cast<unsigned long long>(data.replayId), data.deviceId, count - data.records.size());
+        if (data.records.empty()) {
+            error = "npubit overhead returned only invalid subcore types";
+            return ACLPTI_ERROR_DECODE;
+        }
+    }
+    return ACLPTI_SUCCESS;
+}
+
+aclptiResult ReadOverheadTrace(
+    NpubitHandle handle, const NpubitReplay& replay, aclptiOverheadData& data, std::string& error)
+{
+    try {
+        std::vector<std::uint8_t> raw;
+        if (!CopyTrace(replay, raw, error)) {
+            return ACLPTI_ERROR_PROFILING_FAILED;
+        }
+        NpubitOutput output;
+        if (!CheckNpubit(
+                NpubitProcess(handle, NPUBIT_AICORE_OVERHEAD, raw.data(), raw.size(), &output.data, &output.size),
+                "NpubitProcess", error)) {
+            return ACLPTI_ERROR_DECODE;
+        }
+        return DecodeOverheadRecords(output, data, error);
+    } catch (const std::bad_alloc&) {
+        return ACLPTI_ERROR_OUT_OF_MEMORY;
+    }
+}
 } // namespace
+
+aclptiResult CollectNpubitOverhead(
+    const BinarySource& source, std::int32_t deviceId, const OverheadReplay& replay, aclptiOverheadData& data,
+    std::string& error)
+{
+    data.records.clear();
+    data.status = ACLPTI_ERROR_PROFILING_FAILED;
+    NpubitDevice device;
+    if (!ReadNpubitDevice(deviceId, device, error)) {
+        return ACLPTI_SUCCESS;
+    }
+    NpubitHandleOwner owner;
+    auto pass = std::make_unique<NpubitReplay>();
+    if (!PrepareNpubitReplay(NPUBIT_AICORE_OVERHEAD, device, source, owner, *pass, error)) {
+        return ACLPTI_SUCCESS;
+    }
+    const auto result = replay(pass->function);
+    data.status = result.status;
+    if (!result.streamDrained) {
+        // The running kernel may still access the trace and basic-block map.
+        (void)pass.release();
+        return result.status;
+    }
+    if (data.status == ACLPTI_SUCCESS) {
+        data.status = ReadOverheadTrace(owner.handle, *pass, data, error);
+    }
+    return result.status;
+}
 
 aclptiResult CollectNpubitRoofline(
     const BinarySource& source, const ReplayMemory& memory, const ReplayLaunchFunction& launch,

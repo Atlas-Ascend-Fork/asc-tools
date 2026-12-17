@@ -186,6 +186,7 @@ set(NPU_COMPUTE_TEST_RUNTIME_SOURCES
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/source_counter_sqlite_writer.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/pmu_csv_writer.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/pmu/pmu_metric_builder.cpp
+  ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/overhead_summary.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/summary_jsonl_writer.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/summary_metrics.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/performance_hints/performance_hint_analyzer.cpp
@@ -606,6 +607,7 @@ set(NPU_COMPUTE_RUNTIME_IMPLEMENTATION_SOURCES
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/source_counter_sqlite_writer.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/pmu_csv_writer.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/pmu/pmu_metric_builder.cpp
+  ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/overhead_summary.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/summary_jsonl_writer.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/summary_metrics.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/performance_hints/performance_hint_analyzer.cpp
@@ -1262,6 +1264,7 @@ add_test(NAME npu_compute.application_initialization COMMAND npu_compute_applica
 add_executable(npu_compute_application_report_test application_report_test.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/application_report.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/application_summary_writer.cpp
+  ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/overhead_summary.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/summary_jsonl_writer.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/report/summary_metrics.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute/pmu/pmu_metric_builder.cpp

@@ -345,7 +345,7 @@ std::set<std::string> ExpectedPmuFiles(
     const ipc::Config& config, bool& pipelineExpected, bool& samplingExpected, bool& sourceExpected)
 {
     std::set<std::string> expectedPmu;
-    bool rooflineExpected = false;
+    bool summaryExpected = false;
     for (const auto& section : config.sections) {
         if (section == "Pipeline") {
             pipelineExpected = true;
@@ -353,15 +353,15 @@ std::set<std::string> ExpectedPmuFiles(
             samplingExpected = true;
         } else if (section == "SourceCounter") {
             sourceExpected = true;
-        } else if (section == "Roofline") {
-            rooflineExpected = true;
+        } else if (section == "Roofline" || section == "OverheadStat") {
+            summaryExpected = true;
         } else if (section == "Occupancy") {
             expectedPmu.insert(ipc::kSimtOccupancyFileName);
         } else if (section != "Communication") {
             expectedPmu.insert(section + ".csv");
         }
     }
-    if (!expectedPmu.empty() || pipelineExpected || samplingExpected || sourceExpected || rooflineExpected) {
+    if (!expectedPmu.empty() || pipelineExpected || samplingExpected || sourceExpected || summaryExpected) {
         expectedPmu.insert("summary.jsonl");
     }
     return expectedPmu;

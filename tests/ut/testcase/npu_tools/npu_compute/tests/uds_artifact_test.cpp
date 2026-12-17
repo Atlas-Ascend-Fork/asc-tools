@@ -56,8 +56,8 @@ class TempDirectory {
 public:
     TempDirectory()
     {
-        char path[] = "/tmp/npu-compute-artifact-test-XXXXXX";
-        const auto created = mkdtemp(path);
+        auto path = (fs::temp_directory_path() / "npu-compute-artifact-test-XXXXXX").string();
+        const auto created = mkdtemp(path.data());
         Check(created != nullptr);
         path_ = created;
     }
@@ -756,4 +756,24 @@ TEST(NpuComputeUdsArtifact, RooflineUsesSummaryWithoutCsvArtifact)
     }
     Check(receiver.Validate(result, config));
     Check(!fs::exists(fs::path(temporary.Path()) / "roofline.csv"));
+}
+
+TEST(NpuComputeUdsArtifact, OverheadStatUsesSummaryForEachProcessWithoutCsvArtifact)
+{
+    TempDirectory temporary;
+    ArtifactReceiver receiver(temporary.Path());
+    Config config;
+    config.sections = {"OverheadStat"};
+    Result result;
+    result.sections = config.sections;
+    const std::vector<std::string> names = {"HardwareInfo.jsonl", "summary.jsonl", "collection-p1-0001/summary.jsonl"};
+    const std::string data = "{}\n";
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto id = i + 1;
+        Begin(receiver, id, names[i]);
+        TypedChunk(receiver, id, KindForName(names[i]), data);
+        End(receiver, id, data.size());
+        result.manifest.push_back({id, names[i], data.size()});
+    }
+    EXPECT_TRUE(receiver.Validate(result, config));
 }
