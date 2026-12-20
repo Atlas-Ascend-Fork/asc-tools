@@ -35,9 +35,6 @@ struct SimtWarpCollectOptions {
     NpubitPlatformType platform = UNDEFINED;
     NpubitHwContext hardware{};
     bool needsVerify = true;
-
-    // NpubitGetBufferSize 对 trace-like pass 可能返回 SIZE_MAX。
-    std::size_t traceFallbackBytes = 4U * 1024U * 1024U;
 };
 
 // launch(function, false) 必须使用原始 Kernel 的业务参数启动 function。

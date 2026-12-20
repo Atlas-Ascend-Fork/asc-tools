@@ -9,12 +9,6 @@ add_executable(npubit_version_probe version_probe.cpp)
 target_link_libraries(npubit_version_probe PRIVATE npu_bit)
 add_test(NAME npu_compute.npubit_version COMMAND npubit_version_probe)
 
-add_executable(npubit_environment_test environment_test.cpp)
-target_include_directories(npubit_environment_test PRIVATE "${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling")
-target_link_libraries(npubit_environment_test PRIVATE npu_bit)
-target_compile_options(npubit_environment_test PRIVATE -UNDEBUG)
-add_test(NAME npu_compute.npubit_environment COMMAND npubit_environment_test)
-
 # Instrumentation on the host only. These device addresses are never used for a launch.
 add_executable(npubit_offline_elf_test offline_elf_test.cpp)
 target_link_libraries(npubit_offline_elf_test PRIVATE npu_bit)

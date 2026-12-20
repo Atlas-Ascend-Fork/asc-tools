@@ -33,6 +33,7 @@ namespace {
 
 constexpr NpubitInstrumentationType kWarpPass = NPUBIT_SIMT_WARP_OCCUPANCY;
 constexpr NpubitInstrumentationType kVfAnchorPass = NPUBIT_VECTOR_FUNCTION_UTILIZATION;
+constexpr std::size_t kTraceFallbackBytes = 4U * 1024U * 1024U;
 
 bool CheckNpubit(NpubitStatus status, const char* api, std::string& error)
 {
@@ -360,7 +361,7 @@ bool PreparePass(
         return false;
     }
     if (resources.traceBytes == std::numeric_limits<std::size_t>::max()) {
-        resources.traceBytes = options.traceFallbackBytes;
+        resources.traceBytes = kTraceFallbackBytes;
         ASCTOOL_DEBUG("[simt-warp] trace buffer uses fallback bytes=%zu", resources.traceBytes);
     } else {
         ASCTOOL_DEBUG("[simt-warp] trace buffer bytes=%zu", resources.traceBytes);

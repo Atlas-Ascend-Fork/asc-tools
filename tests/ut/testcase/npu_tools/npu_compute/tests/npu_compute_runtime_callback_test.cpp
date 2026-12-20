@@ -321,7 +321,7 @@ bool RunCsvSocNameChild(const boost::filesystem::path& output, bool missingWarp)
     if (missingWarp) {
         NpuComputeTestConfigure(output.c_str(), "Memory,Occupancy");
     }
-    CHECK(::setenv("NPU_COMPUTE_FREQUENCY_MHZ", "1000", 1) == 0);
+    g_currentDevice = 3;
     npucompute::test::ResetAclPtiCallbackStub();
     CHECK(acltoolInitialize() == ACLPTI_SUCCESS);
     CHECK(npucompute::test::InvokeAclPtiRuntimeReady());
@@ -333,7 +333,7 @@ bool RunCsvSocNameChild(const boost::filesystem::path& output, bool missingWarp)
     row.subBlockId = 0;
     row.coreType = ACLPTI_CORE_TYPE_AIV;
     row.coreId = 0;
-    row.totalCycles = 1000.0;
+    row.totalCycles = 2000.0;
     row.values = {{0x422U, 100.0}, {0x57fU, 10.0}, {0x580U, 10.0}};
     result->pmuLogs.emplace(aclptiBlockKey{0, 0, ACLPTI_CORE_TYPE_AIV, 0}, std::move(row));
 
@@ -353,11 +353,6 @@ bool RunSummaryHardwareChild(const std::string& scenario, const boost::filesyste
 {
     CHECK(SetScenarioEnvironment(output));
     g_summaryHardwareAvailable = scenario != "summary-hardware-missing";
-    if (scenario == "summary-hardware-override") {
-        CHECK(::setenv("NPU_COMPUTE_FREQUENCY_MHZ", "1200", 1) == 0);
-    } else {
-        CHECK(::unsetenv("NPU_COMPUTE_FREQUENCY_MHZ") == 0);
-    }
     npucompute::test::ResetAclPtiCallbackStub();
     CHECK(acltoolInitialize() == ACLPTI_SUCCESS);
     CHECK(npucompute::test::InvokeAclPtiRuntimeReady());
@@ -382,7 +377,7 @@ bool RunSummaryHardwareChild(const std::string& scenario, const boost::filesyste
         CHECK(summary.get<std::string>("Current Freq") == "NA");
         CHECK(summary.get<std::string>("Rated Freq") == "NA");
     } else {
-        CHECK(summary.get<double>("Current Freq") == (scenario == "summary-hardware-override" ? 1200 : 1500));
+        CHECK(summary.get<double>("Current Freq") == 1500);
         CHECK(summary.get<double>("Rated Freq") == 1500);
     }
     return true;
@@ -393,7 +388,6 @@ bool RunPipelineClockChild(const boost::filesystem::path& output, bool failQuery
     CHECK(SetScenarioEnvironment(output));
     NpuComputeTestConfigure(output.c_str(), "Pipeline");
     CHECK(::unsetenv("NPU_COMPUTE_SYSCNT_FREQUENCY_MHZ") == 0);
-    CHECK(::setenv("NPU_COMPUTE_FREQUENCY_MHZ", "1000", 1) == 0);
     g_currentDevice = failQuery ? 4 : 3;
     npucompute::test::ResetAclPtiCallbackStub();
     CHECK(acltoolInitialize() == ACLPTI_SUCCESS);
@@ -933,7 +927,7 @@ TEST_P(NpuComputeRuntimeSummaryHardwareInputs, VerifiesCallbackAndArtifacts)
 
 INSTANTIATE_TEST_SUITE_P(
     Scenarios, NpuComputeRuntimeSummaryHardwareInputs,
-    testing::Values("summary-hardware-current", "summary-hardware-missing", "summary-hardware-override"),
+    testing::Values("summary-hardware-current", "summary-hardware-missing"),
     [](const testing::TestParamInfo<std::string>& info) {
         std::string name = info.param;
         for (char& character : name) {

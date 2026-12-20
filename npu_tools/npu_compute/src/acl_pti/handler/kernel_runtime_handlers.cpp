@@ -31,6 +31,10 @@ namespace {
 // Host kernel argument slots use eight-byte alignment in the runtime ABI.
 constexpr std::size_t kHostArgumentAlignment = 8;
 constexpr std::size_t kHostArgumentAlignmentMask = kHostArgumentAlignment - 1;
+constexpr std::size_t kMaxPlaceholderOffset = std::numeric_limits<std::uint32_t>::max();
+static_assert(
+    std::numeric_limits<std::size_t>::max() - sizeof(void*) >= kMaxPlaceholderOffset,
+    "The host layout must fit a 32-bit trace offset followed by a pointer");
 
 aclError MapProfilingResult(aclptiResult status)
 {
@@ -262,17 +266,18 @@ aclError ResolveHostArgumentInsertion(
     std::size_t placeholderCount, std::size_t& insertionOffset)
 {
     if (placeholderCount != 0) {
+        constexpr std::size_t kMaxLastAddressOffset = kMaxPlaceholderOffset - sizeof(void*);
         std::uint32_t lastAddressOffset = 0;
         for (std::size_t index = 0; index < placeholderCount; ++index) {
             lastAddressOffset = std::max(lastAddressOffset, originalPlaceholders[index].addrOffset);
         }
-        if (lastAddressOffset > std::numeric_limits<std::uint32_t>::max() - sizeof(void*)) {
+        if (lastAddressOffset > kMaxLastAddressOffset) {
             ASCTOOL_ERROR(
                 "[aclpti] error operation=instrumented_replay_host_args status=%d function=%p "
                 "reason=placeholder_offset_overflow "
-                "last_address_offset=%u args_size=%zu"
+                "last_address_offset=%u max_last_address_offset=%zu args_size=%zu"
                 " code=%u",
-                ACL_ERROR_INVALID_PARAM, function, lastAddressOffset, argsSize,
+                ACL_ERROR_INVALID_PARAM, function, lastAddressOffset, kMaxLastAddressOffset, argsSize,
                 static_cast<unsigned>(static_cast<uint32_t>(ACL_ERROR_INVALID_PARAM)));
             return ACL_ERROR_INVALID_PARAM;
         }
@@ -288,13 +293,15 @@ aclError ResolveHostArgumentInsertion(
             return ACL_ERROR_INVALID_PARAM;
         }
     } else {
-        if (argsSize > std::numeric_limits<std::size_t>::max() - kHostArgumentAlignmentMask) {
+        constexpr std::size_t kMaxAlignableArgsSize =
+            std::numeric_limits<std::size_t>::max() - kHostArgumentAlignmentMask;
+        if (argsSize > kMaxAlignableArgsSize) {
             ASCTOOL_ERROR(
                 "[aclpti] error operation=instrumented_replay_host_args status=%d function=%p "
                 "reason=alignment_overflow "
-                "args_size=%zu"
+                "args_size=%zu max_args_size=%zu"
                 " code=%u",
-                ACL_ERROR_INVALID_PARAM, function, argsSize,
+                ACL_ERROR_INVALID_PARAM, function, argsSize, kMaxAlignableArgsSize,
                 static_cast<unsigned>(static_cast<uint32_t>(ACL_ERROR_INVALID_PARAM)));
 
             return ACL_ERROR_INVALID_PARAM;
@@ -309,6 +316,7 @@ aclError ResolveHostArgumentLayout(
     std::size_t placeholderCount, HostArgumentLayout& layout)
 {
     constexpr std::size_t hiddenSize = sizeof(void*);
+    constexpr std::size_t kMaxExpandedSize = std::numeric_limits<std::size_t>::max();
     const auto status = ResolveHostArgumentInsertion(
         function, argsSize, originalPlaceholders, placeholderCount, layout.insertionOffset);
     if (status != ACL_SUCCESS) {
@@ -318,25 +326,16 @@ aclError ResolveHostArgumentLayout(
     // kernel argument area. The hidden trace pointer belongs at the instrumented
     // device offset; move the tail instead of rejecting a larger HostArgs block.
     layout.insertionOffset = std::min(layout.insertionOffset, layout.hiddenOffset);
-    if (layout.hiddenOffset > std::numeric_limits<std::size_t>::max() - hiddenSize) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=instrumented_replay_host_args status=%d function=%p reason=hidden_offset_invalid "
-            "insertion_offset=%zu hidden_offset=%zu hidden_size=%zu args_size=%zu"
-            " code=%u",
-            ACL_ERROR_INVALID_PARAM, function, layout.insertionOffset, layout.hiddenOffset, hiddenSize, argsSize,
-            static_cast<unsigned>(static_cast<uint32_t>(ACL_ERROR_INVALID_PARAM)));
-        return ACL_ERROR_INVALID_PARAM;
-    }
     layout.paddingBytes = layout.hiddenOffset - layout.insertionOffset;
     const auto prefixSize = std::max(argsSize, layout.insertionOffset);
-    if (prefixSize > std::numeric_limits<std::size_t>::max() - layout.paddingBytes ||
-        prefixSize + layout.paddingBytes > std::numeric_limits<std::size_t>::max() - hiddenSize) {
+    if (prefixSize > kMaxExpandedSize - layout.paddingBytes ||
+        prefixSize + layout.paddingBytes > kMaxExpandedSize - hiddenSize) {
         ASCTOOL_ERROR(
             "[aclpti] error operation=instrumented_replay_host_args status=%d function=%p "
             "reason=expanded_size_overflow "
-            "prefix_size=%zu padding_bytes=%zu hidden_size=%zu"
+            "prefix_size=%zu padding_bytes=%zu hidden_size=%zu max_expanded_size=%zu"
             " code=%u",
-            ACL_ERROR_INVALID_PARAM, function, prefixSize, layout.paddingBytes, hiddenSize,
+            ACL_ERROR_INVALID_PARAM, function, prefixSize, layout.paddingBytes, hiddenSize, kMaxExpandedSize,
             static_cast<unsigned>(static_cast<uint32_t>(ACL_ERROR_INVALID_PARAM)));
         return ACL_ERROR_INVALID_PARAM;
     }
@@ -382,13 +381,14 @@ aclError RelocateHostArgumentPlaceholders(
             if (*offset < layout.insertionOffset) {
                 continue;
             }
-            if (layout.paddingBytes > std::numeric_limits<std::uint32_t>::max() - hiddenSize ||
-                *offset > std::numeric_limits<std::uint32_t>::max() - (layout.paddingBytes + hiddenSize)) {
+            if (layout.paddingBytes > kMaxPlaceholderOffset - hiddenSize ||
+                *offset > kMaxPlaceholderOffset - (layout.paddingBytes + hiddenSize)) {
                 ASCTOOL_ERROR(
                     "[aclpti] error operation=instrumented_replay_host_args status=%d function=%p "
-                    "reason=placeholder_offset_overflow offset=%u padding_bytes=%zu hidden_size=%zu"
+                    "reason=placeholder_offset_overflow offset=%u padding_bytes=%zu hidden_size=%zu "
+                    "max_relocated_offset=%zu"
                     " code=%u",
-                    ACL_ERROR_INVALID_PARAM, function, *offset, layout.paddingBytes, hiddenSize,
+                    ACL_ERROR_INVALID_PARAM, function, *offset, layout.paddingBytes, hiddenSize, kMaxPlaceholderOffset,
                     static_cast<unsigned>(static_cast<uint32_t>(ACL_ERROR_INVALID_PARAM)));
                 return ACL_ERROR_INVALID_PARAM;
             }

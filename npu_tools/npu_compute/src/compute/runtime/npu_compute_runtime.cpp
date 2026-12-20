@@ -485,35 +485,7 @@ std::string ReportPrefix(std::uint64_t sequence)
     return output.str();
 }
 
-std::string_view Trim(std::string_view value)
-{
-    constexpr std::string_view whitespace = " \t\r\n";
-    const std::size_t first = value.find_first_not_of(whitespace);
-    if (first == std::string_view::npos) {
-        return {};
-    }
-    const std::size_t last = value.find_last_not_of(whitespace);
-    return value.substr(first, last - first + 1);
-}
-
-bool ParsePositiveDouble(std::string_view text, double* result)
-{
-    const std::string_view trimmed = Trim(text);
-    if (trimmed.empty() || result == nullptr) {
-        return false;
-    }
-    std::string owned(trimmed);
-    char* end = nullptr;
-    errno = 0;
-    const double parsed = std::strtod(owned.c_str(), &end);
-    if (errno != 0 || end == owned.c_str() || *end != '\0' || parsed <= 0.0 || !std::isfinite(parsed)) {
-        return false;
-    }
-    *result = parsed;
-    return true;
-}
-
-void LoadCsvDeviceInfo(ReportConfig* config, bool loadFrequencies, int32_t deviceId)
+void LoadCsvDeviceInfo(ReportConfig* config, int32_t deviceId)
 {
     if (config == nullptr) {
         return;
@@ -531,16 +503,14 @@ void LoadCsvDeviceInfo(ReportConfig* config, bool loadFrequencies, int32_t devic
     if (api.GetSocName(&detectedSoc) && !detectedSoc.empty()) {
         config->socName = std::move(detectedSoc);
     }
-    if (loadFrequencies) {
-        std::uint32_t aiCubeFrequencyMhz = 0;
-        std::uint32_t aiVectorFrequencyMhz = 0;
-        CollectAiCoreFrequencies(api, &aiCubeFrequencyMhz, &aiVectorFrequencyMhz, &diagnostics, deviceId);
-        if (aiCubeFrequencyMhz != 0) {
-            config->aicFrequencyMhz = static_cast<double>(aiCubeFrequencyMhz);
-        }
-        if (aiVectorFrequencyMhz != 0) {
-            config->aivFrequencyMhz = static_cast<double>(aiVectorFrequencyMhz);
-        }
+    std::uint32_t aiCubeFrequencyMhz = 0;
+    std::uint32_t aiVectorFrequencyMhz = 0;
+    CollectAiCoreFrequencies(api, &aiCubeFrequencyMhz, &aiVectorFrequencyMhz, &diagnostics, deviceId);
+    if (aiCubeFrequencyMhz != 0) {
+        config->aicFrequencyMhz = static_cast<double>(aiCubeFrequencyMhz);
+    }
+    if (aiVectorFrequencyMhz != 0) {
+        config->aivFrequencyMhz = static_cast<double>(aiVectorFrequencyMhz);
     }
     ASCTOOL_DEBUG(
         "[npu-compute] "
@@ -875,27 +845,10 @@ bool NpuComputeRuntime::ConfigureReports(const RuntimeConfig& config)
             error.c_str(), NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
         return false;
     }
-    csv_frequency_override_ = false;
     csv_device_info_loaded_ = false;
     csv_config_.frequencyMhz = A5_FALLBACK_FREQUENCY_MHZ;
     csv_config_.aicFrequencyMhz = 0.0;
     csv_config_.aivFrequencyMhz = 0.0;
-    const auto* frequencyEnvironment = std::getenv("NPU_COMPUTE_FREQUENCY_MHZ");
-    const std::string frequency = frequencyEnvironment == nullptr ? "" : frequencyEnvironment;
-    if (!frequency.empty()) {
-        double parsed = 0.0;
-        if (!ParsePositiveDouble(frequency, &parsed)) {
-            ASCTOOL_ERROR(
-                "[npu-compute] [libnpu-compute] invalid NPU_COMPUTE_FREQUENCY_MHZ: %s"
-                " code=%u",
-                frequency.c_str(), NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
-            return false;
-        }
-        csv_config_.frequencyMhz = parsed;
-        csv_config_.aicFrequencyMhz = parsed;
-        csv_config_.aivFrequencyMhz = parsed;
-        csv_frequency_override_ = true;
-    }
     pm_sampling_enabled_ = section_config_.Params()->collectPcSampling;
     pipeline_enabled_ = section_config_.PipelineEnabled();
     return true;
@@ -1188,19 +1141,13 @@ aclptiResult NpuComputeRuntime::ProcessPipelineData(const aclptiProfilingDataRes
     return status;
 }
 
-KernelMetadata NpuComputeRuntime::CollectReportMetadata(
-    const ReportConfig& csvConfig, bool frequencyOverride, int32_t deviceId)
+KernelMetadata NpuComputeRuntime::CollectReportMetadata(int32_t deviceId)
 {
     KernelMetadata metadata = kernel_metadata_collector_.Snapshot();
     DynamicHardwareDeviceApi api;
     metadata.hardware = CollectSummaryHardwareInfo(api, nullptr, deviceId);
     metadata.ratedAicFrequencyMhz = metadata.hardware.ratedAicFrequencyMhz;
     metadata.ratedAivFrequencyMhz = metadata.hardware.ratedAivFrequencyMhz;
-    if (frequencyOverride) {
-        // An explicit validated NPU_COMPUTE_FREQUENCY_MHZ remains an authoritative input.
-        metadata.hardware.currentAicFrequencyMhz = csvConfig.aicFrequencyMhz;
-        metadata.hardware.currentAivFrequencyMhz = csvConfig.aivFrequencyMhz;
-    }
     return metadata;
 }
 
@@ -1395,8 +1342,8 @@ void NpuComputeRuntime::CaptureReportEnvironment()
             (void)getDevice(&device);
         }
         const auto reportDevice = device >= 0 ? device : 0;
-        LoadCsvDeviceInfo(&csv_config_, !csv_frequency_override_, reportDevice);
-        report_metadata_ = CollectReportMetadata(csv_config_, csv_frequency_override_, reportDevice);
+        LoadCsvDeviceInfo(&csv_config_, reportDevice);
+        report_metadata_ = CollectReportMetadata(reportDevice);
         int32_t logicDeviceId = -1;
         if (pipeline_enabled_ && device >= 0 && ResolveLogicDeviceId(device, logicDeviceId) == ACL_SUCCESS) {
             DynamicHardwareDeviceApi api(false);

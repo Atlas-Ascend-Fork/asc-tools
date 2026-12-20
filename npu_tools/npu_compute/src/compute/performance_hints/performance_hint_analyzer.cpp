@@ -162,9 +162,20 @@ std::optional<double> ImbalanceCycles(
 {
     std::optional<double> cycles;
     bool invalid = false;
-    const auto add = [&cycles, &invalid](const auto& data) {
-        if (data.overflow || !std::isfinite(data.totalCycles) || data.totalCycles <= 0 ||
-            (cycles.has_value() && std::abs(*cycles - data.totalCycles) > std::numeric_limits<double>::epsilon())) {
+    const auto add = [&key, &cycles, &invalid](const auto& data) {
+        if (data.overflow || !std::isfinite(data.totalCycles) || data.totalCycles <= 0) {
+            ASCTOOL_DEBUG(
+                "[npu-compute] PH06 %s block=%u role=%u invalid_cycle_sample cycles=%.17g overflow=%u "
+                "expected finite positive cycles and overflow=0",
+                CoreName(key.coreType).c_str(), key.blockId, key.subBlockId, data.totalCycles,
+                static_cast<unsigned>(data.overflow));
+            invalid = true;
+        } else if (cycles && std::abs(*cycles - data.totalCycles) > std::numeric_limits<double>::epsilon()) {
+            ASCTOOL_DEBUG(
+                "[npu-compute] PH06 %s block=%u role=%u conflicting_cycle_samples previous_cycles=%.17g "
+                "current_cycles=%.17g allowed_difference=%.17g",
+                CoreName(key.coreType).c_str(), key.blockId, key.subBlockId, *cycles, data.totalCycles,
+                std::numeric_limits<double>::epsilon());
             invalid = true;
         } else {
             cycles = data.totalCycles;
@@ -181,12 +192,18 @@ std::optional<double> ImbalanceCycles(
             }
         }
     }
-    const double frequency = key.coreType == ACLPTI_CORE_TYPE_AIC ? config.aicFrequencyMhz : config.aivFrequencyMhz;
-    std::optional<double> validCycles;
-    if (!invalid && cycles && std::isfinite(frequency) && frequency > 0) {
-        validCycles = cycles;
+    if (invalid || !cycles) {
+        return std::nullopt;
     }
-    return validCycles;
+    const double frequency = key.coreType == ACLPTI_CORE_TYPE_AIC ? config.aicFrequencyMhz : config.aivFrequencyMhz;
+    if (!std::isfinite(frequency) || frequency <= 0) {
+        ASCTOOL_DEBUG(
+            "[npu-compute] PH06 %s block=%u role=%u invalid_frequency frequency_mhz=%.17g "
+            "expected a finite positive frequency",
+            CoreName(key.coreType).c_str(), key.blockId, key.subBlockId, frequency);
+        return std::nullopt;
+    }
+    return cycles;
 }
 
 std::map<aclptiCoreType, double> Ph06Imbalance(const aclptiProfilingDataResult& result, const ReportConfig& config)
@@ -198,17 +215,15 @@ std::map<aclptiCoreType, double> Ph06Imbalance(const aclptiProfilingDataResult& 
             continue;
         }
         const auto validCycles = ImbalanceCycles(key, row, config);
-        if (!validCycles) {
-            ASCTOOL_DEBUG(
-                "[npu-compute] PH06 %s block=%u role=%u invalid_duration_or_frequency", CoreName(key.coreType).c_str(),
-                key.blockId, key.subBlockId);
-        }
         const auto inserted = instances.emplace(Identity{key.blockId, key.subBlockId, key.coreType}, validCycles);
         if (!inserted.second && inserted.first->second != validCycles) {
+            if (inserted.first->second && validCycles) {
+                ASCTOOL_DEBUG(
+                    "[npu-compute] PH06 %s block=%u role=%u conflicting_logical_instance previous_cycles=%.17g "
+                    "current_cycles=%.17g expected equal cycle counts",
+                    CoreName(key.coreType).c_str(), key.blockId, key.subBlockId, *inserted.first->second, *validCycles);
+            }
             inserted.first->second.reset();
-            ASCTOOL_DEBUG(
-                "[npu-compute] PH06 %s block=%u role=%u conflicting_logical_instance", CoreName(key.coreType).c_str(),
-                key.blockId, key.subBlockId);
         }
     }
     struct Range {
@@ -233,8 +248,8 @@ std::map<aclptiCoreType, double> Ph06Imbalance(const aclptiProfilingDataResult& 
             values[group.first] = std::max(values[group.first], (range.max - range.min) / range.max);
         } else {
             ASCTOOL_DEBUG(
-                "[npu-compute] PH06 %s role=%u insufficient_samples count=%zu", CoreName(group.first).c_str(),
-                group.second, range.count);
+                "[npu-compute] PH06 %s role=%u insufficient_samples count=%zu min_samples=%zu",
+                CoreName(group.first).c_str(), group.second, range.count, kMinImbalanceSamples);
         }
     }
     return values;

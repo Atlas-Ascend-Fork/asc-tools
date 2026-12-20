@@ -305,7 +305,13 @@ aclptiResult ReplayRuntime::ReadPmSamplingOffset(aclrtFuncHandle function, std::
     std::lock_guard<std::mutex> lock(probeBufferMutex_);
     for (auto it = probeBuffers_.rbegin(); it != probeBuffers_.rend(); ++it) {
         if (it->first == function) {
-            if (copy(&offset, sizeof(offset), it->second, sizeof(offset), ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
+            const aclError copyStatus =
+                copy(&offset, sizeof(offset), it->second, sizeof(offset), ACL_MEMCPY_DEVICE_TO_HOST);
+            if (copyStatus != ACL_SUCCESS) {
+                ASCTOOL_ERROR(
+                    "[aclpti] error operation=read_pm_sampling_probe_offset api=aclrtMemcpy function=%p status=%d"
+                    " code=%u",
+                    function, copyStatus, static_cast<unsigned>(static_cast<std::uint32_t>(copyStatus)));
                 return ACLPTI_ERROR_PROFILING_FAILED;
             }
             ASCTOOL_DEBUG(

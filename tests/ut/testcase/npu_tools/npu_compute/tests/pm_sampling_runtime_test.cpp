@@ -368,7 +368,6 @@ void Child(const std::string& mode, const fs::path& root, const char* executable
     fs::copy_file(executable, tools / "llvm-symbolizer");
     CHECK(setenv("ASCEND_HOME_PATH", (root / "cann").c_str(), 1) == 0);
     CHECK(setenv("PM_SAMPLING_TEST_MODE", mode.c_str(), 1) == 0);
-    CHECK(setenv("NPU_COMPUTE_FREQUENCY_MHZ", "1650", 1) == 0);
     CHECK(unsetenv("NPU_COMPUTE_SYSCNT_FREQUENCY_MHZ") == 0);
     npucompute::test::ResetAclPtiCallbackStub();
     npucompute::RuntimeConfig config{{"PmSampling"}};

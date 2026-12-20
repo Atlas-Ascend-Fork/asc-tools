@@ -83,9 +83,9 @@ public:
                 status_ = ACLPTI_ERROR_QUEUE_FULL;
             }
             ASCTOOL_ERROR(
-                "[npu-compute] PMU consumer submit rejected: queue full"
+                "[npu-compute] PMU consumer submit rejected: queue full capacity=%zu"
                 " code=%u",
-                NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
+                kQueueCapacity, NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
             return ACLPTI_ERROR_QUEUE_FULL;
         }
         queue_.push_back(std::move(result));

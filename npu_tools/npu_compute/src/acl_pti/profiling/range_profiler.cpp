@@ -20,7 +20,6 @@
 #include "source_counter_collector.h"
 #include "acl_pti/data/pmu_events.h"
 #include "npubit_simt_warp_collector.h"
-#include "simt_warp_environment.h"
 
 #include "profiling/prof_api.h"
 
@@ -812,11 +811,6 @@ aclptiResult RangeProfiler::ReplaySimtWarp(const ReplayInvocation& invocation)
     SimtWarpCollectOptions options;
     options.platform = device.platform;
     options.hardware = {device.topology.dieCount, device.topology.coresPerDie};
-    if (!GetWarpTraceBufferBytes(options.traceFallbackBytes)) {
-        ASCTOOL_ERROR(
-            "[simt-warp] NPU_COMPUTE_NPUBIT_TRACE_BUFFER_BYTES must be a positive byte count smaller than SIZE_MAX");
-        return ACLPTI_ERROR_INVALID_PARAMETER;
-    }
     SimtWarpData warp;
     const auto status = CollectNpubitSimtWarp(
         source, invocation.replayMemory, invocation.launchFunction, invocation.synchronizeFunction, invocation.stream,

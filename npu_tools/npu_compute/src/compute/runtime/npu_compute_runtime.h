@@ -66,7 +66,7 @@ private:
     aclptiResult ProcessAdditionalReports(
         const aclptiProfilingDataResult& result, const ReportConfig& config, const std::string& prefix,
         aclptiResult firstStatus);
-    KernelMetadata CollectReportMetadata(const ReportConfig& csvConfig, bool frequencyOverride, int32_t deviceId);
+    KernelMetadata CollectReportMetadata(int32_t deviceId);
     void UpdateCollectionStats(const aclptiProfilingDataResult& result);
     aclptiResult ProcessWarpReport(const aclptiProfilingDataResult& result, const std::string& prefix, bool required);
     aclptiResult ProcessPipelineReplay(
@@ -83,7 +83,6 @@ private:
     std::shared_ptr<PmuDataConsumer> pmu_consumer_;
     aclptiSubscribeHandle subscriber_ = nullptr;
     std::size_t enabled_hardware_callback_count_ = 0;
-    bool csv_frequency_override_ = false;
     bool csv_device_info_loaded_ = false;
     KernelMetadata report_metadata_;
     double syscnt_frequency_hz_ = 0.0;
