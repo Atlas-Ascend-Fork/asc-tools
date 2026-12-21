@@ -75,6 +75,7 @@ using float4_e1m1x2_t = fp4x2_e2m1_t;
 #define __simd_vf__
 #define __no_simd_vf_fusion__
 #define __disable_kernel_type_autoinfer__
+#define __early_read_before_pre_task_done__
 #define __kfc_workspace__
 #define LAUNCH_BOUND(x)
 #define ASCENDC_HOST_AICORE
@@ -82,11 +83,19 @@ using float4_e1m1x2_t = fp4x2_e2m1_t;
 #define __callee__
 
 namespace ConstantsInternal {
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3103)
+constexpr uint16_t b4EleSize = 256;
+constexpr uint16_t b8EleSize = 128;
+constexpr uint16_t b16EleSize = 64;
+constexpr uint16_t b32EleSize = 32;
+constexpr uint16_t b64EleSize = 32;
+#else
 constexpr uint16_t b4EleSize = 512;
 constexpr uint16_t b8EleSize = 256;
 constexpr uint16_t b16EleSize = 128;
 constexpr uint16_t b32EleSize = 64;
 constexpr uint16_t b64EleSize = 32;
+#endif
 } // namespace ConstantsInternal
 
 // kirin symbol dependency
@@ -199,13 +208,17 @@ extern const int AIV_TYPE;
 extern const int PAGE_SIZE;
 extern const uint64_t ONE_GIGABYTE;
 extern bool g_isVdeq;
-#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 5102))
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 5102) || (__NPU_ARCH__ == 9201))
 constexpr int32_t FLAG_NUM = 32;
 #else
 constexpr int32_t FLAG_NUM = 16;
 #endif
 constexpr int32_t MAX_CORE_NUM_V220 = 25;
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+constexpr int32_t MAX_CORE_NUM_V310 = 80;
+#else
 constexpr int32_t MAX_CORE_NUM_V310 = 36;
+#endif
 constexpr int32_t MIX_IN_GROUP_CORE_NUM = 3;
 constexpr int32_t AIV_IN_GROUP_CORE_NUM = 2;
 constexpr uint64_t FFTS_MODE_BITS = 3ull;
@@ -245,7 +258,7 @@ inline void InitSocVersion()
 
 inline constexpr int32_t GetMaxCoreNum()
 {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 9201))
     return MAX_CORE_NUM_V310;
 #else
     return MAX_CORE_NUM_V220;
