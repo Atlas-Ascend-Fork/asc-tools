@@ -9,8 +9,58 @@
  */
 #include "checker/memory_analysis.h"
 #include <cstring>
+#include <iterator>
 
 namespace npucheck {
+bool MemoryAnalysis::SubmitH2D(const AclsanMemoryAsyncWriteData& data)
+{
+    if (data.bytes == 0) {
+        return true;
+    }
+    const auto address = reinterpret_cast<uintptr_t>(data.destination);
+    const auto resource = Classify(0, {data.deviceId, address, data.bytes});
+    if (data.common.correlationId == 0 || data.bytes > UINT64_MAX - address || resource.status != RangeStatus::VALID ||
+        !resource.allocation) {
+        complete_ = false;
+        incompleteReasons_.insert("async_h2d_destination_unknown");
+        return true;
+    }
+    const auto stream = order_.StreamActor(data.stream);
+    order_.JoinNode(stream, currentHostNode_);
+    const auto node = order_.Issue(stream);
+    if (!order_.Complete() || initializationCount_ >= limits_.InitializationRecordBudget()) {
+        complete_ = false;
+        incompleteReasons_.insert("async_h2d_history_capacity");
+        return true;
+    }
+    auto& nodes = h2dNodes_[data.stream];
+    if (!nodes.empty() && nodes.rbegin()->first >= data.common.correlationId) {
+        complete_ = false;
+        incompleteReasons_.insert("async_h2d_order_unknown");
+        return true;
+    }
+    nodes.emplace(data.common.correlationId, node);
+    AddInitialization(data.deviceId, {address, address + data.bytes}, node, resource.allocation->allocSequence);
+    return true;
+}
+
+void MemoryAnalysis::JoinH2D(const AclsanSynchronizeData& sync, HostOrder::ActorId actor)
+{
+    if (sync.common.size < sizeof(AclsanStreamSyncData)) {
+        return;
+    }
+    const auto found = h2dNodes_.find(sync.stream);
+    if (found == h2dNodes_.end()) {
+        return;
+    }
+    const auto frontier = reinterpret_cast<const AclsanStreamSyncData*>(&sync)->asyncWriteFrontier;
+    const auto& nodes = found->second;
+    const auto end = nodes.upper_bound(frontier);
+    if (end != nodes.begin()) {
+        order_.JoinNode(actor, std::prev(end)->second);
+    }
+}
+
 bool MemoryAnalysis::IsLegacyMemcpy(AclsanCallbackId id, const AclsanCallbackCommonData& common) const
 {
     return managed_ && id == ACLSAN_CBID_MEMORY_WRITE_END && common.apiName != nullptr &&

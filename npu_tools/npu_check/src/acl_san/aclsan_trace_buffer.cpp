@@ -35,7 +35,7 @@ bool ValidateTraceFifoRecord(
 
 bool InitializeTraceBuffer(
     std::vector<uint8_t>& buffer, uint32_t physicalCoreSlotCount, uint32_t blockCount, uint64_t launchId,
-    std::string& error, bool enableSimt, bool onlineSimt)
+    std::string& error, bool enableSimt, bool onlineSimt, bool prefixOnly)
 {
     size_t bytes = 0;
     if (blockCount == 0U || launchId == 0U || !TraceBufferBytes(physicalCoreSlotCount, &bytes)) {
@@ -56,7 +56,12 @@ bool InitializeTraceBuffer(
         header.simtSegmentBytes = SimtTraceBytes(physicalCoreSlotCount);
         header.segmentBytes = header.simtSegmentOffset + header.simtSegmentBytes;
     }
-    buffer.assign(static_cast<size_t>(header.segmentBytes), 0U);
+    size_t hostBytes = header.segmentBytes;
+    if (prefixOnly) {
+        // Every physical slot needs its cursors reset. SIMD records are overwritten before publication.
+        hostBytes = enableSimt ? header.simtSegmentOffset + sizeof(AclsanSimtTraceHeader) : TraceRecordOffset(0U, 0U);
+    }
+    buffer.assign(hostBytes, 0U);
     constexpr size_t secureCopyLimit = SECUREC_MEM_MAX_LEN;
     if (buffer.size() < sizeof(header) ||
         memcpy_s(buffer.data(), std::min(buffer.size(), secureCopyLimit), &header, sizeof(header)) != EOK) {
@@ -395,6 +400,32 @@ bool DecodeSimtCore(
 
 } // namespace
 
+bool ValidateSimtSnapshotHeader(const AclsanSimtTraceHeader& header) noexcept
+{
+    return header.magic == ASCSAN_SIMT_TRACE_MAGIC && header.version == ASCSAN_SIMT_TRACE_VERSION &&
+           header.bytes == ASCSAN_SIMT_SEGMENT_BYTES && header.physicalCoreCount == ASCSAN_PHYSICAL_CORE_SLOT_COUNT &&
+           header.threadsPerCore == ASCSAN_SIMT_THREADS_PER_CORE &&
+           header.recordsPerThread == ASCSAN_SIMT_RECORDS_PER_THREAD;
+}
+
+bool AppendCompletedSimtCores(
+    const uint8_t* data, size_t bytes, uint32_t firstCore, const AclsanTraceBufferHeader& trace, uint32_t deviceId,
+    SimtTraceParseResult& result)
+{
+    const size_t count = bytes / ASCSAN_SIMT_CORE_BYTES;
+    if (data == nullptr || bytes % ASCSAN_SIMT_CORE_BYTES != 0U || firstCore >= ASCSAN_PHYSICAL_CORE_SLOT_COUNT ||
+        count > ASCSAN_PHYSICAL_CORE_SLOT_COUNT - firstCore) {
+        return false;
+    }
+    const SimtLaunchContext launch{trace.blockCount, trace.launchId, deviceId, true};
+    for (uint32_t index = 0; index < count; ++index) {
+        if (!DecodeSimtCore(data + index * ASCSAN_SIMT_CORE_BYTES, firstCore + index, launch, result)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 SimtTraceParseResult ParseSimtTraceSegment(
     const uint8_t* buffer, size_t bytes, uint32_t physicalCoreCount, uint32_t blockCount, uint64_t launchId,
     uint32_t deviceId, bool executionComplete)
@@ -410,10 +441,7 @@ SimtTraceParseResult ParseSimtTraceSegment(
         result.error = "cannot copy SIMT trace record or header";
         return result;
     }
-    if (header.magic != ASCSAN_SIMT_TRACE_MAGIC || header.version != ASCSAN_SIMT_TRACE_VERSION ||
-        header.bytes != bytes || header.physicalCoreCount != physicalCoreCount ||
-        header.threadsPerCore != ASCSAN_SIMT_THREADS_PER_CORE ||
-        header.recordsPerThread != ASCSAN_SIMT_RECORDS_PER_THREAD) {
+    if (!ValidateSimtSnapshotHeader(header)) {
         result.error = "SIMT sidecar header is incompatible";
         return result;
     }

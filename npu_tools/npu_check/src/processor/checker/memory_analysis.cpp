@@ -67,6 +67,35 @@ bool MemoryAnalysis::HandleOperatorCompletion(
     return true;
 }
 
+bool MemoryAnalysis::RecordEventOrder(const AclsanEventData& data)
+{
+    if (data.common.result != ACL_SUCCESS) {
+        return true;
+    }
+    if (data.event == nullptr) {
+        return false;
+    }
+    if (data.action == ACLSAN_EVENT_INVALIDATE) {
+        eventNodes_.erase(data.event);
+        return true;
+    }
+    const auto stream = order_.StreamActor(data.stream);
+    if (data.action == ACLSAN_EVENT_RECORD) {
+        // Each record snapshots the producer. Later records cannot change an issued wait.
+        order_.Join(stream, order_.ThreadActor(std::this_thread::get_id()));
+        eventNodes_.insert_or_assign(data.event, order_.Issue(stream));
+    } else if (data.action == ACLSAN_EVENT_WAIT) {
+        const auto recorded = eventNodes_.find(data.event);
+        if (recorded != eventNodes_.end()) {
+            order_.JoinNode(stream, recorded->second);
+            (void)order_.Issue(stream);
+        }
+    } else {
+        return false;
+    }
+    return order_.Complete();
+}
+
 bool MemoryAnalysis::HostEvent(AclsanCallbackDomain domain, AclsanCallbackId id, const void* data)
 {
     const auto& common = *static_cast<const AclsanCallbackCommonData*>(data);
@@ -76,6 +105,12 @@ bool MemoryAnalysis::HostEvent(AclsanCallbackDomain domain, AclsanCallbackId id,
         return HandleOperatorCompletion(id, common, data);
     }
     if (domain == ACLSAN_CB_DOMAIN_SYNCHRONIZE) {
+        if (id == ACLSAN_CBID_SYNCHRONIZE_EVENT) {
+            if (common.size < sizeof(AclsanEventData)) {
+                return false;
+            }
+            return RecordEventOrder(*static_cast<const AclsanEventData*>(data));
+        }
         if (common.size < sizeof(AclsanSynchronizeData))
             return false;
         return RecordSynchronization(*static_cast<const AclsanSynchronizeData*>(data), std::this_thread::get_id());
@@ -94,6 +129,12 @@ bool MemoryAnalysis::HostEvent(AclsanCallbackDomain domain, AclsanCallbackId id,
     if (domain == ACLSAN_CB_DOMAIN_LAUNCH)
         return RegisterLaunch(*static_cast<const AclsanLaunchData*>(data));
     if (domain == ACLSAN_CB_DOMAIN_MEMORY) {
+        if (id == ACLSAN_CBID_MEMORY_ASYNC_WRITE) {
+            if (common.size < sizeof(AclsanMemoryAsyncWriteData)) {
+                return false;
+            }
+            return SubmitH2D(*static_cast<const AclsanMemoryAsyncWriteData*>(data));
+        }
         if (IsLegacyMemcpy(id, common))
             return true;
         return id == ACLSAN_CBID_MEMORY_TRANSFER_END ?
@@ -150,6 +191,7 @@ bool MemoryAnalysis::RecordSynchronization(const AclsanSynchronizeData& sync, st
         return true;
     }
     const auto actor = order_.ThreadActor(thread);
+    JoinH2D(sync, actor);
     const uint64_t frontier = sync.common.correlationId;
     if (frontier == 0) {
         if (streamLaunches_.count(sync.stream) != 0)

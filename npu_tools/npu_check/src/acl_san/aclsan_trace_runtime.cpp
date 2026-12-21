@@ -1127,9 +1127,9 @@ void ResolveKernelEndExpectation(const void* function, uint32_t blockCount, Prep
 }
 
 template <typename Function>
-Function ResolveTraceCompletionFunction(const char* name) noexcept
+Function ResolveTraceCompletionFunction(const char* name, aclrtApiId id = ACL_RT_API_MAX) noexcept
 {
-    void* symbol = dlsym(RTLD_DEFAULT, name);
+    void* symbol = id == ACL_RT_API_MAX ? dlsym(RTLD_DEFAULT, name) : acltoolGetOriginalRuntimeApi(id);
     Dl_info info{};
     char canonical[PATH_MAX]{};
     if (symbol == nullptr || dladdr(symbol, &info) == 0 || info.dli_fname == nullptr ||
@@ -1144,9 +1144,11 @@ const TraceCompletionEventApi& CompletionEventApi() noexcept
     static const TraceCompletionEventApi api = [] {
         TraceCompletionEventApi resolved{};
         resolved.create = ResolveTraceCompletionFunction<decltype(resolved.create)>("aclrtCreateEvent");
-        resolved.record = ResolveTraceCompletionFunction<decltype(resolved.record)>("aclrtRecordEvent");
+        resolved.record =
+            ResolveTraceCompletionFunction<decltype(resolved.record)>("aclrtRecordEvent", ACL_RT_API_aclrtRecordEvent);
         resolved.query = ResolveTraceCompletionFunction<decltype(resolved.query)>("aclrtQueryEventStatus");
-        resolved.destroy = ResolveTraceCompletionFunction<decltype(resolved.destroy)>("aclrtDestroyEvent");
+        resolved.destroy = ResolveTraceCompletionFunction<decltype(resolved.destroy)>(
+            "aclrtDestroyEvent", ACL_RT_API_aclrtDestroyEvent);
         if (!resolved.Available()) {
             ASCTOOL_WARNING("acl_san trace: completion event unavailable; waiting for stream synchronization");
         }
@@ -1158,7 +1160,8 @@ const TraceCompletionEventApi& CompletionEventApi() noexcept
 AsyncCopy ResolveAsyncCopy() noexcept
 {
     static const AsyncCopy copy = []() -> AsyncCopy {
-        void* symbol = dlsym(RTLD_DEFAULT, "aclrtMemcpyAsync");
+        // Validate and call the original entry so internal trace copies bypass application callbacks.
+        void* symbol = acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtMemcpyAsync);
         Dl_info info{};
         if (symbol == nullptr || dladdr(symbol, &info) == 0 || info.dli_fname == nullptr) {
             ASCTOOL_ERROR("acl_san trace: cannot resolve aclrtMemcpyAsync provider (canonical=<unresolved>); "
@@ -1734,6 +1737,36 @@ void RetainSimtTraceBuffer(PendingTrace& pending, std::vector<uint8_t>& buffer) 
     }
 }
 
+// Reuse the zeroed SIMD payload after upload. Keep both headers intact for retries.
+constexpr uint32_t SIMT_CORES_PER_TRANSFER = 4U;
+constexpr size_t SIMT_TRANSFER_BYTES = SIMT_CORES_PER_TRANSFER * ASCSAN_SIMT_CORE_BYTES;
+static_assert(SIMT_TRANSFER_BYTES <= ASCSAN_SIMD_SEGMENT_BYTES);
+
+SimtTraceParseResult ReadCompletedSimtCores(PendingTrace& pending, const AclsanTraceBufferHeader& trace)
+{
+    SimtTraceParseResult result{};
+    AclsanSimtTraceHeader header{};
+    if (!CopyTraceBytes(
+            pending, &header, sizeof(header), DeviceBytes(pending, trace.simtSegmentOffset), sizeof(header),
+            ACL_MEMCPY_DEVICE_TO_HOST) ||
+        !ValidateSimtSnapshotHeader(header)) {
+        return result;
+    }
+    auto* scratch = pending.simtBuffer.data() + sizeof(trace);
+    for (uint32_t core = 0; core < trace.physicalCoreCount; core += SIMT_CORES_PER_TRANSFER) {
+        const size_t offset = trace.simtSegmentOffset + sizeof(header) + core * ASCSAN_SIMT_CORE_BYTES;
+        const size_t bytes = std::min(SIMT_TRANSFER_BYTES, static_cast<size_t>(trace.segmentBytes - offset));
+        if (!CopyTraceBytes(
+                pending, scratch, SIMT_TRANSFER_BYTES, DeviceBytes(pending, offset), bytes,
+                ACL_MEMCPY_DEVICE_TO_HOST) ||
+            !AppendCompletedSimtCores(scratch, bytes, core, trace, pending.deviceId, result)) {
+            return {};
+        }
+    }
+    result.ok = true;
+    return result;
+}
+
 SimtTraceParseResult ReadSimtTraceSnapshot(PendingTrace& pending, bool executionComplete)
 {
     std::lock_guard<std::mutex> lock(pending.mutex);
@@ -1746,24 +1779,36 @@ SimtTraceParseResult ReadSimtTraceSnapshot(PendingTrace& pending, bool execution
         FailTrace(pending, "cannot read SIMT trace buffer header");
         return {};
     }
-    if (header.segmentBytes != pending.simtBuffer.size() ||
-        !ValidateTraceSegmentHeader(header, pending.blockCount, pending.launchId) || pending.quarantined) {
+    if (!ValidateTraceSegmentHeader(header, pending.blockCount, pending.launchId) || pending.quarantined ||
+        header.physicalCoreCount != pending.physicalCoreSlotCount || header.simtSegmentBytes == 0U ||
+        pending.simtBuffer.size() < header.simtSegmentOffset + sizeof(AclsanSimtTraceHeader)) {
         FailTrace(pending, "invalid or quarantined SIMT trace buffer");
         return {};
     }
     if (!BindTraceContext(pending)) {
         return {};
     }
-    const bool copied = CopyTraceBytes(
-        pending, pending.simtBuffer.data() + header.simtSegmentOffset, header.simtSegmentBytes,
-        DeviceBytes(pending, header.simtSegmentOffset), header.simtSegmentBytes, ACL_MEMCPY_DEVICE_TO_HOST);
-    if (!copied) {
-        FailTrace(pending, "cannot collect SIMT sidecar");
-        return {};
+    SimtTraceParseResult simt{};
+    if (executionComplete) {
+        simt = ReadCompletedSimtCores(pending, header);
+    } else {
+        // An exception snapshot can still have active writers. Preserve the single transfer.
+        try {
+            pending.simtBuffer.resize(header.segmentBytes);
+        } catch (const std::bad_alloc&) {
+            FailTrace(pending, "cannot allocate SIMT exception snapshot");
+            return {};
+        }
+        if (!CopyTraceBytes(
+                pending, pending.simtBuffer.data() + header.simtSegmentOffset, header.simtSegmentBytes,
+                DeviceBytes(pending, header.simtSegmentOffset), header.simtSegmentBytes, ACL_MEMCPY_DEVICE_TO_HOST)) {
+            FailTrace(pending, "cannot collect SIMT sidecar");
+            return {};
+        }
+        simt = ParseSimtTraceBuffer(
+            pending.simtBuffer.data(), pending.simtBuffer.size(), pending.physicalCoreSlotCount, pending.blockCount,
+            pending.launchId, pending.deviceId, false);
     }
-    auto simt = ParseSimtTraceBuffer(
-        pending.simtBuffer.data(), pending.simtBuffer.size(), pending.physicalCoreSlotCount, pending.blockCount,
-        pending.launchId, pending.deviceId, executionComplete);
     if (!simt.ok || simt.records.size() < pending.dispatchedSimtRecordCount ||
         simt.droppedRecords < pending.reportedSimtParseDroppedRecords) {
         FailTrace(pending, "invalid or regressed SIMT sidecar");
@@ -2964,7 +3009,7 @@ static std::optional<aclError> PrepareTraceBuffer(
                             prepared.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF;
     if (!InitializeTraceBuffer(
             prepared.hostBuffer, prepared.physicalCoreSlotCount, blockCount, prepared.launchId, error,
-            (SnapshotActiveProbePlan() & static_cast<uint32_t>(PROBE_GROUP_SIMT)) != 0U, onlineSimt)) {
+            (SnapshotActiveProbePlan() & static_cast<uint32_t>(PROBE_GROUP_SIMT)) != 0U, onlineSimt, true)) {
         ASCTOOL_ERROR("acl_san trace: cannot initialize launch buffer: %s", error.c_str());
         StoreHiddenPointer(prepared, argumentMode);
         return StrictModeEnabled() ? ACL_ERROR_FAILURE : ACL_SUCCESS;
@@ -2977,7 +3022,7 @@ static std::optional<aclError> PrepareTraceBuffer(
     }
     const auto mallocFunction = GetOriginalRuntimeFunction<aclrtMallocFunc>(ACL_RT_API_aclrtMalloc, "aclrtMalloc");
     const auto memcpyFunction = GetOriginalRuntimeFunction<aclrtMemcpyFunc>(ACL_RT_API_aclrtMemcpy, "aclrtMemcpy");
-    aclError status = mallocFunction(&prepared.deviceBuffer, prepared.hostBuffer.size(), ACL_MEM_MALLOC_HUGE_FIRST);
+    aclError status = mallocFunction(&prepared.deviceBuffer, segment.segmentBytes, ACL_MEM_MALLOC_HUGE_FIRST);
     if (status == ACL_SUCCESS &&
         (prepared.deviceBuffer == nullptr ||
          reinterpret_cast<uintptr_t>(prepared.deviceBuffer) % alignof(AclsanTraceBufferHeader) != 0U)) {
@@ -2987,6 +3032,16 @@ static std::optional<aclError> PrepareTraceBuffer(
         status = memcpyFunction(
             prepared.deviceBuffer, prepared.hostBuffer.size(), prepared.hostBuffer.data(), prepared.hostBuffer.size(),
             ACL_MEMCPY_HOST_TO_DEVICE);
+    }
+    // Only a SIMT prefix contains the zeroed SIMD payload used as the source for the remaining chunks.
+    if (segment.simtSegmentBytes != 0U) {
+        for (size_t offset = prepared.hostBuffer.size(); status == ACL_SUCCESS && offset < segment.segmentBytes;) {
+            const size_t bytes = std::min(SIMT_TRANSFER_BYTES, static_cast<size_t>(segment.segmentBytes - offset));
+            status = memcpyFunction(
+                static_cast<uint8_t*>(prepared.deviceBuffer) + offset, bytes,
+                prepared.hostBuffer.data() + sizeof(segment), bytes, ACL_MEMCPY_HOST_TO_DEVICE);
+            offset += bytes;
+        }
     }
     if (status != ACL_SUCCESS) {
         ASCTOOL_ERROR("acl_san trace: cannot allocate or initialize launch GM buffer, status=%d", status);
@@ -3337,6 +3392,19 @@ uint64_t TraceStreamFrontier(aclrtStream stream) noexcept
     }
     const auto it = frontiers->second.find(reinterpret_cast<uintptr_t>(stream));
     return it == frontiers->second.end() ? 0U : it->second;
+}
+
+void TrackAsyncWriteStream(aclrtStream stream) noexcept
+{
+    try {
+        const auto context = reinterpret_cast<uintptr_t>(CurrentTraceContext());
+        auto& state = State();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        // Copy-only streams also participate in device sync. Preserve any launch frontier.
+        state.streamFrontiers[context].try_emplace(reinterpret_cast<uintptr_t>(stream), 0);
+    } catch (...) {
+        TraceIntegrityMark(0, 0, true);
+    }
 }
 
 std::vector<TraceStreamBoundary> TraceDeviceFrontiers() noexcept

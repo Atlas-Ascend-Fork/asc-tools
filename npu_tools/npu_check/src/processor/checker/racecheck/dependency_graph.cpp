@@ -536,8 +536,9 @@ private:
         std::map<Instruction, const AclsanDeviceMemoryAccessData*> instructionMetadata;
         for (const auto& a : memory) {
             const auto key = Key(a);
-            auto old = accessKeys.find({key, a.accessIndex});
-            if (old != accessKeys.end()) {
+            const auto accessKey = std::make_pair(key, a.accessIndex);
+            const auto old = accessKeys.lower_bound(accessKey);
+            if (old != accessKeys.end() && old->first == accessKey) {
                 if (!SameMemory(accesses[old->second].data, a))
                     reasons.insert("conflicting_duplicate");
                 continue;
@@ -547,7 +548,7 @@ private:
                 reasons.insert("invalid_access_identity");
                 continue;
             }
-            const auto [metadata, inserted] = instructionMetadata.emplace(key, &a);
+            const auto [metadata, inserted] = instructionMetadata.try_emplace(key, &a);
             if (!inserted) {
                 const auto& first = *metadata->second;
                 if (first.vfInstrValid != a.vfInstrValid ||
@@ -556,7 +557,7 @@ private:
                     reasons.insert("vf_group_identity_mismatch");
                 }
             }
-            auto& count = counts[key];
+            auto& count = counts.try_emplace(counts.end(), key)->second;
             if (count.first != 0 && count.first != a.accessCount)
                 reasons.insert("access_count_mismatch");
             count.first = a.accessCount;
@@ -566,20 +567,20 @@ private:
                 continue;
             }
             auto access = NormalizeAccessCoverage(a, *node);
-            accessKeys[{key, a.accessIndex}] = accesses.size();
+            accessKeys.emplace_hint(old, accessKey, accesses.size());
             accesses.push_back(std::move(access));
         }
     }
 
-    void ValidateAccessFragments(const FragmentCounts& counts)
+    void ValidateAccessFragments(FragmentCounts& counts)
     {
-        for (const auto& c : counts) {
-            auto observed = c.second.second;
+        for (auto& c : counts) {
+            auto& observed = c.second.second;
             const auto skipped = skippedFragments.find(c.first);
-            if (skipped != skippedFragments.end())
-                for (auto index : skipped->second)
-                    if (index < c.second.first)
-                        observed.insert(index);
+            if (skipped != skippedFragments.end()) {
+                const auto end = skipped->second.lower_bound(c.second.first);
+                observed.insert(skipped->second.begin(), end);
+            }
             if (c.second.first != observed.size())
                 reasons.insert("missing_access_fragment");
         }

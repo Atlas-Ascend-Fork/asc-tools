@@ -80,10 +80,17 @@ aclError Free(void* pointer)
     std::free(pointer);
     return ACL_SUCCESS;
 }
+// PrepareTraceLaunch may keep only the upload prefix on the host. Check the allocation we actually write.
+thread_local void* lastAllocation = nullptr;
+thread_local size_t lastAllocationBytes = 0;
 aclError Allocate(void** pointer, size_t bytes, aclrtMemMallocPolicy)
 {
-    return posix_memalign(pointer, alignof(aclsan::AclsanTraceBufferHeader), bytes) == 0 ? ACL_SUCCESS :
-                                                                                           ACL_ERROR_BAD_ALLOC;
+    if (posix_memalign(pointer, alignof(aclsan::AclsanTraceBufferHeader), bytes) != 0) {
+        return ACL_ERROR_BAD_ALLOC;
+    }
+    lastAllocation = *pointer;
+    lastAllocationBytes = bytes;
+    return ACL_SUCCESS;
 }
 
 class PreparedTestLaunch {
@@ -184,7 +191,8 @@ protected:
         if (ubRecord) {
             constexpr size_t coreOffset = aclsan::ASCSAN_SIMT_SEGMENT_OFFSET + sizeof(aclsan::AclsanSimtTraceHeader) +
                                           aclsan::ASCSAN_AIC_CORES_PER_DIE * aclsan::ASCSAN_SIMT_CORE_BYTES;
-            ASSERT_GE(prepared.hostBuffer.size(), coreOffset + aclsan::ASCSAN_SIMT_CORE_BYTES);
+            ASSERT_EQ(prepared.deviceBuffer, lastAllocation);
+            ASSERT_GE(lastAllocationBytes, coreOffset + aclsan::ASCSAN_SIMT_CORE_BYTES);
             auto* core = reinterpret_cast<aclsan::AclsanSimtCoreHeader*>(bytes + coreOffset);
             core->invocationId = 1;
             auto* lane = reinterpret_cast<aclsan::AclsanSimtThreadHeader*>(core + 1);
@@ -222,7 +230,8 @@ TEST_P(GridCounterRuntimeTest, OnlyFullyContainedCurrentCounterAccessesAreIntern
     constexpr size_t coreOffset = aclsan::ASCSAN_SIMT_SEGMENT_OFFSET + sizeof(aclsan::AclsanSimtTraceHeader) +
                                   aclsan::ASCSAN_AIC_CORES_PER_DIE * aclsan::ASCSAN_SIMT_CORE_BYTES;
     ASSERT_NE(prepared.deviceBuffer, nullptr);
-    ASSERT_GE(prepared.hostBuffer.size(), coreOffset + aclsan::ASCSAN_SIMT_CORE_BYTES);
+    ASSERT_EQ(prepared.deviceBuffer, lastAllocation);
+    ASSERT_GE(lastAllocationBytes, coreOffset + aclsan::ASCSAN_SIMT_CORE_BYTES);
     auto* core = static_cast<uint8_t*>(prepared.deviceBuffer) + coreOffset;
     constexpr uint64_t parameter = 0x120000200020ULL;
     constexpr uint64_t counter = parameter - 32U;
@@ -433,7 +442,11 @@ protected:
             aclsan::RecordTraceBinaryLoadFromData(binary, true, sizeof(void*), nullptr, 0);
             aclsan::RecordTraceBinaryFunctionLookup(binary, function, "SimtFifoTest");
         } else {
-            const auto image = aclsan::test::MakeKernelArgumentSizeElf(sizeof(void*), vfType);
+            // HiBit decodes the entire text as SIMT for a SIMT-only VF. Use a dav-3510 SIMT RET.
+            constexpr std::array<uint8_t, sizeof(uint64_t)> simtRet{0x5c, 0x3e, 0x26, 0x06, 0x00, 0x00, 0x00, 0x00};
+            const auto image = vfType == ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY ?
+                                   aclsan::test::MakeKernelArgumentSizeElf(sizeof(void*), vfType, simtRet) :
+                                   aclsan::test::MakeKernelArgumentSizeElf(sizeof(void*), vfType);
             if (image.empty()) {
                 return nullptr;
             }
@@ -461,7 +474,10 @@ protected:
         constexpr size_t coreBytes = aclsan::ASCSAN_SIMT_CORE_BYTES;
         constexpr uint32_t vectorCore = aclsan::ASCSAN_AIC_CORES_PER_DIE;
         constexpr size_t coreOffsetInSegment = sizeof(simtHeader) + vectorCore * coreBytes;
-        ASSERT_LE(coreOffsetInSegment + coreBytes, prepared.hostBuffer.size() - header.simtSegmentOffset);
+        ASSERT_EQ(prepared.deviceBuffer, lastAllocation);
+        ASSERT_EQ(lastAllocationBytes, header.segmentBytes);
+        ASSERT_LE(header.simtSegmentOffset, lastAllocationBytes);
+        ASSERT_LE(coreOffsetInSegment + coreBytes, lastAllocationBytes - header.simtSegmentOffset);
         const size_t coreOffset = header.simtSegmentOffset + coreOffsetInSegment;
         ASSERT_NE(prepared.deviceBuffer, nullptr);
         auto* bytes = static_cast<uint8_t*>(prepared.deviceBuffer);
@@ -647,9 +663,13 @@ TEST_F(SimtUbRuntimeTest, LaunchLayoutsAreCalculatedIndependently)
 }
 TEST_F(SimtUbRuntimeTest, RepeatedUbWritesKeepBlockAndInvocationIdentityWithoutDuplicates)
 {
-    Launch(1, 0x10001, 3, true, true, 2);
+    ASSERT_NO_FATAL_FAILURE(Launch(1, 0x10001, 3, true, true, 2));
     auto* buffer = static_cast<uint8_t*>(lastBuffer);
+    ASSERT_NE(buffer, nullptr);
     const auto& header = *reinterpret_cast<const aclsan::AclsanTraceBufferHeader*>(buffer);
+    ASSERT_EQ(header.simtSegmentOffset, aclsan::ASCSAN_SIMT_SEGMENT_OFFSET);
+    ASSERT_EQ(lastAllocationBytes, header.segmentBytes);
+    ASSERT_GE(lastAllocationBytes, aclsan::ASCSAN_SIMT_SEGMENT_OFFSET + aclsan::ASCSAN_SIMT_SEGMENT_BYTES);
     for (uint32_t block = 0; block < 2; ++block) {
         const uint32_t coreId = aclsan::ASCSAN_AIC_CORES_PER_DIE + block;
         auto* core = reinterpret_cast<aclsan::AclsanSimtCoreHeader*>(

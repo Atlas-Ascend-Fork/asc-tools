@@ -36,6 +36,12 @@ typedef aclError (*aclrtBinaryLoadFromFileFunc)(
     const char* path, aclrtBinaryLoadOptions* options, aclrtBinHandle* binary);
 typedef aclError (*aclrtFreeFunc)(void* devPtr);
 typedef aclError (*aclrtMemcpyFunc)(void* dst, size_t destMax, const void* src, size_t count, aclrtMemcpyKind kind);
+typedef aclError (*aclrtRecordEventFunc)(aclrtEvent event, aclrtStream stream);
+typedef aclError (*aclrtStreamWaitEventFunc)(aclrtStream stream, aclrtEvent event);
+typedef aclError (*aclrtDestroyEventFunc)(aclrtEvent event);
+typedef aclError (*aclrtResetEventFunc)(aclrtEvent event, aclrtStream stream);
+typedef aclError (*aclrtMemcpyAsyncFunc)(
+    void* dst, size_t destMax, const void* src, size_t count, aclrtMemcpyKind kind, aclrtStream stream);
 typedef aclError (*aclrtMemsetFunc)(void* devPtr, size_t maxCount, int32_t value, size_t count);
 typedef aclError (*aclrtSynchronizeDeviceFunc)(void);
 typedef aclError (*aclrtSynchronizeStreamFunc)(aclrtStream stream);
@@ -107,6 +113,11 @@ typedef enum {
     ACL_RT_API_aclrtResetDeviceForce = 30,
     ACL_RT_API_aclrtLaunchKernelWithConfig = 31,
     ACL_RT_API_aclrtSynchronizeDevice = 32,
+    ACL_RT_API_aclrtMemcpyAsync = 33,
+    ACL_RT_API_aclrtRecordEvent = 34,
+    ACL_RT_API_aclrtStreamWaitEvent = 35,
+    ACL_RT_API_aclrtDestroyEvent = 36,
+    ACL_RT_API_aclrtResetEvent = 37,
     ACL_RT_API_MAX
 } aclrtApiId;
 
@@ -130,6 +141,11 @@ ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtMallocWithCfg, aclrtMallocWithCfg);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtBinaryLoadFromFile, aclrtBinaryLoadFromFile);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtFree, aclrtFree);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtMemcpy, aclrtMemcpy);
+ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtMemcpyAsync, aclrtMemcpyAsync);
+ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtRecordEvent, aclrtRecordEvent);
+ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtStreamWaitEvent, aclrtStreamWaitEvent);
+ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtDestroyEvent, aclrtDestroyEvent);
+ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtResetEvent, aclrtResetEvent);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtMemset, aclrtMemset);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtSynchronizeDevice, aclrtSynchronizeDevice);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtSynchronizeStream, aclrtSynchronizeStream);

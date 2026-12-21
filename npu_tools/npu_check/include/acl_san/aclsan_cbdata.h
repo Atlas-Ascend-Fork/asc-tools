@@ -45,4 +45,14 @@ typedef struct AclsanMemoryTransferData {
     AclsanMemoryTransferKind kind;
 } AclsanMemoryTransferData;
 
+// Async write submission (currently aclrtMemcpyAsync H2D). Success orders the write
+// on the stream. Completion is not implied. correlationId is the submission sequence.
+typedef struct AclsanMemoryAsyncWriteData {
+    AclsanCallbackCommonData common;
+    void* stream;
+    void* destination;
+    uint64_t bytes;
+    uint32_t deviceId;
+} AclsanMemoryAsyncWriteData;
+
 #endif // NPU_TOOLS_NPU_CHECK_INCLUDE_ACL_SAN_ACLSAN_CBDATA_H

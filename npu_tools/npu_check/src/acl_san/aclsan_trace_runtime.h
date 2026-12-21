@@ -158,6 +158,7 @@ struct TraceStreamBoundary {
     uint64_t launchId;
 };
 
+void TrackAsyncWriteStream(aclrtStream stream) noexcept;
 uint64_t TraceStreamFrontier(aclrtStream stream) noexcept;
 std::vector<TraceStreamBoundary> TraceDeviceFrontiers() noexcept;
 aclError MaterializeTraceHostInputs(PreparedTraceLaunch& prepared) noexcept;

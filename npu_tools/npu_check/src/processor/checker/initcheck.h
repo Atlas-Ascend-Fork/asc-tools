@@ -98,6 +98,8 @@ public:
         AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* data, CheckerReportList& reports) override;
     void Finalize(CheckerReportList& reports) override;
     std::string TakeLaunchUncertainty(uint64_t launchId) override;
+    bool VerdictPending(uint64_t id) const override { return pendingReads_.count(id) != 0; }
+    void ExpireVerdict(uint64_t id) override;
     std::string FinalizeReport(std::vector<ReportRecord>& records) override;
     std::string Summary() const override;
     bool HasErrors() const override;
@@ -105,6 +107,20 @@ public:
     InitcheckStats Stats() const;
 
 private:
+    struct PendingRead {
+        std::set<uint64_t> peers;
+        std::map<uint64_t, uint64_t> allocations;
+        uint32_t device = 0;
+        std::vector<NpuCheckInitcheckReport> reports;
+    };
+    std::map<uint64_t, PendingRead> pendingReads_;
+    void ResolveReader(uint64_t id, CheckerReportList& reports);
+    bool IsCompletedReadOnly(uint64_t id) const;
+    bool RejectConflictingReads(uint64_t id);
+    RangeResult ClassifyRead(uint64_t id, uint32_t device, uint64_t address, uint64_t bytes);
+    void InvalidateAllocation(const AclsanResourceData& data, bool release);
+    void RejectPendingRead();
+    void PublishReads(std::vector<NpuCheckInitcheckReport>& staged, CheckerReportList& reports);
     std::map<uint64_t, std::string> launchUncertainty_;
     std::shared_ptr<MemoryAnalysis> analysis_;
     // (blockType, blockId) 唯一标识一次 device/launch 内的执行。

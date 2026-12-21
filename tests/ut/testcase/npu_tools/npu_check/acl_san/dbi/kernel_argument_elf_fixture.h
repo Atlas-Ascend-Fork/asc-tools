@@ -23,15 +23,16 @@
 
 namespace aclsan::test {
 
+// Default to one dav-3510 scalar instruction for the real HiBit decoder.
+template <size_t TextBytes = sizeof(uint32_t)>
 inline std::vector<uint8_t> MakeKernelArgumentSizeElf(
-    uint32_t argumentSize, std::optional<uint32_t> vfType = std::nullopt)
+    uint32_t argumentSize, std::optional<uint32_t> vfType = std::nullopt,
+    const std::array<uint8_t, TextBytes>& text = {0x0d, 0x81, 0x00, 0xc4})
 {
     constexpr char kSectionNames[] =
         "\0.shstrtab\0__CCE_KernelArgSize\0.ascend.meta.FullFlowKernel\0.strtab\0.symtab\0.text";
     const std::string sectionNames(kSectionNames, sizeof(kSectionNames));
     constexpr char kSymbolNames[] = "\0kernel";
-    // One valid dav-3510 instruction for the real HiBit decoder.
-    constexpr std::array<uint8_t, 4> text{0x0d, 0x81, 0x00, 0xc4};
     constexpr size_t sectionCount = 7;
     constexpr size_t metadataBytes = 16U;
     const size_t sectionHeadersOffset = sizeof(Elf64_Ehdr);

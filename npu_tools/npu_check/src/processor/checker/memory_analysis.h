@@ -21,6 +21,8 @@
 #include <set>
 #include <optional>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace npucheck {
 // Shared by checker adapters within one ToolManager session. No worker, polling,
@@ -42,6 +44,33 @@ public:
         std::vector<uint32_t> invalidSources;
         bool ranked = false;
     };
+    // Append in fixed blocks so growing a large SIMT launch never relocates earlier operands.
+    class SimtAccessLog {
+        using Block = std::vector<AclsanDeviceMemoryAccessData>;
+        static constexpr size_t ACCESSES_PER_BLOCK = 1024;
+        std::vector<Block> blocks_;
+
+    public:
+        void push_back(const AclsanDeviceMemoryAccessData& access)
+        {
+            if (blocks_.empty() || blocks_.back().size() == ACCESSES_PER_BLOCK) {
+                Block block;
+                block.reserve(ACCESSES_PER_BLOCK);
+                blocks_.push_back(std::move(block));
+            }
+            blocks_.back().push_back(access);
+        }
+
+        bool empty() const noexcept { return blocks_.empty(); }
+
+        size_t size() const noexcept
+        {
+            return empty() ? 0 : (blocks_.size() - 1) * ACCESSES_PER_BLOCK + blocks_.back().size();
+        }
+
+        const std::vector<Block>& Blocks() const noexcept { return blocks_; }
+    };
+
     struct Launch {
         void* stream = nullptr;
         bool registered = false;
@@ -52,7 +81,7 @@ public:
         std::vector<AclsanDeviceMemoryAccessData> memory;
         // SIMT bounds checks share launch/resource lifetime evidence, but do not
         // enter the SIMD dependency graph used by initcheck and racecheck.
-        std::vector<AclsanDeviceMemoryAccessData> simtMemory;
+        SimtAccessLog simtMemory;
         std::vector<AclsanDeviceMemoryAccessData> dependencyOnly;
         std::map<race::Domain, uint64_t> registerMasks;
         std::vector<AclsanDeviceSyncData> sync;
@@ -147,9 +176,14 @@ private:
     bool complete_ = true;
     std::set<std::string> incompleteReasons_;
     HostOrder order_;
+    std::map<const void*, size_t> eventNodes_;
+    bool RecordEventOrder(const AclsanEventData& data);
     std::map<uint64_t, std::pair<size_t, size_t>> boundaries_;
     std::map<uint64_t, const void*> boundaryStreams_;
     std::map<const void*, uint64_t> streamLaunches_;
+    std::map<const void*, std::map<uint64_t, size_t>> h2dNodes_;
+    bool SubmitH2D(const AclsanMemoryAsyncWriteData& data);
+    void JoinH2D(const AclsanSynchronizeData& sync, HostOrder::ActorId actor);
     std::map<uint64_t, Launch> launches_;
     std::set<uint64_t> closing_;
     size_t graphBuilds_ = 0;

@@ -848,9 +848,28 @@ void TestFixStateCollection()
     assert(registers.Get(key)->channelPara->value == channel.record.args[0]);
 }
 
+static void TestSimdLaunchPrefix()
+{
+    constexpr uint32_t blocks = 1U;
+    constexpr uint64_t launchId = 43U;
+    std::vector<uint8_t> buffer(TraceRecordOffset(0U, 0U), 0xA5U);
+    std::string error;
+    assert(InitializeTraceBuffer(buffer, ASCSAN_PHYSICAL_CORE_SLOT_COUNT, blocks, launchId, error, false, false, true));
+    assert(
+        buffer.size() ==
+        sizeof(AclsanTraceBufferHeader) + ASCSAN_PHYSICAL_CORE_SLOT_COUNT * sizeof(AclsanTraceControl));
+    AclsanTraceBufferHeader header{};
+    std::memcpy(&header, buffer.data(), sizeof(header));
+    assert(header.launchId == launchId && header.blockCount == blocks);
+    assert(header.physicalCoreCount == ASCSAN_PHYSICAL_CORE_SLOT_COUNT);
+    assert(header.segmentBytes == ASCSAN_SIMD_TRACE_END && header.simtSegmentBytes == 0U);
+    assert(std::all_of(buffer.begin() + sizeof(header), buffer.end(), [](uint8_t byte) { return byte == 0U; }));
+}
+
 int main()
 {
     plog_test::SetApi({EnableLog, CaptureLog});
+    TestSimdLaunchPrefix();
     TestPushPbAndVfCollection();
     TestVectorMaskCollection();
     TestFixStateCollection();

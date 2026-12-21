@@ -54,6 +54,8 @@ public:
     // 检查是否订阅了指定的回调事件
     bool IsSubscribed(AclsanCallbackDomain domain, AclsanCallbackId cbid) const;
     virtual std::string TakeLaunchUncertainty(uint64_t) { return {}; }
+    virtual void ExpireVerdict(uint64_t) {}
+    virtual bool VerdictPending(uint64_t) const { return false; }
     virtual bool TakeLaunchIncomplete(uint64_t launchId) { return incompleteLaunches_.erase(launchId) != 0; }
 
     std::set<std::string> TakeLaunchReasons(uint64_t launchId)

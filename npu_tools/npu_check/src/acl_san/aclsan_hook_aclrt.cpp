@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -651,6 +652,70 @@ aclError aclrtMemsetHook(void* destination, size_t capacity, int32_t value, size
     const bool hasDevice = GetCurrentDeviceId(deviceId);
     const aclError result = original(destination, capacity, value, count);
     ReportHostWrite("aclrtMemset", result, destination, count, hasDevice, deviceId);
+    return result;
+}
+
+aclError aclrtRecordEventHook(aclrtEvent event, aclrtStream stream) noexcept
+{
+    constexpr const char* name = "aclrtRecordEvent";
+    const auto original = GetOriginalRuntimeFunction<aclrtRecordEventFunc>(ACL_RT_API_aclrtRecordEvent, name);
+    const aclError result = original(event, stream);
+    aclsan::AclsanCallbackDispatcher::DispatchEvent(
+        {MakeCallbackCommonData(name, result, sizeof(AclsanEventData)), stream, event, ACLSAN_EVENT_RECORD});
+    return result;
+}
+
+aclError aclrtStreamWaitEventHook(aclrtStream stream, aclrtEvent event) noexcept
+{
+    constexpr const char* name = "aclrtStreamWaitEvent";
+    const auto original = GetOriginalRuntimeFunction<aclrtStreamWaitEventFunc>(ACL_RT_API_aclrtStreamWaitEvent, name);
+    const aclError result = original(stream, event);
+    aclsan::AclsanCallbackDispatcher::DispatchEvent(
+        {MakeCallbackCommonData(name, result, sizeof(AclsanEventData)), stream, event, ACLSAN_EVENT_WAIT});
+    return result;
+}
+
+aclError aclrtDestroyEventHook(aclrtEvent event) noexcept
+{
+    constexpr const char* name = "aclrtDestroyEvent";
+    const auto original = GetOriginalRuntimeFunction<aclrtDestroyEventFunc>(ACL_RT_API_aclrtDestroyEvent, name);
+    const aclError result = original(event);
+    aclsan::AclsanCallbackDispatcher::DispatchEvent(
+        {MakeCallbackCommonData(name, result, sizeof(AclsanEventData)), nullptr, event, ACLSAN_EVENT_INVALIDATE});
+    return result;
+}
+
+aclError aclrtResetEventHook(aclrtEvent event, aclrtStream stream) noexcept
+{
+    constexpr const char* name = "aclrtResetEvent";
+    const auto original = GetOriginalRuntimeFunction<aclrtResetEventFunc>(ACL_RT_API_aclrtResetEvent, name);
+    const aclError result = original(event, stream);
+    aclsan::AclsanCallbackDispatcher::DispatchEvent(
+        {MakeCallbackCommonData(name, result, sizeof(AclsanEventData)), stream, event, ACLSAN_EVENT_INVALIDATE});
+    return result;
+}
+
+std::atomic<uint64_t> h2dSequence{0};
+
+aclError aclrtMemcpyAsyncHook(
+    void* destination, size_t capacity, const void* source, size_t count, aclrtMemcpyKind kind,
+    aclrtStream stream) noexcept
+{
+    constexpr const char* name = "aclrtMemcpyAsync";
+    const auto original = GetOriginalRuntimeFunction<aclrtMemcpyAsyncFunc>(ACL_RT_API_aclrtMemcpyAsync, name);
+    if (kind != ACL_MEMCPY_HOST_TO_DEVICE) {
+        return original(destination, capacity, source, count, kind, stream);
+    }
+    uint32_t deviceId = 0;
+    const bool hasDevice = GetCurrentDeviceId(deviceId);
+    const aclError result = original(destination, capacity, source, count, kind, stream);
+    AclsanMemoryAsyncWriteData data{
+        MakeCallbackCommonData(name, result, sizeof(AclsanMemoryAsyncWriteData)), stream, destination, count, deviceId};
+    if (hasDevice && result == ACL_SUCCESS) {
+        aclsan::TrackAsyncWriteStream(stream);
+        data.common.correlationId = ++h2dSequence;
+    }
+    aclsan::AclsanCallbackDispatcher::DispatchMemoryAsyncWrite(data);
     return result;
 }
 
@@ -1501,11 +1566,20 @@ aclError aclrtLaunchSIMTKernelWithArgsArrayHook(
     return LaunchKernelWithArgsArray(func, numBlocks, stream, config, args, apiName, launch, true);
 }
 
+void DispatchStreamSync(AclsanSynchronizeData data, uint64_t frontier, uint64_t asyncWriteFrontier) noexcept
+{
+    data.common.correlationId = frontier;
+    data.common.size = sizeof(AclsanStreamSyncData);
+    const AclsanStreamSyncData extended{data, asyncWriteFrontier};
+    aclsan::AclsanCallbackDispatcher::DispatchSynchronizeEnd(extended.sync);
+}
+
 aclError aclrtSynchronizeDeviceHook() noexcept
 {
     constexpr const char* apiName = "aclrtSynchronizeDevice";
     const auto original =
         GetOriginalRuntimeFunction<aclrtSynchronizeDeviceFunc>(ACL_RT_API_aclrtSynchronizeDevice, apiName);
+    const auto asyncWriteFrontier = h2dSequence.load();
     const auto frontiers = aclsan::TraceDeviceFrontiers();
     const aclError result = original();
     if (result != ACL_SUCCESS) {
@@ -1517,19 +1591,18 @@ aclError aclrtSynchronizeDeviceHook() noexcept
     }
     aclsan::CollectRetiredTraceVariants();
     for (const auto& frontier : frontiers) {
-        auto callbackData = MakeSynchronizeData(apiName, frontier.stream, result);
-        callbackData.common.correlationId = frontier.launchId;
-        aclsan::AclsanCallbackDispatcher::DispatchSynchronizeEnd(callbackData);
+        DispatchStreamSync(
+            MakeSynchronizeData(apiName, frontier.stream, result), frontier.launchId, asyncWriteFrontier);
     }
     return result;
 }
 
-// DONE
 aclError aclrtSynchronizeStreamHook(aclrtStream stream) noexcept
 {
     const auto original = GetOriginalRuntimeFunction<aclrtSynchronizeStreamFunc>(
         ACL_RT_API_aclrtSynchronizeStream, "aclrtSynchronizeStream");
     const uint64_t frontier = aclsan::TraceStreamFrontier(stream);
+    const auto asyncWriteFrontier = h2dSequence.load();
     const aclError result = original(stream);
     ASCTOOL_DEBUG("aclrtSynchronizeStream: stream=%p result=%d", stream, result);
     if (result == ACL_SUCCESS) {
@@ -1538,9 +1611,7 @@ aclError aclrtSynchronizeStreamHook(aclrtStream stream) noexcept
     } else if (result == ACL_ERROR_RT_AICORE_EXCEPTION) {
         aclsan::CollectTraceAfterExecutionException(stream, frontier);
     }
-    AclsanSynchronizeData callbackData = MakeSynchronizeData("aclrtSynchronizeStream", stream, result);
-    callbackData.common.correlationId = frontier;
-    aclsan::AclsanCallbackDispatcher::DispatchSynchronizeEnd(callbackData);
+    DispatchStreamSync(MakeSynchronizeData("aclrtSynchronizeStream", stream, result), frontier, asyncWriteFrontier);
     return result;
 }
 
@@ -1550,6 +1621,7 @@ aclError aclrtSynchronizeStreamWithTimeoutHook(aclrtStream stream, int32_t timeo
     const auto original = GetOriginalRuntimeFunction<aclrtSynchronizeStreamWithTimeoutFunc>(
         ACL_RT_API_aclrtSynchronizeStreamWithTimeout, "aclrtSynchronizeStreamWithTimeout");
     const uint64_t frontier = aclsan::TraceStreamFrontier(stream);
+    const auto asyncWriteFrontier = h2dSequence.load();
     const aclError result = original(stream, timeout);
     ASCTOOL_DEBUG("aclrtSynchronizeStreamWithTimeout: stream=%p timeoutMs=%d result=%d", stream, timeout, result);
     if (result == ACL_SUCCESS) {
@@ -1558,9 +1630,8 @@ aclError aclrtSynchronizeStreamWithTimeoutHook(aclrtStream stream, int32_t timeo
     } else if (result == ACL_ERROR_RT_AICORE_EXCEPTION) {
         aclsan::CollectTraceAfterExecutionException(stream, frontier);
     }
-    AclsanSynchronizeData callbackData = MakeSynchronizeData("aclrtSynchronizeStreamWithTimeout", stream, result);
-    callbackData.common.correlationId = frontier;
-    aclsan::AclsanCallbackDispatcher::DispatchSynchronizeEnd(callbackData);
+    DispatchStreamSync(
+        MakeSynchronizeData("aclrtSynchronizeStreamWithTimeout", stream, result), frontier, asyncWriteFrontier);
     return result;
 }
 
@@ -1693,7 +1764,19 @@ constexpr RuntimeHookBinding MakeRuntimeHookBinding(const char* hookName) noexce
 }
 
 // aclrtApiId + acl_tool_inject提供的注册aclrt的函数 + 我们实现的hook函数
-const std::array<RuntimeHookBinding, 20> RUNTIME_HOOK_BINDINGS = {{
+const std::array<RuntimeHookBinding, 25> RUNTIME_HOOK_BINDINGS = {{
+    MakeRuntimeHookBinding<ACL_RT_API_aclrtRecordEvent, acltoolRegisterAclrtRecordEventCallbacks, aclrtRecordEventHook>(
+        "aclrtRecordEvent"),
+    MakeRuntimeHookBinding<
+        ACL_RT_API_aclrtStreamWaitEvent, acltoolRegisterAclrtStreamWaitEventCallbacks, aclrtStreamWaitEventHook>(
+        "aclrtStreamWaitEvent"),
+    MakeRuntimeHookBinding<
+        ACL_RT_API_aclrtDestroyEvent, acltoolRegisterAclrtDestroyEventCallbacks, aclrtDestroyEventHook>(
+        "aclrtDestroyEvent"),
+    MakeRuntimeHookBinding<ACL_RT_API_aclrtResetEvent, acltoolRegisterAclrtResetEventCallbacks, aclrtResetEventHook>(
+        "aclrtResetEvent"),
+    MakeRuntimeHookBinding<ACL_RT_API_aclrtMemcpyAsync, acltoolRegisterAclrtMemcpyAsyncCallbacks, aclrtMemcpyAsyncHook>(
+        "aclrtMemcpyAsync"),
     MakeRuntimeHookBinding<ACL_RT_API_aclrtMemset, acltoolRegisterAclrtMemsetCallbacks, aclrtMemsetHook>("aclrtMemset"),
     MakeRuntimeHookBinding<ACL_RT_API_aclrtMemcpy, acltoolRegisterAclrtMemcpyCallbacks, aclrtMemcpyHook>("aclrtMemcpy"),
     MakeRuntimeHookBinding<

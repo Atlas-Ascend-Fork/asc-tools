@@ -63,6 +63,11 @@ constexpr const char* kRuntimeApiNames[ACL_RT_API_MAX] = {
     "aclrtResetDeviceForce",
     "aclrtLaunchKernelWithConfig",
     "aclrtSynchronizeDevice",
+    "aclrtMemcpyAsync",
+    "aclrtRecordEvent",
+    "aclrtStreamWaitEvent",
+    "aclrtDestroyEvent",
+    "aclrtResetEvent",
 };
 
 std::mutex g_initMutex;
@@ -328,6 +333,72 @@ extern "C" aclError aclrtMemsetHook(void* devPtr, size_t maxCount, int32_t value
     }
     const aclError result = callback(devPtr, maxCount, value, count);
     LogHookResult("aclrtMemset", id, result);
+    return result;
+}
+
+extern "C" aclError aclrtRecordEventHook(aclrtEvent event, aclrtStream stream)
+{
+    constexpr aclrtApiId id = ACL_RT_API_aclrtRecordEvent;
+    const auto callback = GetDispatchTarget<aclrtRecordEventFunc>(id);
+    if (callback == nullptr) {
+        LogMissingCallback("aclrtRecordEvent", id);
+        return ACL_ERROR_UNINITIALIZE;
+    }
+    const aclError result = callback(event, stream);
+    LogHookResult("aclrtRecordEvent", id, result);
+    return result;
+}
+
+extern "C" aclError aclrtStreamWaitEventHook(aclrtStream stream, aclrtEvent event)
+{
+    constexpr aclrtApiId id = ACL_RT_API_aclrtStreamWaitEvent;
+    const auto callback = GetDispatchTarget<aclrtStreamWaitEventFunc>(id);
+    if (callback == nullptr) {
+        LogMissingCallback("aclrtStreamWaitEvent", id);
+        return ACL_ERROR_UNINITIALIZE;
+    }
+    const aclError result = callback(stream, event);
+    LogHookResult("aclrtStreamWaitEvent", id, result);
+    return result;
+}
+
+extern "C" aclError aclrtDestroyEventHook(aclrtEvent event)
+{
+    constexpr aclrtApiId id = ACL_RT_API_aclrtDestroyEvent;
+    const auto callback = GetDispatchTarget<aclrtDestroyEventFunc>(id);
+    if (callback == nullptr) {
+        LogMissingCallback("aclrtDestroyEvent", id);
+        return ACL_ERROR_UNINITIALIZE;
+    }
+    const aclError result = callback(event);
+    LogHookResult("aclrtDestroyEvent", id, result);
+    return result;
+}
+
+extern "C" aclError aclrtResetEventHook(aclrtEvent event, aclrtStream stream)
+{
+    constexpr aclrtApiId id = ACL_RT_API_aclrtResetEvent;
+    const auto callback = GetDispatchTarget<aclrtResetEventFunc>(id);
+    if (callback == nullptr) {
+        LogMissingCallback("aclrtResetEvent", id);
+        return ACL_ERROR_UNINITIALIZE;
+    }
+    const aclError result = callback(event, stream);
+    LogHookResult("aclrtResetEvent", id, result);
+    return result;
+}
+
+extern "C" aclError aclrtMemcpyAsyncHook(
+    void* dst, size_t destMax, const void* src, size_t count, aclrtMemcpyKind kind, aclrtStream stream)
+{
+    constexpr aclrtApiId id = ACL_RT_API_aclrtMemcpyAsync;
+    const auto callback = GetDispatchTarget<aclrtMemcpyAsyncFunc>(id);
+    if (callback == nullptr) {
+        LogMissingCallback("aclrtMemcpyAsync", id);
+        return ACL_ERROR_UNINITIALIZE;
+    }
+    const aclError result = callback(dst, destMax, src, count, kind, stream);
+    LogHookResult("aclrtMemcpyAsync", id, result);
     return result;
 }
 
@@ -648,6 +719,11 @@ aclApiTable& GetAclApiTable()
             FunctionToAddress(&aclrtResetDeviceForceHook),
             FunctionToAddress(&aclrtLaunchKernelWithConfigHook),
             FunctionToAddress(&aclrtSynchronizeDeviceHook),
+            FunctionToAddress(&aclrtMemcpyAsyncHook),
+            FunctionToAddress(&aclrtRecordEventHook),
+            FunctionToAddress(&aclrtStreamWaitEventHook),
+            FunctionToAddress(&aclrtDestroyEventHook),
+            FunctionToAddress(&aclrtResetEventHook),
         },
         {},
         {},
@@ -844,6 +920,32 @@ extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtMallocAlign32Ca
 extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtFreeCallbacks(aclrtFreeFunc callback)
 {
     return RegisterCallback(ACL_RT_API_aclrtFree, FunctionToAddress(callback));
+}
+
+extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtRecordEventCallbacks(aclrtRecordEventFunc callback)
+{
+    return RegisterCallback(ACL_RT_API_aclrtRecordEvent, FunctionToAddress(callback));
+}
+
+extern "C" ACL_TOOL_INJECTION_EXPORT int32_t
+acltoolRegisterAclrtStreamWaitEventCallbacks(aclrtStreamWaitEventFunc callback)
+{
+    return RegisterCallback(ACL_RT_API_aclrtStreamWaitEvent, FunctionToAddress(callback));
+}
+
+extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtDestroyEventCallbacks(aclrtDestroyEventFunc callback)
+{
+    return RegisterCallback(ACL_RT_API_aclrtDestroyEvent, FunctionToAddress(callback));
+}
+
+extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtResetEventCallbacks(aclrtResetEventFunc callback)
+{
+    return RegisterCallback(ACL_RT_API_aclrtResetEvent, FunctionToAddress(callback));
+}
+
+extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtMemcpyAsyncCallbacks(aclrtMemcpyAsyncFunc callback)
+{
+    return RegisterCallback(ACL_RT_API_aclrtMemcpyAsync, FunctionToAddress(callback));
 }
 
 extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtMemcpyCallbacks(aclrtMemcpyFunc callback)

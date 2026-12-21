@@ -1031,7 +1031,7 @@ TEST(VfRacecheck, ManagedAnalysisKeepsSimtAndVfRecordsSeparate)
     ASSERT_EQ(launch.memory.size(), 2U);
     ASSERT_EQ(launch.vfs.size(), 1U);
     ASSERT_EQ(launch.simtMemory.size(), 1U);
-    EXPECT_EQ(launch.simtMemory.front().simt.threadX, 7U);
+    EXPECT_EQ(launch.simtMemory.Blocks().front().front().simt.threadX, 7U);
     h.End();
     EXPECT_TRUE(h.checker.AnalysisComplete()) << h.checker.Summary();
     EXPECT_FALSE(h.checker.HasErrors());

@@ -763,6 +763,9 @@ void Initcheck::ReplayMemoryBatch(
             ReplayLaunch(launchId, memory, sync, reports);
         }
     } catch (const std::bad_alloc&) {
+        if (!pendingReads_.empty()) {
+            RejectPendingRead();
+        }
         ++stats_.malformedEvents;
         ++replayFailures_["allocation_failure"];
         if (analysis_->Managed()) {
@@ -822,25 +825,175 @@ void Initcheck::CheckReplayEventBudget(
     }
 }
 
+bool Initcheck::IsCompletedReadOnly(uint64_t id) const
+{
+    if (!analysis_->Managed() || !analysis_->Complete() || analysis_->Closing().count(id) == 0) {
+        return false;
+    }
+    const auto& launch = analysis_->Get(id);
+    if (launch.ingressIncomplete || !launch.reasons.empty() || !launch.simtMemory.empty()) {
+        return false;
+    }
+    for (const auto& access : launch.memory) {
+        if (access.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_UNKNOWN) {
+            return false;
+        }
+        if (access.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_GM &&
+            NormalizeMemoryAccessMode(access.accessMode) != ACLSAN_DEVICE_MEMORY_ACCESS_READ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void Initcheck::ExpireVerdict(uint64_t id)
+{
+    if (pendingReads_.erase(id) == 0) {
+        return;
+    }
+    const std::string reason = "cross_stream_initialization_unknown";
+    MarkLaunchIncomplete(id, {reason});
+    launchUncertainty_[id] = " " + reason;
+    ++replayFailures_[reason];
+    ++stats_.malformedEvents;
+}
+
+void Initcheck::RejectPendingRead()
+{
+    while (!pendingReads_.empty()) {
+        ExpireVerdict(pendingReads_.begin()->first);
+    }
+}
+
+namespace {
+constexpr size_t maxReaders = 64;
+}
+
+void Initcheck::ResolveReader(uint64_t id, CheckerReportList& reports)
+{
+    using Relation = race::HappensBeforeGraph::Relation;
+    for (auto it = pendingReads_.begin(); it != pendingReads_.end();) {
+        const auto reader = it++;
+        auto& candidate = reader->second;
+        if (candidate.peers.erase(id) == 0 || !candidate.peers.empty()) {
+            continue;
+        }
+        // A launch submitted after the reader closed may still be unordered with it.
+        if (launchStreams_.size() > maxReaders) {
+            ExpireVerdict(reader->first);
+            continue;
+        }
+        bool unknown = false;
+        for (const auto& launch : launchStreams_) {
+            if (launch.first == id) {
+                continue;
+            }
+            const auto order = analysis_->CompareLaunches(reader->first, launch.first);
+            if (order == Relation::Unknown) {
+                unknown = true;
+                break;
+            }
+            if (order == Relation::Unordered) {
+                candidate.peers.insert(launch.first);
+            }
+        }
+        if (unknown) {
+            ExpireVerdict(reader->first);
+        } else if (candidate.peers.empty()) {
+            PublishReads(candidate.reports, reports);
+            pendingReads_.erase(reader);
+        }
+    }
+}
+
+bool Initcheck::RejectConflictingReads(uint64_t id)
+{
+    using Relation = race::HappensBeforeGraph::Relation;
+    const auto count = pendingReads_.size();
+    for (auto it = pendingReads_.begin(); it != pendingReads_.end();) {
+        const auto candidate = it++->first;
+        const auto order = analysis_->CompareLaunches(candidate, id);
+        if (order != Relation::Before && order != Relation::After) {
+            ExpireVerdict(candidate);
+        }
+    }
+    return count != pendingReads_.size();
+}
+
+RangeResult Initcheck::ClassifyRead(uint64_t id, uint32_t device, uint64_t address, uint64_t bytes)
+{
+    auto result = analysis_->Classify(id, {device, address, bytes});
+    const auto pending = pendingReads_.find(id);
+    if (pending != pendingReads_.end() && result.allocation) {
+        auto& read = pending->second;
+        read.device = device;
+        read.allocations.try_emplace(result.allocation->base, result.allocation->bytes);
+    }
+    return result;
+}
+
+void Initcheck::InvalidateAllocation(const AclsanResourceData& data, bool release)
+{
+    const auto address = reinterpret_cast<uintptr_t>(data.ptr);
+    for (auto it = pendingReads_.begin(); it != pendingReads_.end();) {
+        const auto& [id, read] = *it++;
+        if (read.device != data.deviceId) {
+            continue;
+        }
+        // Free identifies the allocation by base; a replacement may overlap either end.
+        const auto overlaps = [&](const auto& allocation) {
+            const auto& [base, bytes] = allocation;
+            if (release) {
+                return address == base;
+            }
+            return address < base ? base - address < data.bytes : address - base < bytes;
+        };
+        if (std::any_of(read.allocations.begin(), read.allocations.end(), overlaps)) {
+            ExpireVerdict(id);
+        }
+    }
+}
+
 void Initcheck::CheckReplayStreamOrder(
     uint64_t launchId, const std::vector<AclsanDeviceMemoryAccessData>& memory, std::set<std::string>& reasons)
 {
-    // A pending stream's traces may not have arrived yet. Without a stream
-    // dependency, neither completion order proves which kernel initialized GM.
+    if (pendingReads_.empty() && launchStreams_.size() <= 1U) {
+        return;
+    }
+    const bool reader = IsCompletedReadOnly(launchId);
+    if (!reader) {
+        if (RejectConflictingReads(launchId)) {
+            reasons.insert("cross_stream_initialization_unknown");
+        }
+    }
     const bool usesGm = std::any_of(
         memory.begin(), memory.end(), [](const auto& a) { return a.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_GM; });
     const auto currentLaunch = launchStreams_.find(launchId);
-    if (usesGm)
-        for (const auto& other : launchStreams_) {
-            if (other.first != launchId &&
-                (currentLaunch == launchStreams_.end() || other.second != currentLaunch->second) &&
-                (!analysis_->Managed() ||
-                 analysis_->CompareLaunches(other.first, launchId) == race::HappensBeforeGraph::Relation::Unordered ||
-                 analysis_->CompareLaunches(other.first, launchId) == race::HappensBeforeGraph::Relation::Unknown)) {
-                reasons.insert("cross_stream_initialization_unknown");
-                replayReasons_[other.first].insert("cross_stream_initialization_unknown");
-            }
+    if (!usesGm) {
+        return;
+    }
+    using Relation = race::HappensBeforeGraph::Relation;
+    // Bound both the candidate count and the number of peer edges per candidate.
+    std::set<uint64_t> peers;
+    for (const auto& [id, stream] : launchStreams_) {
+        if (id == launchId || (currentLaunch != launchStreams_.end() && stream == currentLaunch->second)) {
+            continue;
         }
+        const auto order = analysis_->Managed() ? analysis_->CompareLaunches(id, launchId) : Relation::Unknown;
+        if (order == Relation::Before || order == Relation::After) {
+            continue;
+        }
+        if (order == Relation::Unordered && reader && reasons.empty() && launchStreams_.size() <= maxReaders &&
+            pendingReads_.size() < maxReaders) {
+            peers.insert(id);
+            continue;
+        }
+        reasons.insert("cross_stream_initialization_unknown");
+        replayReasons_[id].insert("cross_stream_initialization_unknown");
+    }
+    if (reasons.empty() && !peers.empty()) {
+        pendingReads_[launchId].peers = std::move(peers);
+    }
 }
 
 std::optional<uint32_t> Initcheck::CheckReplayDevice(
@@ -906,6 +1059,14 @@ bool IsOrderUncertainty(const std::string& reason)
     return reason == "unordered_initialization" || reason == "ambiguous_cross_core_notification_order" ||
            reason == "cross_stream_initialization_unknown" || reason == "physical_block_order_unknown";
 }
+
+bool OnlyPeerOrderUncertain(const std::set<std::string>& reasons, size_t degradedInstructions)
+{
+    return degradedInstructions == 0 && reasons.count("cross_stream_initialization_unknown") != 0 &&
+           std::all_of(reasons.begin(), reasons.end(), [](const auto& reason) {
+               return reason == "cross_stream_initialization_unknown" || reason == "prior_initialization_state_unknown";
+           });
+}
 } // namespace
 
 std::string Initcheck::TakeLaunchUncertainty(uint64_t launchId)
@@ -926,6 +1087,16 @@ void Initcheck::FinishReplayLaunch(
             evidence.initializationSourcesVisited, evidence.initializationSourcesPruned);
     }
     if (analysis_->Managed() && (!reasons.empty() || degradedInstructions != 0)) {
+        // Uncertainty about a read-only peer's own inputs does not make it a possible GM writer.
+        if (OnlyPeerOrderUncertain(reasons, degradedInstructions) && !VerdictPending(launchId) &&
+            IsCompletedReadOnly(launchId)) {
+            ResolveReader(launchId, reports);
+        } else {
+            if (VerdictPending(launchId)) {
+                staged.clear();
+            }
+            (void)RejectConflictingReads(launchId);
+        }
         MarkLaunchIncomplete(launchId, reasons);
         if (degradedInstructions != 0) {
             MarkLaunchIncomplete(launchId, {"degraded_instruction"});
@@ -947,6 +1118,25 @@ void Initcheck::FinishReplayLaunch(
                 uncertainDevices_.insert(a.header.deviceId);
         return;
     }
+    ResolveReader(launchId, reports);
+    if (VerdictPending(launchId)) {
+        constexpr size_t maxReportBytesPerReader = 1024U * 1024U;
+        if (staged.capacity() > maxReportBytesPerReader / sizeof(NpuCheckInitcheckReport)) {
+            ExpireVerdict(launchId);
+        } else {
+            pendingReads_.at(launchId).reports = std::move(staged);
+        }
+        return;
+    }
+    PublishReads(staged, reports);
+    if (degradedInstructions != 0) {
+        degradedInstructions_ += degradedInstructions;
+        replayFailures_["invalid_memory_operation"] += degradedInstructions;
+    }
+}
+
+void Initcheck::PublishReads(std::vector<NpuCheckInitcheckReport>& staged, CheckerReportList& reports)
+{
     for (auto& report : staged) {
         if (report.common.severity == ReportSeverity::WARNING) {
             ++stats_.warnings;
@@ -954,10 +1144,6 @@ void Initcheck::FinishReplayLaunch(
             ++stats_.errors;
         }
         reports.emplace_back(std::move(report));
-    }
-    if (degradedInstructions != 0) {
-        degradedInstructions_ += degradedInstructions;
-        replayFailures_["invalid_memory_operation"] += degradedInstructions;
     }
 }
 
@@ -1301,6 +1487,14 @@ void ApplyReplayPadding(
     }
 }
 
+void MarkAtomicReadGroup(InitCheckResult& result, MemoryAnalysis::AtomicReadGroup group)
+{
+    if (group == MemoryAnalysis::AtomicReadGroup::Representative) {
+        for (auto& report : result.reports) {
+            report.unorderedAtomicGroup = true;
+        }
+    }
+}
 } // namespace
 
 bool Initcheck::StageReplayReports(
@@ -1402,7 +1596,7 @@ void Initcheck::ReplayLaunch(
             MemoryInitcheck::RangeClassifier classifier;
             if (analysis_->Managed())
                 classifier = [this, launchId, device](uint64_t address, uint64_t bytes) {
-                    return analysis_->Classify(launchId, {*device, address, bytes});
+                    return ClassifyRead(launchId, *device, address, bytes);
                 };
             // The graph validates the full instruction before replay groups its operands by storage.
             std::vector<AclsanDeviceMemoryAccessData> selectedOperands;
@@ -1411,10 +1605,7 @@ void Initcheck::ReplayLaunch(
             auto result = memoryInitcheck_.CheckInstruction(
                 key, storageOperands, initialized, false,
                 space != ACLSAN_DEVICE_MEMORY_SPACE_GM || analysis_->Managed(), classifier);
-            if (atomicGroup == MemoryAnalysis::AtomicReadGroup::Representative) {
-                for (auto& report : result.reports)
-                    report.unorderedAtomicGroup = true;
-            }
+            MarkAtomicReadGroup(result, atomicGroup);
             if (!StageReplayReports(result, instructionReportsBegin, staged, reasons, instructionDegraded)) {
                 break;
             }
@@ -1572,6 +1763,8 @@ const std::vector<CallbackSpec>& Initcheck::GetSubscribedID() const
         {ACLSAN_CB_DOMAIN_RESOURCE, ACLSAN_CBID_RESOURCE_MEMORY_FREE},
         {ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_WRITE_END},
         {ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_TRANSFER_END},
+        {ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_ASYNC_WRITE},
+        {ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_EVENT},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SYNC},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_PIPE_BARRIER},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_STATE},
@@ -1625,8 +1818,10 @@ void Initcheck::OnAllocation(const AclsanResourceData& data)
     if (data.memorySpace != ACLSAN_MEMORY_SPACE_DEVICE || data.common.result != 0) {
         return;
     }
-    if (analysis_->Managed())
+    if (analysis_->Managed()) {
+        InvalidateAllocation(data, false);
         return;
+    }
     (void)memoryInitcheck_.RegisterAllocation(
         {data.deviceId, 0}, data.resourceId, reinterpret_cast<uint64_t>(data.ptr), data.bytes);
 }
@@ -1636,8 +1831,10 @@ void Initcheck::OnFree(const AclsanResourceData& data)
     if (data.memorySpace != ACLSAN_MEMORY_SPACE_DEVICE || data.common.result != 0) {
         return;
     }
-    if (analysis_->Managed())
+    if (analysis_->Managed()) {
+        InvalidateAllocation(data, true);
         return;
+    }
     (void)memoryInitcheck_.ReleaseAllocation({data.deviceId, 0}, data.resourceId, reinterpret_cast<uint64_t>(data.ptr));
 }
 
@@ -1872,7 +2069,7 @@ bool Initcheck::OnCallback(
     if (domain == ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION) {
         return OnOperatorExecution(*static_cast<const AclsanOperatorExecutionData*>(data), reports);
     }
-    if (domain == ACLSAN_CB_DOMAIN_SYNCHRONIZE)
+    if (domain == ACLSAN_CB_DOMAIN_SYNCHRONIZE && cbid == ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END)
         OnSynchronization(*static_cast<const AclsanSynchronizeData*>(data));
     return true;
 }
@@ -1881,6 +2078,9 @@ InitcheckStats Initcheck::Stats() const { return stats_; }
 
 void Initcheck::Finalize([[maybe_unused]] CheckerReportList& reports)
 {
+    if (!pendingReads_.empty()) {
+        RejectPendingRead();
+    }
     if (!pendingLaunchStreams_.empty() || !pendingMemoryAccesses_.empty())
         memoryInvalid_ = true;
 }
@@ -1912,10 +2112,11 @@ bool Initcheck::HasErrors() const { return stats_.errors != 0; }
 
 bool Initcheck::AnalysisComplete() const
 {
-    return pendingLaunchStreams_.empty() && pendingMemoryAccesses_.empty() && pendingSyncEvents_.empty() &&
-           unitFlagRegisters_.empty() && vfCompletions_.empty() && localBarriers_.empty() && replayReasons_.empty() &&
-           replayFailures_.empty() && stats_.malformedEvents == 0 && stats_.failedLaunches == 0 &&
-           stats_.failedSynchronizations == 0 && stats_.failedHostWrites == 0 && !memoryInvalid_;
+    return pendingReads_.empty() && pendingLaunchStreams_.empty() && pendingMemoryAccesses_.empty() &&
+           pendingSyncEvents_.empty() && unitFlagRegisters_.empty() && vfCompletions_.empty() &&
+           localBarriers_.empty() && replayReasons_.empty() && replayFailures_.empty() && stats_.malformedEvents == 0 &&
+           stats_.failedLaunches == 0 && stats_.failedSynchronizations == 0 && stats_.failedHostWrites == 0 &&
+           !memoryInvalid_;
 }
 
 std::string Initcheck::Summary() const

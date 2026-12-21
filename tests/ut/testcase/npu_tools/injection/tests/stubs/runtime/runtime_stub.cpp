@@ -26,7 +26,7 @@
 
 namespace {
 
-constexpr std::size_t kRuntimeApiCount = 36;
+constexpr std::size_t kRuntimeApiCount = 41;
 constexpr std::size_t kSocNameCapacity = 64;
 constexpr char kDefaultSocName[] = "Ascend950PR_9599";
 
@@ -284,7 +284,21 @@ struct RuntimeEntry {
     aclrtApiFunc current;
 };
 
+aclError RealAclrtRecordEvent(aclrtEvent, aclrtStream) { return ACL_SUCCESS; }
+aclError RealAclrtStreamWaitEvent(aclrtStream, aclrtEvent) { return ACL_SUCCESS; }
+aclError RealAclrtDestroyEvent(aclrtEvent) { return ACL_SUCCESS; }
+aclError RealAclrtResetEvent(aclrtEvent, aclrtStream) { return ACL_SUCCESS; }
+
+aclError RealAclrtMemcpyAsync(
+    void* dst, std::size_t destMax, const void* src, std::size_t count, aclrtMemcpyKind kind, aclrtStream stream);
+
 std::array<RuntimeEntry, kRuntimeApiCount> g_runtimeEntries = {{
+    {"aclrtRecordEvent", ToGenericFunction(&RealAclrtRecordEvent), ToGenericFunction(&RealAclrtRecordEvent)},
+    {"aclrtStreamWaitEvent", ToGenericFunction(&RealAclrtStreamWaitEvent),
+     ToGenericFunction(&RealAclrtStreamWaitEvent)},
+    {"aclrtDestroyEvent", ToGenericFunction(&RealAclrtDestroyEvent), ToGenericFunction(&RealAclrtDestroyEvent)},
+    {"aclrtResetEvent", ToGenericFunction(&RealAclrtResetEvent), ToGenericFunction(&RealAclrtResetEvent)},
+    {"aclrtMemcpyAsync", ToGenericFunction(&RealAclrtMemcpyAsync), ToGenericFunction(&RealAclrtMemcpyAsync)},
     {"aclrtLaunchKernelWithHostArgs", ToGenericFunction(&RealAclrtLaunchKernelWithHostArgs),
      ToGenericFunction(&RealAclrtLaunchKernelWithHostArgs)},
     {"aclrtMemcpy", ToGenericFunction(&RealAclrtMemcpy), ToGenericFunction(&RealAclrtMemcpy)},
@@ -387,6 +401,24 @@ aclError CallCurrent(const char* name, Args... args)
         }
     }
     return current == nullptr ? ACL_ERROR_UNINITIALIZE : current(args...);
+}
+
+aclError RealAclrtMemcpyAsync(
+    void* dst, std::size_t destMax, const void* src, std::size_t count, aclrtMemcpyKind kind, aclrtStream stream)
+{
+    if (stream == nullptr) {
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    // Trace copies bypass application hooks but still use the configured transfer backend.
+    decltype(&RealAclrtMemcpy) copy = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_runtimeMutex);
+        const auto* entry = FindEntry("aclrtMemcpy");
+        if (entry != nullptr) {
+            copy = reinterpret_cast<decltype(copy)>(entry->origin);
+        }
+    }
+    return copy == nullptr ? ACL_ERROR_UNINITIALIZE : copy(dst, destMax, src, count, kind);
 }
 
 } // namespace
@@ -660,11 +692,7 @@ extern "C" aclError aclrtSetCurrentContext(aclrtContext context)
 extern "C" aclError aclrtMemcpyAsync(
     void* dst, std::size_t destMax, const void* src, std::size_t count, aclrtMemcpyKind kind, aclrtStream stream)
 {
-    if (stream == nullptr) {
-        return ACL_ERROR_INVALID_PARAM;
-    }
-    return CallCurrent<aclError (*)(void*, std::size_t, const void*, std::size_t, aclrtMemcpyKind)>(
-        "aclrtMemcpy", dst, destMax, src, count, kind);
+    return CallCurrent<decltype(&RealAclrtMemcpyAsync)>("aclrtMemcpyAsync", dst, destMax, src, count, kind, stream);
 }
 #endif
 

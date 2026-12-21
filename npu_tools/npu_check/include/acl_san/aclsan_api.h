@@ -92,8 +92,9 @@ typedef enum AclsanCallbackIdResource {
 } AclsanCallbackIdResource;
 
 typedef enum AclsanCallbackIdSynchronize {
-    ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END = 1, // 需要用到
+    ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END = 1,
     ACLSAN_CBID_SYNCHRONIZE_DEVICE_SYNC_END = 2,
+    ACLSAN_CBID_SYNCHRONIZE_EVENT = 3,
     ACLSAN_CBID_SYNCHRONIZE_INVALID = 0x7fffffff
 } AclsanCallbackIdSynchronize;
 
@@ -111,6 +112,7 @@ typedef enum AclsanCallbackIdDeviceInstruction {
 typedef enum AclsanCallbackIdMemory {
     ACLSAN_CBID_MEMORY_WRITE_END = 1,
     ACLSAN_CBID_MEMORY_TRANSFER_END = 2,
+    ACLSAN_CBID_MEMORY_ASYNC_WRITE = 3,
     ACLSAN_CBID_MEMORY_INVALID = 0x7fffffff
 } AclsanCallbackIdMemory;
 

@@ -94,6 +94,7 @@ struct CallbackKey {
 // 记录每组 domain + callback id 需要开启 Hook 的 Runtime API。
 const std::map<CallbackKey, std::vector<aclrtApiId>> CALLBACK_ROUTES = {
     {{ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_TRANSFER_END}, {ACL_RT_API_aclrtMemcpy}},
+    {{ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_ASYNC_WRITE}, {ACL_RT_API_aclrtMemcpyAsync}},
     {{ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_WRITE_END}, {ACL_RT_API_aclrtMemset, ACL_RT_API_aclrtMemcpy}},
     {{ACLSAN_CB_DOMAIN_RESOURCE, ACLSAN_CBID_RESOURCE_MEMORY_ALLOC},
      {ACL_RT_API_aclrtMalloc, ACL_RT_API_aclrtMallocAlign32, ACL_RT_API_aclrtMallocWithCfg}},
@@ -131,6 +132,9 @@ const std::map<CallbackKey, std::vector<aclrtApiId>> CALLBACK_ROUTES = {
       ACL_RT_API_aclrtLaunchKernelWithHostArgs, ACL_RT_API_aclrtLaunchKernelWithArgsArray,
       ACL_RT_API_aclrtSynchronizeStream, ACL_RT_API_aclrtSynchronizeStreamWithTimeout, ACL_RT_API_aclrtGetFuncBySymbol,
       ACL_RT_API_aclrtBinaryUnLoad, ACL_RT_API_aclrtResetDevice, ACL_RT_API_aclrtBinaryLoadFromFile}},
+    {{ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_EVENT},
+     {ACL_RT_API_aclrtRecordEvent, ACL_RT_API_aclrtStreamWaitEvent, ACL_RT_API_aclrtDestroyEvent,
+      ACL_RT_API_aclrtResetEvent}},
     {{ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END},
      {ACL_RT_API_aclrtSynchronizeStream, ACL_RT_API_aclrtSynchronizeStreamWithTimeout,
       ACL_RT_API_aclrtSynchronizeDevice}},
@@ -209,14 +213,15 @@ bool AclsanSubscriber::IsValidCallbackId(AclsanCallbackDomain domain, AclsanCall
 {
     switch (domain) {
         case ACLSAN_CB_DOMAIN_MEMORY:
-            return callbackId == ACLSAN_CBID_MEMORY_WRITE_END || callbackId == ACLSAN_CBID_MEMORY_TRANSFER_END;
+            return callbackId == ACLSAN_CBID_MEMORY_WRITE_END || callbackId == ACLSAN_CBID_MEMORY_TRANSFER_END ||
+                   callbackId == ACLSAN_CBID_MEMORY_ASYNC_WRITE;
         case ACLSAN_CB_DOMAIN_RESOURCE:
             return callbackId >= ACLSAN_CBID_RESOURCE_MEMORY_ALLOC && callbackId <= ACLSAN_CBID_RESOURCE_MEMORY_FREE;
         case ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION:
             return (callbackId >= ACLSAN_CBID_DEVICE_MEMORY_ACCESS && callbackId <= ACLSAN_CBID_DEVICE_VF) ||
                    callbackId == ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS;
         case ACLSAN_CB_DOMAIN_SYNCHRONIZE:
-            return callbackId == ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END;
+            return callbackId == ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END || callbackId == ACLSAN_CBID_SYNCHRONIZE_EVENT;
         case ACLSAN_CB_DOMAIN_LAUNCH:
             return callbackId == ACLSAN_CBID_LAUNCH_KERNEL || callbackId == ACLSAN_CBID_LAUNCH_KERNEL_BEFORE;
         case ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION:

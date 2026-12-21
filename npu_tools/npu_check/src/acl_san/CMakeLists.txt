@@ -217,6 +217,10 @@ add_library(acl_san SHARED
 )
 
 target_compile_features(acl_san PUBLIC cxx_std_17)
+# The root clears default Release flags. Optimize host trace collection and dispatch.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(acl_san PRIVATE "$<$<CONFIG:Release>:-O2>")
+endif()
 target_include_directories(acl_san
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>

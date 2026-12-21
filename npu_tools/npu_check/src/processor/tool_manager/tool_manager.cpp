@@ -238,6 +238,7 @@ void ToolManager::FinalizeCheckers()
                 ++frameworkErrors_;
             }
         }
+        ReleasePendingVerdict(completions);
         StoreReportsLocked(finalReports);
         PublishLaunchReportsLocked(completions);
     }
@@ -463,8 +464,11 @@ void ToolManager::QueueSynchronization(const void* cbdata) noexcept
             synchronizationLost_.store(true);
             return;
         }
-        auto data = *static_cast<const AclsanSynchronizeData*>(cbdata);
-        data.common.apiName = nullptr;
+        AclsanStreamSyncData data{*static_cast<const AclsanSynchronizeData*>(cbdata), 0};
+        if (common.size >= sizeof(data)) {
+            data.asyncWriteFrontier = static_cast<const AclsanStreamSyncData*>(cbdata)->asyncWriteFrontier;
+        }
+        data.sync.common.apiName = nullptr;
         std::lock_guard<std::mutex> lock(synchronizationMutex_);
         if (synchronizations_.size() >= MAX_DEFERRED_SYNCHRONIZATIONS) {
             synchronizationLost_.store(true);
@@ -474,6 +478,33 @@ void ToolManager::QueueSynchronization(const void* cbdata) noexcept
     } catch (...) {
         synchronizationLost_.store(true);
     }
+}
+
+void ToolManager::WaitForVerdicts(std::unique_lock<std::mutex>& lock, const AclsanSynchronizeData& sync, bool reset)
+{
+    const auto covered = [&sync, reset](const auto& item) {
+        return reset ? item.second.deviceId == sync.common.correlationId - 1 :
+                       item.first <= sync.common.correlationId && item.second.stream == sync.stream;
+    };
+    // Peer completion may require future application work. Never wait indefinitely for its evidence.
+    constexpr auto evidenceTimeout = std::chrono::milliseconds(1000);
+    if (launchAnalysisFinished_.wait_for(lock, evidenceTimeout, [&] {
+            return std::none_of(pendingVerdicts_.begin(), pendingVerdicts_.end(), covered);
+        })) {
+        return;
+    }
+    for (const auto& item : pendingVerdicts_) {
+        if (covered(item)) {
+            ASCTOOL_WARNING("verdict timeout: launch=%llu", static_cast<unsigned long long>(item.first));
+            for (auto& checker : checkers_) {
+                checker->ExpireVerdict(item.first);
+            }
+        }
+    }
+    std::vector<LaunchCompletion> ready;
+    ReleasePendingVerdict(ready);
+    PublishLaunchReportsLocked(ready);
+    launchAnalysisFinished_.notify_all();
 }
 
 void ToolManager::WaitForSynchronizationAnalysis(const void* cbdata)
@@ -497,6 +528,7 @@ void ToolManager::WaitForSynchronizationAnalysis(const void* cbdata)
             return event.deviceId == sync.common.correlationId - 1;
         });
     });
+    WaitForVerdicts(lock, sync, reset);
     uint64_t ticket = 0;
     bool failed = false;
     const auto end = reset ? completedLaunches_.end() : completedLaunches_.upper_bound(common.correlationId);
@@ -530,12 +562,12 @@ void ToolManager::DrainSynchronizations(CheckerReportList& reports)
         ASCTOOL_ERROR("stream synchronization observation was lost");
     }
     for (const auto& sync : pending) {
-        if (!memoryAnalysis_->RecordSynchronization(sync.data, sync.thread)) {
+        if (!memoryAnalysis_->RecordSynchronization(sync.data.sync, sync.thread)) {
             ++malformedCallbacks_;
             continue;
         }
         NotifyCheckersLocked(
-            ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END, &sync.data, reports);
+            ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END, &sync.data.sync, reports);
     }
 }
 
@@ -559,30 +591,57 @@ void ToolManager::CompleteOperatorLocked(
         if (!failures.empty()) {
             completion.checkerFailures = std::move(failures.mapped());
         }
-        for (size_t index = 0; index < checkers_.size(); ++index) {
-            const auto tool = configure_.tools[index];
-            const auto reportTool = ipc::ToReportTool(tool);
-            const bool checkerIncomplete = checkers_[index]->TakeLaunchIncomplete(event.launchId) ||
-                                           completion.checkerFailures.count(reportTool) != 0;
-            const bool complete = !ingressIncomplete && event.common.result == ACL_SUCCESS &&
-                                  event.flags == ACLSAN_OPERATOR_EXECUTION_FLAG_NONE && !checkerIncomplete;
-            if (checkerIncomplete && completion.failureReason.empty()) {
-                completion.checkerFailures.emplace(reportTool, "checker_analysis_incomplete");
-            }
-            completion.checks.emplace(reportTool, complete);
-            if (tool == ipc::ToolId::INITCHECK) {
-                completion.initcheckUncertainty = checkers_[index]->TakeLaunchUncertainty(event.launchId);
-            }
-            if (checkerIncomplete) {
-                auto reasons = checkers_[index]->TakeLaunchReasons(event.launchId);
-                const auto failure = completion.checkerFailures.find(reportTool);
-                if (failure != completion.checkerFailures.end() && failure->second != "checker_analysis_incomplete") {
-                    reasons.insert(failure->second);
-                }
-                completion.reasons.emplace(reportTool, std::move(reasons));
-            }
+        ReleasePendingVerdict(completions);
+        CollectVerdicts(completion);
+        if (completion.checks.size() < checkers_.size()) {
+            pendingVerdicts_.emplace(event.launchId, std::move(completion));
+            return;
         }
         completions.push_back(std::move(completion));
+    }
+}
+
+void ToolManager::ReleasePendingVerdict(std::vector<LaunchCompletion>& completions)
+{
+    for (auto it = pendingVerdicts_.begin(); it != pendingVerdicts_.end();) {
+        CollectVerdicts(it->second);
+        if (it->second.checks.size() < checkers_.size()) {
+            ++it;
+            continue;
+        }
+        completions.push_back(std::move(it->second));
+        it = pendingVerdicts_.erase(it);
+    }
+}
+
+void ToolManager::CollectVerdicts(LaunchCompletion& completion)
+{
+    // Snapshot each ready checker in its own completion callback, even when Initcheck needs a peer.
+    for (size_t index = 0; index < checkers_.size(); ++index) {
+        const auto tool = configure_.tools[index];
+        const auto reportTool = ipc::ToReportTool(tool);
+        auto& checker = *checkers_[index];
+        if (completion.checks.count(reportTool) != 0 || checker.VerdictPending(completion.id)) {
+            continue;
+        }
+        const bool incomplete =
+            checker.TakeLaunchIncomplete(completion.id) || completion.checkerFailures.count(reportTool) != 0;
+        completion.checks.emplace(reportTool, completion.failureReason.empty() && !incomplete);
+        if (tool == ipc::ToolId::INITCHECK) {
+            completion.initcheckUncertainty = checker.TakeLaunchUncertainty(completion.id);
+        }
+        if (!incomplete) {
+            continue;
+        }
+        if (completion.failureReason.empty()) {
+            completion.checkerFailures.emplace(reportTool, "checker_analysis_incomplete");
+        }
+        auto reasons = checker.TakeLaunchReasons(completion.id);
+        const auto failure = completion.checkerFailures.find(reportTool);
+        if (failure != completion.checkerFailures.end() && failure->second != "checker_analysis_incomplete") {
+            reasons.insert(failure->second);
+        }
+        completion.reasons.emplace(reportTool, std::move(reasons));
     }
 }
 
@@ -865,9 +924,10 @@ void ToolManager::OnCallback(AclsanCallbackDomain domain, AclsanCallbackId cbid,
         }
     }
     DrainOperatorExecutions(reports, completions);
+    ReleasePendingVerdict(completions);
     StoreReportsLocked(reports);
     PublishLaunchReportsLocked(completions);
-    if (domain == ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION) {
+    if (domain == ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION || !completions.empty()) {
         launchAnalysisFinished_.notify_all();
     }
 }

@@ -242,6 +242,54 @@ TEST(UnifiedMemoryTest, HostSubmissionDoesNotOrderDifferentStreamsButSyncDoes)
     EXPECT_EQ(s.analysis->CompareLaunches(3, 4), race::HappensBeforeGraph::Relation::Before);
     EXPECT_EQ(s.analysis->CompareLaunches(2, 4), race::HappensBeforeGraph::Relation::Before);
 }
+TEST(UnifiedMemoryTest, AsyncH2DOrdersOnlyTheSubmittingStreamUntilSync)
+{
+    Session s;
+    s.Allocate();
+    auto* stream = reinterpret_cast<void*>(1);
+    AclsanMemoryAsyncWriteData copy{};
+    copy.common = {ACLSAN_API_VERSION, sizeof(copy), "aclrtMemcpyAsync", 0, 1};
+    copy.stream = stream;
+    copy.destination = reinterpret_cast<void*>(0x10000);
+    copy.bytes = 32;
+    s.Send(ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_ASYNC_WRITE, copy);
+    s.Launch(1, stream);
+    s.Launch(2);
+    std::set<std::string> reasons;
+    EXPECT_EQ(s.analysis->InitializationsBefore(1, 0, {{0x10000, 0x10040}}, reasons).size(), 1U);
+    EXPECT_TRUE(reasons.empty());
+    EXPECT_TRUE(s.analysis->InitializationsBefore(2, 0, {{0x10000, 0x10020}}, reasons).empty());
+    EXPECT_EQ(reasons.count("unordered_initialization"), 1U);
+}
+
+TEST(UnifiedMemoryTest, AsyncH2DSyncCoversOnlySuccessfulSubmissionsAtEntry)
+{
+    Session s;
+    s.Allocate();
+    auto* stream = reinterpret_cast<void*>(1);
+    AclsanMemoryAsyncWriteData copy{};
+    copy.stream = stream;
+    copy.bytes = 32;
+    for (uint64_t i = 1; i <= 3; ++i) {
+        copy.common = {ACLSAN_API_VERSION, sizeof(copy), "aclrtMemcpyAsync", i == 2 ? 1 : 0, i};
+        copy.destination = reinterpret_cast<void*>(0x10000 + (i - 1) * 32);
+        s.Send(ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_ASYNC_WRITE, copy);
+    }
+    AclsanStreamSyncData sync{};
+    sync.sync.common = {ACLSAN_API_VERSION, sizeof(sync), "aclrtSynchronizeStream", 0, 0};
+    sync.sync.stream = stream;
+    sync.asyncWriteFrontier = 2;
+    s.Send(ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END, sync);
+    s.Launch(1);
+    std::set<std::string> reasons;
+    const auto initialized = s.analysis->InitializationsBefore(1, 0, {{0x10000, 0x10040}}, reasons);
+    ASSERT_EQ(initialized.size(), 1U);
+    EXPECT_EQ(initialized.front().end, 0x10020U);
+    EXPECT_TRUE(reasons.empty());
+    EXPECT_TRUE(s.analysis->InitializationsBefore(1, 0, {{0x10040, 0x10060}}, reasons).empty());
+    EXPECT_EQ(reasons.count("unordered_initialization"), 1U);
+}
+
 TEST(UnifiedMemoryTest, HostWriteBeforeLaunchEstablishesInitialization)
 {
     Session s;
@@ -300,6 +348,222 @@ TEST(UnifiedMemoryTest, SerializationOfCallbacksDoesNotOrderDifferentHostThreads
     independent.join();
     EXPECT_EQ(s.analysis->CompareLaunches(1, 2), race::HappensBeforeGraph::Relation::Unordered);
 }
+TEST(UnifiedMemoryTest, ConcurrentReadersUseOnlyPriorHostWrites)
+{
+    Session s;
+    auto* a = reinterpret_cast<void*>(1);
+    auto* b = reinterpret_cast<void*>(2);
+    s.Allocate();
+    s.Transfer(ACLSAN_MEMORY_TRANSFER_HOST_TO_DEVICE, 0, 0x10000, 64);
+    s.Transfer(ACLSAN_MEMORY_TRANSFER_DEVICE_TO_HOST, 0x10040, 0, 64);
+    s.Launch(1, a);
+    s.Launch(2, b);
+    s.Memory(
+        2, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000, 128);
+    s.Sync(b);
+    EXPECT_TRUE(s.initialization.VerdictPending(2));
+    EXPECT_TRUE(s.reports.empty());
+    s.Memory(
+        1, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000, 128);
+    s.Sync(a);
+    ASSERT_EQ(s.reports.size(), 2U);
+    for (const auto& report : s.reports) {
+        const auto& read = std::get<NpuCheckInitcheckReport>(report);
+        EXPECT_EQ(read.uninitBytes, 64U);
+        EXPECT_EQ(read.firstUninitAddress, 0x10040U);
+    }
+    EXPECT_TRUE(s.initialization.AnalysisComplete());
+}
+
+TEST(UnifiedMemoryTest, HostWriteAfterReaderSyncDoesNotRepairPendingRead)
+{
+    Session s;
+    auto* a = reinterpret_cast<void*>(1);
+    auto* b = reinterpret_cast<void*>(2);
+    s.Allocate();
+    s.Allocate(0x20000, 2);
+    s.Transfer(ACLSAN_MEMORY_TRANSFER_HOST_TO_DEVICE, 0, 0x20000, 128);
+    s.Launch(1, a);
+    s.Launch(2, b);
+    s.Memory(
+        1, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000, 128);
+    s.Sync(a);
+    ASSERT_TRUE(s.initialization.VerdictPending(1));
+    s.Transfer(ACLSAN_MEMORY_TRANSFER_HOST_TO_DEVICE, 0, 0x10000, 128);
+    s.Memory(
+        2, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x20000, 128);
+    s.Sync(b);
+    ASSERT_EQ(s.reports.size(), 1U);
+    EXPECT_EQ(std::get<NpuCheckInitcheckReport>(s.reports.front()).uninitBytes, 128U);
+    s.Launch(3, a);
+    s.Memory(
+        3, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000, 128);
+    s.Sync(a);
+    EXPECT_EQ(s.reports.size(), 1U);
+    EXPECT_TRUE(s.initialization.AnalysisComplete());
+}
+
+TEST(UnifiedMemoryTest, EventWaitSnapshotsOnlyTheRecordedGeneration)
+{
+    using Relation = race::HappensBeforeGraph::Relation;
+    Session s;
+    auto* source = reinterpret_cast<void*>(1);
+    auto* target = reinterpret_cast<void*>(2);
+    auto* other = reinterpret_cast<void*>(3);
+    const auto send = [&](void* stream, AclsanEventAction action, int result = 0) {
+        AclsanEventData data{};
+        data.common = {ACLSAN_API_VERSION, sizeof(data), nullptr, result, 0};
+        data.stream = stream;
+        data.event = reinterpret_cast<void*>(4);
+        data.action = action;
+        s.Send(ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_EVENT, data);
+    };
+    s.Launch(1, source);
+    send(source, ACLSAN_EVENT_RECORD);
+    send(target, ACLSAN_EVENT_WAIT);
+    s.Launch(2, source);
+    send(source, ACLSAN_EVENT_RECORD);
+    s.Launch(3, target);
+    EXPECT_EQ(s.analysis->CompareLaunches(1, 3), Relation::Before);
+    EXPECT_EQ(s.analysis->CompareLaunches(2, 3), Relation::Unordered);
+    send(target, ACLSAN_EVENT_WAIT, 1);
+    s.Launch(4, target);
+    EXPECT_EQ(s.analysis->CompareLaunches(2, 4), Relation::Unordered);
+    send(target, ACLSAN_EVENT_WAIT);
+    s.Launch(5, target);
+    EXPECT_EQ(s.analysis->CompareLaunches(2, 5), Relation::Before);
+    send(source, ACLSAN_EVENT_INVALIDATE);
+    send(other, ACLSAN_EVENT_WAIT);
+    s.Launch(6, other);
+    EXPECT_EQ(s.analysis->CompareLaunches(1, 6), Relation::Unordered);
+}
+
+TEST(UnifiedMemoryTest, ConcurrentReadersReleaseEachVerdictOnce)
+{
+    Session s;
+    s.Allocate();
+    for (uint64_t id = 1; id <= 3; ++id) {
+        s.Launch(id, reinterpret_cast<void*>(id));
+        s.Memory(
+            id, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000,
+            128);
+    }
+    s.Sync(reinterpret_cast<void*>(2));
+    s.Sync(reinterpret_cast<void*>(1));
+    EXPECT_TRUE(s.initialization.VerdictPending(2));
+    EXPECT_TRUE(s.initialization.VerdictPending(1));
+    EXPECT_TRUE(s.reports.empty());
+    s.Sync(reinterpret_cast<void*>(3));
+    EXPECT_EQ(s.reports.size(), 3U);
+    EXPECT_TRUE(s.initialization.AnalysisComplete());
+}
+
+TEST(UnifiedMemoryTest, LocalOnlyPeerReleasesPendingRead)
+{
+    Session s;
+    auto* peer = reinterpret_cast<void*>(1);
+    s.Allocate();
+    s.Launch(1);
+    s.Launch(2, peer);
+    s.Memory(
+        1, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000, 128);
+    s.Sync();
+    ASSERT_TRUE(s.initialization.VerdictPending(1));
+    s.Memory(2, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_UB, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, 0, 128);
+    s.Sync(peer);
+    EXPECT_FALSE(s.initialization.VerdictPending(1));
+    EXPECT_EQ(s.reports.size(), 1U);
+    EXPECT_TRUE(s.initialization.AnalysisComplete());
+}
+
+TEST(UnifiedMemoryTest, UnrelatedAllocationPreservesPendingRead)
+{
+    Session s;
+    auto* peer = reinterpret_cast<void*>(1);
+    s.Allocate();
+    s.Launch(1);
+    s.Launch(2, peer);
+    s.Memory(
+        1, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000, 128);
+    s.Sync();
+    ASSERT_TRUE(s.initialization.VerdictPending(1));
+    s.Allocate(0x11000, 2);
+    ASSERT_TRUE(s.initialization.VerdictPending(1));
+    s.Memory(
+        2, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000, 128);
+    s.Sync(peer);
+    EXPECT_EQ(s.reports.size(), 2U);
+    EXPECT_TRUE(s.initialization.AnalysisComplete());
+}
+
+TEST(UnifiedMemoryTest, FreeOfReadAllocationInvalidatesPendingRead)
+{
+    Session s;
+    s.Allocate();
+    s.Launch(1);
+    s.Launch(2, reinterpret_cast<void*>(1));
+    s.Memory(
+        1, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10080, 128);
+    s.Sync();
+    ASSERT_TRUE(s.initialization.VerdictPending(1));
+    AclsanResourceData release{};
+    release.common = {ACLSAN_API_VERSION, sizeof(release), "aclrtFree", 0, 0};
+    release.memorySpace = ACLSAN_MEMORY_SPACE_DEVICE;
+    release.resourceId = 1;
+    release.ptr = reinterpret_cast<void*>(0x10000);
+    s.Send(ACLSAN_CB_DOMAIN_RESOURCE, ACLSAN_CBID_RESOURCE_MEMORY_FREE, release);
+    EXPECT_FALSE(s.initialization.VerdictPending(1));
+    EXPECT_TRUE(s.initialization.TakeLaunchIncomplete(1));
+    EXPECT_TRUE(s.reports.empty());
+}
+
+TEST(UnifiedMemoryTest, LatePeerWriteRejectsPendingRead)
+{
+    Session s;
+    auto* a = reinterpret_cast<void*>(1);
+    auto* b = reinterpret_cast<void*>(2);
+    s.Allocate();
+    s.Launch(1, a);
+    s.Launch(2, b);
+    s.Memory(
+        1, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000, 128);
+    s.Sync(a);
+    ASSERT_TRUE(s.initialization.VerdictPending(1));
+    s.Memory(
+        2, 1, ACLSAN_DEVICE_PIPE_MTE3, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE, 0x10000, 128);
+    s.Sync(b);
+    EXPECT_TRUE(s.initialization.TakeLaunchIncomplete(1));
+    EXPECT_TRUE(s.initialization.TakeLaunchIncomplete(2));
+    EXPECT_EQ(s.initialization.Stats().errors, 0U);
+    EXPECT_FALSE(s.initialization.AnalysisComplete());
+}
+
+TEST(UnifiedMemoryTest, UnconfirmedPeerDoesNotPublishCandidateOnFinalizeOrExpiry)
+{
+    for (bool expire : {false, true}) {
+        Session s;
+        auto* a = reinterpret_cast<void*>(1);
+        auto* b = reinterpret_cast<void*>(2);
+        s.Allocate();
+        s.Launch(1, a);
+        s.Launch(2, b);
+        s.Memory(
+            1, 1, ACLSAN_DEVICE_PIPE_MTE2, ACLSAN_DEVICE_MEMORY_SPACE_GM, ACLSAN_DEVICE_MEMORY_ACCESS_READ, 0x10000,
+            128);
+        s.Sync(a);
+        ASSERT_TRUE(s.initialization.VerdictPending(1));
+        if (expire) {
+            s.initialization.ExpireVerdict(1);
+        } else {
+            s.initialization.Finalize(s.reports);
+        }
+        EXPECT_FALSE(s.initialization.VerdictPending(1));
+        EXPECT_TRUE(s.initialization.TakeLaunchIncomplete(1));
+        EXPECT_FALSE(s.initialization.AnalysisComplete());
+        EXPECT_TRUE(s.reports.empty());
+    }
+}
+
 TEST(UnifiedMemoryTest, LaterHostWriteCannotInitializeEarlierKernelRead)
 {
     Session s;

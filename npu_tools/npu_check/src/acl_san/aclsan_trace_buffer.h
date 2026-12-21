@@ -78,7 +78,12 @@ private:
 
 bool InitializeTraceBuffer(
     std::vector<uint8_t>& buffer, uint32_t physicalCoreSlotCount, uint32_t blockCount, uint64_t launchId,
-    std::string& error, bool enableSimt = false, bool onlineSimt = false);
+    std::string& error, bool enableSimt = false, bool onlineSimt = false, bool prefixOnly = false);
+
+bool ValidateSimtSnapshotHeader(const AclsanSimtTraceHeader& header) noexcept;
+bool AppendCompletedSimtCores(
+    const uint8_t* data, size_t bytes, uint32_t firstCore, const AclsanTraceBufferHeader& trace, uint32_t deviceId,
+    SimtTraceParseResult& result);
 
 SimtTraceParseResult ParseSimtTraceBuffer(
     const uint8_t* buffer, size_t bytes, uint32_t physicalCoreSlotCount, uint32_t blockCount, uint64_t launchId,

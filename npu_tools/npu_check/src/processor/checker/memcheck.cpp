@@ -707,7 +707,9 @@ void Memcheck::CollectLaunch(uint64_t launchId, std::vector<NpuCheckMemcheckRepo
         }
     };
     check(shared.memory);
-    check(shared.simtMemory);
+    for (const auto& block : shared.simtMemory.Blocks()) {
+        check(block);
+    }
 }
 
 std::vector<NpuCheckMemcheckReport> Memcheck::CollectCompletedLaunch(uint64_t launchId)

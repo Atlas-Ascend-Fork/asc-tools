@@ -88,6 +88,10 @@ private:
     void CompleteOperatorLocked(
         const AclsanOperatorExecutionData& event, CheckerReportList& reports,
         std::vector<LaunchCompletion>& completions);
+    void CollectVerdicts(LaunchCompletion& completion);
+    void ReleasePendingVerdict(std::vector<LaunchCompletion>& completions);
+    std::map<uint64_t, LaunchCompletion> pendingVerdicts_;
+    void WaitForVerdicts(std::unique_lock<std::mutex>& lock, const AclsanSynchronizeData& sync, bool reset);
     void DrainOperatorExecutions(CheckerReportList& reports, std::vector<LaunchCompletion>& completions);
     bool DeferOperatorCompletionLocked(AclsanCallbackDomain domain, AclsanCallbackId cbid, const void* cbdata);
     void FinalizeCheckers();
@@ -127,7 +131,7 @@ private:
     mutable std::mutex stateMutex_;
     std::condition_variable launchAnalysisFinished_;
     struct DeferredSynchronization {
-        AclsanSynchronizeData data;
+        AclsanStreamSyncData data;
         std::thread::id thread;
     };
     std::mutex synchronizationMutex_;

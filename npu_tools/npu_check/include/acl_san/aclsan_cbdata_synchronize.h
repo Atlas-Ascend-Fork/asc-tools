@@ -20,4 +20,26 @@ typedef struct AclsanSynchronizeData {
     void* stream; // 对应aclrtStream
 } AclsanSynchronizeData;
 
+// Stream sync callbacks with common.size >= sizeof(AclsanStreamSyncData) include
+// the async write sequence sampled before entering Runtime. Only the synchronized stream
+// is covered on success. The launch correlationId retains its original meaning.
+typedef struct AclsanStreamSyncData {
+    AclsanSynchronizeData sync;
+    uint64_t asyncWriteFrontier;
+} AclsanStreamSyncData;
+
+// Stream dependencies are submitted asynchronously. Invalidation covers reset and destruction.
+typedef enum AclsanEventAction {
+    ACLSAN_EVENT_RECORD = 1,
+    ACLSAN_EVENT_WAIT = 2,
+    ACLSAN_EVENT_INVALIDATE = 3
+} AclsanEventAction;
+
+typedef struct AclsanEventData {
+    AclsanCallbackCommonData common;
+    void* stream;
+    void* event;
+    AclsanEventAction action;
+} AclsanEventData;
+
 #endif // NPU_TOOLS_NPU_CHECK_INCLUDE_ACL_SAN_ACLSAN_CBDATA_SYNCHRONIZE_H

@@ -48,9 +48,19 @@ void AclsanCallbackDispatcher::DispatchMemoryTransfer(const AclsanMemoryTransfer
     Dispatch(ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_TRANSFER_END, &data, data.common.apiName);
 }
 
+void AclsanCallbackDispatcher::DispatchMemoryAsyncWrite(const AclsanMemoryAsyncWriteData& data) noexcept
+{
+    Dispatch(ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_ASYNC_WRITE, &data, data.common.apiName);
+}
+
 void AclsanCallbackDispatcher::DispatchMemoryWrite(const AclsanMemoryWriteData& cbData) noexcept
 {
     Dispatch(ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_WRITE_END, &cbData, cbData.common.apiName);
+}
+
+void AclsanCallbackDispatcher::DispatchEvent(const AclsanEventData& data) noexcept
+{
+    Dispatch(ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_EVENT, &data, data.common.apiName);
 }
 
 void AclsanCallbackDispatcher::DispatchSynchronizeEnd(const AclsanSynchronizeData& cbData) noexcept

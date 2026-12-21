@@ -421,7 +421,7 @@ void TestSynchronizeStreamCallbackData()
     assert(g_callbackCapture.calls == 1);
     assert(g_callbackCapture.domain == ACLSAN_CB_DOMAIN_SYNCHRONIZE);
     assert(g_callbackCapture.callbackId == ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END);
-    CheckCommonData(g_callbackCapture.synchronize.common, sizeof(AclsanSynchronizeData), "aclrtSynchronizeStream");
+    CheckCommonData(g_callbackCapture.synchronize.common, sizeof(AclsanStreamSyncData), "aclrtSynchronizeStream");
     assert(g_callbackCapture.synchronize.stream == stream);
 }
 
@@ -438,7 +438,7 @@ void TestSynchronizeStreamWithTimeoutCallbackData()
     assert(g_callbackCapture.domain == ACLSAN_CB_DOMAIN_SYNCHRONIZE);
     assert(g_callbackCapture.callbackId == ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END);
     CheckCommonData(
-        g_callbackCapture.synchronize.common, sizeof(AclsanSynchronizeData), "aclrtSynchronizeStreamWithTimeout");
+        g_callbackCapture.synchronize.common, sizeof(AclsanStreamSyncData), "aclrtSynchronizeStreamWithTimeout");
     assert(g_callbackCapture.synchronize.stream == stream);
 }
 
