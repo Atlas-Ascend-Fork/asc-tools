@@ -696,8 +696,11 @@ bool AppendReportText(const ipc::Frame& frame, OutputSink& output, std::string& 
         output.Detail("UDS payload failed: " + error);
         return false;
     }
-    if (message.size() > std::min(text.max_size(), ipc::MAX_RESULT_BYTES) - text.size()) {
-        output.Detail("result exceeds the maximum report size");
+    const size_t limit = std::min(text.max_size(), ipc::MAX_RESULT_BYTES);
+    if (message.size() > limit - text.size()) {
+        output.Detail(
+            "result exceeds the maximum report size (bytes): accumulated=" + std::to_string(text.size()) +
+            ", incoming=" + std::to_string(message.size()) + ", limit=" + std::to_string(limit));
         return false;
     }
     text.append(message);
@@ -719,8 +722,12 @@ void MergeCommonLaunch(ipc::LaunchReport& common, ipc::LaunchReport launch)
 
 bool AppendLaunchReport(const ipc::Frame& frame, OutputSink& output, ReceivedReport& received)
 {
-    if (frame.payload.size() > received.pendingLaunch.max_size() - received.pendingLaunch.size()) {
-        output.Detail("launch report exceeds the maximum report size");
+    const size_t limit = received.pendingLaunch.max_size();
+    if (frame.payload.size() > limit - received.pendingLaunch.size()) {
+        output.Detail(
+            "launch report exceeds the maximum report size (bytes): accumulated=" +
+            std::to_string(received.pendingLaunch.size()) + ", incoming=" + std::to_string(frame.payload.size()) +
+            ", limit=" + std::to_string(limit));
         return false;
     }
     received.pendingLaunch.append(frame.payload.begin(), frame.payload.end());

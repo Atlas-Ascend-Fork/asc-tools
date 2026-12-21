@@ -377,7 +377,7 @@ AclsanStatus AclsanSubscriber::Subscribe(
         callbacksClosed_ = false;
         *subscriber = activeHandle_;
     }
-    ASCTOOL_INFO("aclsanSubscribe succeed");
+    ASCTOOL_INFO("aclsanSubscribe succeeded");
     return ACLSAN_STATUS_SUCCESS;
 }
 
@@ -465,7 +465,7 @@ AclsanStatus AclsanSubscriber::Unsubscribe(AclsanSubscriberHandle subscriber) no
     requiredHooks_.clear();
     LogConfigurationState("aclsanUnsubscribe", "after-reset");
     if (status == ACLSAN_STATUS_SUCCESS) {
-        ASCTOOL_INFO("aclsanUnsubscribe succeed");
+        ASCTOOL_INFO("aclsanUnsubscribe succeeded");
     }
     return status;
 }
@@ -477,7 +477,10 @@ AclsanStatus AclsanSubscriber::EnableDomain(
         return ACLSAN_STATUS_ERROR_INVALID_PARAMETER;
     }
     if (!IsValidCallbackDomain(domain)) {
-        ASCTOOL_ERROR("aclsanEnableDomain: invalid domain=%u", static_cast<uint32_t>(domain));
+        ASCTOOL_ERROR(
+            "aclsanEnableDomain: invalid domain=%u, expected one of ACLSAN_CB_DOMAIN_{RESOURCE, "
+            "DEVICE_INSTRUCTION, SYNCHRONIZE, LAUNCH, MEMORY, OPERATOR_EXECUTION}",
+            static_cast<uint32_t>(domain));
         return ACLSAN_STATUS_ERROR_INVALID_PARAMETER;
     }
 

@@ -339,7 +339,10 @@ int32_t CurrentTraceDeviceId() noexcept
     if (status != ACL_SUCCESS || deviceId < 0) {
         static std::atomic<bool> warned{false};
         if (!warned.exchange(true)) {
-            ASCTOOL_WARNING("acl_san trace: binary registry device is unknown (getDevice result=%d)", status);
+            ASCTOOL_WARNING(
+                "acl_san trace: binary registry device is unknown (getDevice=%s, status=%d, deviceId=%d, "
+                "expected status=ACL_SUCCESS and deviceId>=0)",
+                getDevice == nullptr ? "unavailable" : "called", status, deviceId);
         }
         return device_runtime::DeviceBinaryRegistry::UNKNOWN_DEVICE;
     }
@@ -3884,6 +3887,7 @@ TraceCollectionResult CollectTraceStream(aclrtStream stream, bool executionCompl
         ASCTOOL_ERROR("acl_san trace: collection reentered from a trace callback");
         return collection;
     }
+    const char* phase = "snapshot pending traces";
     try {
         const auto getContext = reinterpret_cast<GetContextFunction>(dlsym(RTLD_DEFAULT, "aclrtGetCurrentContext"));
         aclrtContext context = nullptr;
@@ -3897,6 +3901,7 @@ TraceCollectionResult CollectTraceStream(aclrtStream stream, bool executionCompl
             std::lock_guard<std::mutex> lock(state.mutex);
             work = state.pending;
         }
+        phase = "collect pending traces";
         for (const auto& pending : work) {
             if (pending->context != context || pending->launchId > frontier) {
                 continue;
@@ -3936,7 +3941,9 @@ TraceCollectionResult CollectTraceStream(aclrtStream stream, bool executionCompl
         }
     } catch (...) {
         TraceIntegrityMark(0, 0, true);
-        ASCTOOL_ERROR("acl_san trace: collection failed");
+        ASCTOOL_ERROR(
+            "acl_san trace: collection failed (phase=%s, frontier=%llu, executionComplete=%d)", phase,
+            static_cast<unsigned long long>(frontier), static_cast<int>(executionComplete));
     }
     StopTraceWorkerIfIdle();
     return collection;
@@ -3982,6 +3989,7 @@ void CollectTraceAfterExecutionException(aclrtStream stream, uint64_t frontier) 
     if (traceDispatchActive || frontier == 0U) {
         return;
     }
+    const char* phase = "mark pending traces";
     try {
         const auto getContext = reinterpret_cast<GetContextFunction>(dlsym(RTLD_DEFAULT, "aclrtGetCurrentContext"));
         aclrtContext context = nullptr;
@@ -3989,6 +3997,7 @@ void CollectTraceAfterExecutionException(aclrtStream stream, uint64_t frontier) 
             return;
         }
         const auto work = MarkExceptionTraces(context, stream, frontier);
+        phase = "wait for traces to settle";
         auto& state = State();
         const auto deadline = std::chrono::steady_clock::now() + TRACE_EXCEPTION_WAIT_LIMIT;
         while (!std::all_of(work.begin(), work.end(), ExceptionTraceSettled)) {
@@ -4005,7 +4014,9 @@ void CollectTraceAfterExecutionException(aclrtStream stream, uint64_t frontier) 
         }
     } catch (...) {
         TraceIntegrityMark(0, 0, true);
-        ASCTOOL_ERROR("acl_san trace: exception trace collection failed");
+        ASCTOOL_ERROR(
+            "acl_san trace: exception trace collection failed (phase=%s, frontier=%llu)", phase,
+            static_cast<unsigned long long>(frontier));
     }
 }
 
