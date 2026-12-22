@@ -674,13 +674,34 @@ def load_baseline_digest(user_directory, target):
     return None
 
 
+def verify_baseline_state_writable(user_directory):
+    if not user_directory.is_dir():
+        return
+    path = baseline_state_path(user_directory)
+    if path.parent.is_symlink():
+        return
+    if path.parent.exists() and not path.parent.is_dir():
+        raise OSError(f"Baseline state parent is not a directory: {path.parent}")
+    if path.is_symlink():
+        return
+    if path.exists() and not path.is_file():
+        raise OSError(f"Baseline state path is not a regular file: {path}")
+    probe_dir = path.parent if path.parent.is_dir() else user_directory
+    if not os.access(probe_dir, os.W_OK | os.X_OK):
+        raise PermissionError(f"Baseline state directory is not writable: {probe_dir}")
+
+
 def save_baseline_digest(user_directory, target, digest):
     if not user_directory.is_dir():
         return
     path = baseline_state_path(user_directory)
     if path.parent.is_symlink() or path.is_symlink():
         return
+    if path.parent.exists() and not path.parent.is_dir():
+        raise OSError(f"Baseline state parent is not a directory: {path.parent}")
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and not path.is_file():
+        raise OSError(f"Baseline state path is not a regular file: {path}")
     data = {"installs": {}}
     if path.is_file():
         try:
@@ -820,7 +841,7 @@ def write_config(path, knowledge, platform, *, relative_root):
     kept = [line for line in lines if not any(re.match(rf"^\s*(?:export\s+)?{key}=", line) for key in updates)]
     content = "\n".join([*kept, *(f"{key}={shlex.quote(value)}" for key, value in updates.items())]) + "\n"
     if previous == content.encode():
-        return
+        return False
     descriptor, temporary = tempfile.mkstemp(prefix=".knowledge-env-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
@@ -831,6 +852,28 @@ def write_config(path, knowledge, platform, *, relative_root):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+    return True
+
+
+def restore_config(path, previous, mode):
+    try:
+        if previous is None:
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=".knowledge-env-", dir=path.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(previous)
+            if mode is not None:
+                os.chmod(temporary, mode)
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    except OSError as exc:
+        print(f"Warning: failed to restore configuration {path}: {exc}", file=sys.stderr)
 
 
 def inspect_skill_conflict(root_guard, target, *, source, force, offline, baseline_digest):
@@ -874,7 +917,7 @@ def inspect_link_conflict(root_guard, target, source, *, force):
     return target
 
 
-def copy_pure_skill(source, target):
+def copy_pure_skill(source, target, *, backup_path=None):
     validate_source_package(source)
     package_digest(source)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -901,7 +944,7 @@ def copy_pure_skill(source, target):
                 shutil.copytree(src_item, dst_item, symlinks=True, ignore=ignore_fn)
         validate_package(staged)
         digest = package_digest(staged)
-        backup = Path(tmp) / "previous"
+        backup = backup_path if backup_path is not None else Path(tmp) / "previous"
         had_existing = target.exists() or target.is_symlink()
         if had_existing:
             target.rename(backup)
@@ -913,38 +956,39 @@ def copy_pure_skill(source, target):
                     shutil.rmtree(target)
                 else:
                     target.unlink()
-            if backup.exists() or backup.is_symlink():
+            if had_existing and (backup.exists() or backup.is_symlink()):
                 backup.rename(target)
             raise
         return digest
 
 
-def create_symlink_atomic(target, source, *, relative):
+def create_symlink_atomic(target, source, *, relative, backup_path=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     source_path = source.parent.resolve() / source.name
     link_value = os.path.relpath(source_path, target.parent.resolve()) if relative else str(source_path)
     if target.is_symlink():
         try:
             if target.resolve() == source.resolve() and os.readlink(target) == link_value:
-                return None
+                return False, None, None
         except OSError:
             pass
     previous_link = os.readlink(target) if target.is_symlink() else None
     with tempfile.TemporaryDirectory(prefix=".skill-link-", dir=target.parent) as tmp:
         staged = Path(tmp) / target.name
         staged.symlink_to(link_value, target_is_directory=True)
-        backup = Path(tmp) / "previous"
-        moved_dir = False
-        if target.exists() and not target.is_symlink() and target.is_dir():
+        backup = backup_path if backup_path is not None else Path(tmp) / "previous"
+        moved_existing = False
+        if target.exists() and not target.is_symlink():
             target.rename(backup)
-            moved_dir = True
+            moved_existing = True
         try:
             os.replace(staged, target)
         except BaseException:
-            if moved_dir and backup.exists() and not target.exists():
+            if moved_existing and (backup.exists() or backup.is_symlink()) and not (target.exists() or target.is_symlink()):
                 backup.rename(target)
             raise
-    return previous_link
+    saved_backup = backup if (moved_existing and backup_path is not None) else None
+    return True, previous_link, saved_backup
 
 
 def display_path(path, *, project_root=None, user_directory=None):
@@ -1284,6 +1328,8 @@ def main():
     auto_update_knowledge = knowledge is not None and managed_knowledge and not args.offline
     if (need_remote_skill or auto_update_knowledge) and not shutil.which("git"):
         raise ValueError("Git is required to fetch repositories.")
+    if skill_action in ("install", "replace"):
+        verify_baseline_state_writable(user_directory)
 
     # Step 1: Prepare cannbot-knowledge (auto-clone or fast-forward update when online).
     if knowledge is not None:
@@ -1338,72 +1384,144 @@ def main():
         run([sys.executable, str(query), "--knowledge-root", str(knowledge), "discover"], cwd=project_root or user_directory)
 
     # Step 2: Fetch (if remote) and install pure tool-runtime-debug into primary_dir.
+    tx_dirs = []
+    preserved_tx_dirs = set()
+
+    def stage_tx_backup(target, prefix):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tx_dir = Path(tempfile.mkdtemp(prefix=prefix, dir=target.parent))
+        tx_dirs.append(tx_dir)
+        return tx_dir / "previous"
+
+    def remove_tree_best_effort(path):
+        def on_error(func, failed_path, _exc_info):
+            try:
+                os.chmod(failed_path, 0o700)
+                parent = os.path.dirname(failed_path)
+                if parent:
+                    os.chmod(parent, 0o700)
+                func(failed_path)
+            except OSError:
+                pass
+
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, onerror=on_error)
+        elif path.exists() or path.is_symlink():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
     created_links = []
-    skill_installed_newly = False
+    skill_mutated = False
+    had_previous_skill = False
+    skill_backup = None
     installed_digest = None
+    config_mutated = False
+    previous_config = None
+    previous_config_mode = None
     try:
-        if skill_action in ("in_place", "keep"):
-            pass
-        elif local_package is not None:
-            installed_digest = copy_pure_skill(local_package, primary_skill_target)
-            skill_installed_newly = skill_action == "install"
-        elif need_remote_skill:
-            with tempfile.TemporaryDirectory(prefix=f".{SKILL}-fetch-") as tmp:
-                checkout = Path(tmp) / "checkout"
-                action_word = "Updating" if primary_skill_target.exists() else "Fetching"
-                run_with_progress(
-                    [
-                        "git", "clone", "--depth", "1", "--single-branch", "--branch", args.ref,
-                        "--filter=blob:none", "--no-checkout", "--", args.repository, str(checkout),
-                    ],
-                    f"{action_word} {SKILL}",
-                )
-                run(["git", "-C", str(checkout), "sparse-checkout", "set", "--no-cone", f"/{skill_path.as_posix()}/"])
-                run(["git", "-C", str(checkout), "checkout", args.ref])
-                downloaded = checkout / str(skill_path)
-                if downloaded.is_symlink() or not downloaded.resolve().is_relative_to(checkout.resolve()):
-                    raise ValueError("Downloaded Skill path escapes the repository or is a symlink.")
-                validate_source_package(downloaded)
-                installed_digest = copy_pure_skill(downloaded, primary_skill_target)
-                skill_installed_newly = skill_action == "install"
+        try:
+            if skill_action in ("in_place", "keep"):
+                pass
+            elif local_package is not None:
+                skill_backup = stage_tx_backup(primary_skill_target, f".{SKILL}-tx-")
+                installed_digest = copy_pure_skill(local_package, primary_skill_target, backup_path=skill_backup)
+                skill_mutated = True
+                had_previous_skill = skill_backup.exists() or skill_backup.is_symlink()
+            elif need_remote_skill:
+                with tempfile.TemporaryDirectory(prefix=f".{SKILL}-fetch-") as tmp:
+                    checkout = Path(tmp) / "checkout"
+                    action_word = "Updating" if primary_skill_target.exists() else "Fetching"
+                    run_with_progress(
+                        [
+                            "git", "clone", "--depth", "1", "--single-branch", "--branch", args.ref,
+                            "--filter=blob:none", "--no-checkout", "--", args.repository, str(checkout),
+                        ],
+                        f"{action_word} {SKILL}",
+                    )
+                    run(["git", "-C", str(checkout), "sparse-checkout", "set", "--no-cone", f"/{skill_path.as_posix()}/"])
+                    run(["git", "-C", str(checkout), "checkout", args.ref])
+                    downloaded = checkout / str(skill_path)
+                    if downloaded.is_symlink() or not downloaded.resolve().is_relative_to(checkout.resolve()):
+                        raise ValueError("Downloaded Skill path escapes the repository or is a symlink.")
+                    validate_source_package(downloaded)
+                    skill_backup = stage_tx_backup(primary_skill_target, f".{SKILL}-tx-")
+                    installed_digest = copy_pure_skill(downloaded, primary_skill_target, backup_path=skill_backup)
+                    skill_mutated = True
+                    had_previous_skill = skill_backup.exists() or skill_backup.is_symlink()
 
-        # Step 3: Symlink the 3 knowledge query skills into primary_dir.
-        for target, source in primary_query_links:
-            use_rel = scope == "project" and knowledge is not None and knowledge.is_relative_to(project_root)
-            previous = create_symlink_atomic(target, source, relative=use_rel)
-            created_links.append((target, source, previous))
+            # Step 3: Symlink the 3 knowledge query skills into primary_dir.
+            for target, source in primary_query_links:
+                use_rel = scope == "project" and knowledge is not None and knowledge.is_relative_to(project_root)
+                link_backup = stage_tx_backup(target, ".skill-link-tx-") if (target.exists() and not target.is_symlink()) else None
+                changed, previous, saved_backup = create_symlink_atomic(target, source, relative=use_rel, backup_path=link_backup)
+                if changed:
+                    created_links.append((target, source, previous, saved_backup))
 
-        # Step 4: Create Claude Code adapter symlinks when both .agents/skills and claude are selected.
-        if claude_dir is not None:
-            use_rel = scope == "project" or (claude_dir.parent == primary_dir.parent)
-            for target, source in claude_links:
-                previous = create_symlink_atomic(target, source, relative=use_rel)
-                created_links.append((target, source, previous))
+            # Step 4: Create Claude Code adapter symlinks when both .agents/skills and claude are selected.
+            if claude_dir is not None:
+                use_rel = scope == "project" or (claude_dir.parent == primary_dir.parent)
+                for target, source in claude_links:
+                    link_backup = stage_tx_backup(target, ".skill-link-tx-") if (target.exists() and not target.is_symlink()) else None
+                    changed, previous, saved_backup = create_symlink_atomic(target, source, relative=use_rel, backup_path=link_backup)
+                    if changed:
+                        created_links.append((target, source, previous, saved_backup))
 
-        # Step 5: Write .cannbot/knowledge.env (project or global).
-        if knowledge is not None and config_path is not None:
-            if scope == "project":
-                within_root(project_root, config_path)
-            if config_path.is_symlink() or (config_path.exists() and not config_path.is_file()):
-                raise ValueError("Knowledge configuration path changed during preparation; configuration was not written.")
-            rel_root = scope == "project" and knowledge.is_relative_to(project_root)
-            write_config(config_path, knowledge, args.platform, relative_root=rel_root)
-    except BaseException:
-        for target, source, previous in reversed(created_links):
-            if target.is_symlink():
+            # Step 5: Write .cannbot/knowledge.env (project or global).
+            if knowledge is not None and config_path is not None:
+                if scope == "project":
+                    within_root(project_root, config_path)
+                if config_path.is_symlink() or (config_path.exists() and not config_path.is_file()):
+                    raise ValueError("Knowledge configuration path changed during preparation; configuration was not written.")
+                if config_path.is_file() and not config_path.is_symlink():
+                    previous_config = config_path.read_bytes()
+                    previous_config_mode = config_path.stat().st_mode & 0o777
+                rel_root = scope == "project" and knowledge.is_relative_to(project_root)
+                config_mutated = write_config(config_path, knowledge, args.platform, relative_root=rel_root)
+
+            # Step 6: Persist managed baseline digest within the same rollback transaction.
+            if installed_digest is not None:
+                save_baseline_digest(user_directory, primary_skill_target, installed_digest)
+        except BaseException:
+            if config_mutated and config_path is not None:
+                restore_config(config_path, previous_config, previous_config_mode)
+            for target, source, previous, saved_backup in reversed(created_links):
+                if target.is_symlink():
+                    try:
+                        if target.resolve() == source.resolve():
+                            target.unlink()
+                            if saved_backup is not None and (saved_backup.exists() or saved_backup.is_symlink()):
+                                saved_backup.rename(target)
+                            elif previous is not None:
+                                target.symlink_to(previous, target_is_directory=True)
+                    except OSError as exc:
+                        if saved_backup is not None and (saved_backup.exists() or saved_backup.is_symlink()):
+                            preserved_tx_dirs.add(saved_backup.parent)
+                            print(
+                                f"Warning: failed to restore {target}; backup preserved at {saved_backup}: {exc}",
+                                file=sys.stderr,
+                            )
+            if skill_mutated and skill_backup is not None:
+                discard_path = skill_backup.parent / "failed-new"
                 try:
-                    if target.resolve() == source.resolve():
-                        target.unlink()
-                        if previous is not None:
-                            target.symlink_to(previous, target_is_directory=True)
-                except OSError:
-                    pass
-        if skill_installed_newly and primary_skill_target.is_dir() and not primary_skill_target.is_symlink():
-            shutil.rmtree(primary_skill_target, ignore_errors=True)
-        raise
-
-    if installed_digest is not None:
-        save_baseline_digest(user_directory, primary_skill_target, installed_digest)
+                    if primary_skill_target.exists() or primary_skill_target.is_symlink():
+                        primary_skill_target.rename(discard_path)
+                    if had_previous_skill and (skill_backup.exists() or skill_backup.is_symlink()):
+                        skill_backup.rename(primary_skill_target)
+                except OSError as exc:
+                    if had_previous_skill and (skill_backup.exists() or skill_backup.is_symlink()):
+                        preserved_tx_dirs.add(skill_backup.parent)
+                        print(
+                            f"Warning: failed to restore {primary_skill_target}; previous Skill backup preserved at {skill_backup}: {exc}",
+                            file=sys.stderr,
+                        )
+            raise
+    finally:
+        for tx_dir in reversed(tx_dirs):
+            if tx_dir in preserved_tx_dirs:
+                continue
+            remove_tree_best_effort(tx_dir)
 
     st = Style(color_enabled(sys.stdout))
 

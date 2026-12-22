@@ -10,10 +10,12 @@
 import os
 import pty
 import select
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+import pytest
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = SKILL_ROOT / "scripts" / "install.sh"
@@ -201,6 +203,357 @@ def test_conflict_protection_and_force_overwrite(tmp_path):
     )
     assert forced.returncode == 0, forced.stderr
     assert "local edit" not in skill_md.read_text(encoding="utf-8")
+
+
+def _load_installer_namespace():
+    text = INSTALLER.read_text(encoding="utf-8")
+    body = text.split("<<'PY'\n", 1)[1].rsplit("\ntry:\n    main()\n", 1)[0]
+    namespace = {"__name__": "__main__", "__file__": str(INSTALLER)}
+    exec(compile(body, str(INSTALLER), "exec"), namespace)
+    return namespace
+
+
+def test_baseline_state_preflight_blocks_partial_install_and_allows_retry(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    kb = tmp_path / "mock_kb"
+    _make_mock_knowledge(kb)
+
+    blocking_state = home / ".cannbot" / ".runtime-install-state.json"
+    blocking_state.mkdir(parents=True)
+
+    failed = _run_installer(
+        [
+            "--project",
+            str(proj),
+            "--clients",
+            "all",
+            "--knowledge-root",
+            str(kb),
+            "--offline",
+        ],
+        cwd=tmp_path,
+        home=home,
+    )
+    assert failed.returncode != 0
+    assert not (proj / ".agents" / "skills" / "tool-runtime-debug").exists()
+    assert not (proj / ".claude").exists()
+    assert not (proj / ".cannbot" / "knowledge.env").exists()
+
+    blocking_state.rmdir()
+    retried = _run_installer(
+        [
+            "--project",
+            str(proj),
+            "--clients",
+            "all",
+            "--knowledge-root",
+            str(kb),
+            "--offline",
+        ],
+        cwd=tmp_path,
+        home=home,
+    )
+    assert retried.returncode == 0, retried.stderr + retried.stdout
+    _assert_pure_skill(proj / ".agents" / "skills" / "tool-runtime-debug")
+
+    if os.geteuid() != 0:
+        home_ro = tmp_path / "home_ro"
+        state_dir = home_ro / ".cannbot"
+        state_dir.mkdir(parents=True)
+        proj_ro = tmp_path / "proj_ro"
+        proj_ro.mkdir()
+        state_dir.chmod(0o500)
+        try:
+            denied = _run_installer(
+                ["--project", str(proj_ro), "--without-knowledge"],
+                cwd=tmp_path,
+                home=home_ro,
+            )
+            assert denied.returncode != 0
+            assert not (proj_ro / ".agents" / "skills" / "tool-runtime-debug").exists()
+        finally:
+            state_dir.chmod(0o700)
+
+        recovered = _run_installer(
+            ["--project", str(proj_ro), "--without-knowledge"],
+            cwd=tmp_path,
+            home=home_ro,
+        )
+        assert recovered.returncode == 0, recovered.stderr + recovered.stdout
+        _assert_pure_skill(proj_ro / ".agents" / "skills" / "tool-runtime-debug")
+
+
+def test_baseline_state_save_failure_rolls_back_fresh_install(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    kb = tmp_path / "mock_kb"
+    _make_mock_knowledge(kb)
+
+    ns = _load_installer_namespace()
+
+    def _boom(_user_directory, _target, _digest):
+        raise OSError("simulated baseline state write failure")
+
+    ns["save_baseline_digest"] = _boom
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.delenv("CANNBOT_KNOWLEDGE_ROOT", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "install.sh",
+            str(INSTALLER),
+            "--project",
+            str(proj),
+            "--clients",
+            "all",
+            "--knowledge-root",
+            str(kb),
+            "--offline",
+        ],
+    )
+
+    with pytest.raises(OSError, match="simulated baseline state write failure"):
+        ns["main"]()
+
+    skill_path = proj / ".agents" / "skills" / "tool-runtime-debug"
+    claude_skill_path = proj / ".claude" / "skills" / "tool-runtime-debug"
+    assert not skill_path.exists() and not skill_path.is_symlink()
+    assert not claude_skill_path.exists() and not claude_skill_path.is_symlink()
+    for q in QUERIES:
+        q_link = proj / ".agents" / "skills" / q
+        c_link = proj / ".claude" / "skills" / q
+        assert not q_link.exists() and not q_link.is_symlink()
+        assert not c_link.exists() and not c_link.is_symlink()
+    assert not (proj / ".cannbot" / "knowledge.env").exists()
+
+    retried = _run_installer(
+        [
+            "--project",
+            str(proj),
+            "--clients",
+            "all",
+            "--knowledge-root",
+            str(kb),
+            "--offline",
+        ],
+        cwd=tmp_path,
+        home=home,
+    )
+    assert retried.returncode == 0, retried.stderr + retried.stdout
+    _assert_pure_skill(proj / ".agents" / "skills" / "tool-runtime-debug")
+
+
+def test_baseline_state_save_failure_restores_previous_managed_install(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    kb_v1 = tmp_path / "kb_v1"
+    kb_v2 = tmp_path / "kb_v2"
+    _make_mock_knowledge(kb_v1)
+    _make_mock_knowledge(kb_v2)
+
+    pkg_v1 = tmp_path / "pkg_v1"
+    pkg_v2 = tmp_path / "pkg_v2"
+    shutil.copytree(SKILL_ROOT, pkg_v1)
+    shutil.copytree(SKILL_ROOT, pkg_v2)
+    v2_skill_md = pkg_v2 / "SKILL.md"
+    v2_skill_md.write_text(
+        v2_skill_md.read_text(encoding="utf-8") + "\n# upgraded v2\n",
+        encoding="utf-8",
+    )
+
+    initial = _run_installer(
+        [
+            "--project",
+            str(proj),
+            "--clients",
+            "all",
+            "--package-root",
+            str(pkg_v1),
+            "--knowledge-root",
+            str(kb_v1),
+            "--offline",
+        ],
+        cwd=tmp_path,
+        home=home,
+    )
+    assert initial.returncode == 0, initial.stderr + initial.stdout
+
+    installed_skill = proj / ".agents" / "skills" / "tool-runtime-debug"
+    env_file = proj / ".cannbot" / "knowledge.env"
+    original_env_bytes = env_file.read_bytes()
+
+    ns = _load_installer_namespace()
+
+    def _boom(_user_directory, _target, _digest):
+        raise OSError("simulated baseline state write failure")
+
+    ns["save_baseline_digest"] = _boom
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.delenv("CANNBOT_KNOWLEDGE_ROOT", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "install.sh",
+            str(INSTALLER),
+            "--project",
+            str(proj),
+            "--clients",
+            "all",
+            "--package-root",
+            str(pkg_v2),
+            "--knowledge-root",
+            str(kb_v1),
+            "--platform",
+            "ascend910b",
+            "--offline",
+        ],
+    )
+
+    with pytest.raises(OSError, match="simulated baseline state write failure"):
+        ns["main"]()
+
+    _assert_pure_skill(installed_skill)
+    assert "# upgraded v2" not in (installed_skill / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert (proj / ".claude" / "skills" / "tool-runtime-debug").is_symlink()
+    for q in QUERIES:
+        q_link = proj / ".agents" / "skills" / q
+        c_link = proj / ".claude" / "skills" / q
+        assert q_link.is_symlink()
+        assert q_link.resolve() == (kb_v1 / ".agents" / "skills" / q).resolve()
+        assert c_link.is_symlink()
+        assert c_link.resolve() == q_link.resolve()
+    assert env_file.read_bytes() == original_env_bytes
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "install.sh",
+            str(INSTALLER),
+            "--project",
+            str(proj),
+            "--clients",
+            "all",
+            "--package-root",
+            str(pkg_v2),
+            "--knowledge-root",
+            str(kb_v2),
+            "--offline",
+            "--force",
+        ],
+    )
+
+    with pytest.raises(OSError, match="simulated baseline state write failure"):
+        ns["main"]()
+
+    _assert_pure_skill(installed_skill)
+    assert "# upgraded v2" not in (installed_skill / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    for q in QUERIES:
+        q_link = proj / ".agents" / "skills" / q
+        c_link = proj / ".claude" / "skills" / q
+        assert q_link.is_symlink()
+        assert q_link.resolve() == (kb_v1 / ".agents" / "skills" / q).resolve()
+        assert c_link.is_symlink()
+        assert c_link.resolve() == q_link.resolve()
+    assert env_file.read_bytes() == original_env_bytes
+
+    upgraded = _run_installer(
+        [
+            "--project",
+            str(proj),
+            "--clients",
+            "all",
+            "--package-root",
+            str(pkg_v2),
+            "--knowledge-root",
+            str(kb_v1),
+            "--platform",
+            "ascend910b",
+            "--offline",
+        ],
+        cwd=tmp_path,
+        home=home,
+    )
+    assert upgraded.returncode == 0, upgraded.stderr + upgraded.stdout
+    assert "# upgraded v2" in (installed_skill / "SKILL.md").read_text(encoding="utf-8")
+    assert "ascend910b" in env_file.read_text(encoding="utf-8")
+
+
+def test_baseline_state_save_failure_restores_forced_existing_entries(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    kb = tmp_path / "mock_kb"
+    _make_mock_knowledge(kb)
+
+    existing_query_dir = proj / ".agents" / "skills" / QUERIES[0]
+    existing_query_dir.mkdir(parents=True)
+    (existing_query_dir / "keep.txt").write_text("user query dir", encoding="utf-8")
+
+    existing_claude_file = proj / ".claude" / "skills" / QUERIES[1]
+    existing_claude_file.parent.mkdir(parents=True)
+    existing_claude_file.write_text("user claude file", encoding="utf-8")
+
+    ns = _load_installer_namespace()
+
+    def _boom(_user_directory, _target, _digest):
+        raise OSError("simulated baseline state write failure")
+
+    ns["save_baseline_digest"] = _boom
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.delenv("CANNBOT_KNOWLEDGE_ROOT", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "install.sh",
+            str(INSTALLER),
+            "--project",
+            str(proj),
+            "--clients",
+            "all",
+            "--knowledge-root",
+            str(kb),
+            "--offline",
+            "--force",
+        ],
+    )
+
+    with pytest.raises(OSError, match="simulated baseline state write failure"):
+        ns["main"]()
+
+    assert existing_query_dir.is_dir() and not existing_query_dir.is_symlink()
+    assert (existing_query_dir / "keep.txt").read_text(encoding="utf-8") == (
+        "user query dir"
+    )
+    assert existing_claude_file.is_file() and not existing_claude_file.is_symlink()
+    assert existing_claude_file.read_text(encoding="utf-8") == "user claude file"
+    skill_path = proj / ".agents" / "skills" / "tool-runtime-debug"
+    assert not skill_path.exists() and not skill_path.is_symlink()
 
 
 def test_symlink_escape_rejected(tmp_path):
