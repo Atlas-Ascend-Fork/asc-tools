@@ -8,10 +8,16 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------------------------------------
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - stdlib fallback when PyYAML is unavailable
+    yaml = None
 
 try:
     from jsonschema import (
@@ -257,3 +263,180 @@ def test_next_route_enforces_standard_lowercase_domains():
     item = result()
     item["next_route"] = "precision"
     assert_invalid(item)
+
+
+if yaml is not None:
+
+    class _UniqueKeySafeLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_unique_mapping(loader: Any, node: Any, deep: bool = False) -> dict:
+        mapping: dict[Any, Any] = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise ValueError(f"duplicate key: {key!r}")
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    _UniqueKeySafeLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+        _construct_unique_mapping,
+    )
+
+
+def _strip_yaml_comment(raw: str) -> str:
+    quote: str | None = None
+    escaped = False
+    for index, ch in enumerate(raw):
+        if escaped:
+            escaped = False
+            continue
+        if quote == '"' and ch == "\\":
+            escaped = True
+            continue
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch == "#" and (index == 0 or raw[index - 1].isspace()):
+            return raw[:index].rstrip()
+    return raw.rstrip()
+
+
+def _parse_yaml_scalar(raw: str) -> Any:
+    text = raw.strip()
+    if text in ("null", "Null", "NULL", "~", ""):
+        return None
+    if text in ("true", "True", "TRUE"):
+        return True
+    if text in ("false", "False", "FALSE"):
+        return False
+    if text == "[]":
+        return []
+    if text == "{}":
+        return {}
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        return json.loads(text)
+    if len(text) >= 2 and text[0] == "'" and text[-1] == "'":
+        return text[1:-1].replace("''", "'")
+    if re.fullmatch(r"-?(?:0|[1-9][0-9]*)", text):
+        return int(text)
+    return text
+
+
+def _split_yaml_key_value(content: str) -> tuple[str, str]:
+    quote: str | None = None
+    escaped = False
+    for index, ch in enumerate(content):
+        if escaped:
+            escaped = False
+            continue
+        if quote == '"' and ch == "\\":
+            escaped = True
+            continue
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch == ":" and (index + 1 == len(content) or content[index + 1].isspace()):
+            return content[:index].strip(), content[index + 1 :].strip()
+    raise ValueError(f"Invalid YAML mapping line: {content!r}")
+
+
+def _parse_simple_yaml_mapping_stdlib(yaml_text: str) -> dict[str, Any]:
+    entries: list[tuple[int, str]] = []
+    for raw_line in yaml_text.splitlines():
+        cleaned = _strip_yaml_comment(raw_line)
+        if not cleaned.strip():
+            continue
+        indent = len(cleaned) - len(cleaned.lstrip(" "))
+        entries.append((indent, cleaned.lstrip(" ")))
+
+    def parse_block(index: int, expected_indent: int) -> tuple[Any, int]:
+        if index >= len(entries):
+            return None, index
+        indent, content = entries[index]
+        if indent != expected_indent:
+            raise ValueError(f"Unexpected indentation at line: {content!r}")
+        if content.startswith("- ") or content == "-":
+            items: list[Any] = []
+            while index < len(entries):
+                cur_indent, cur_content = entries[index]
+                if cur_indent < expected_indent:
+                    break
+                if cur_indent != expected_indent or not (
+                    cur_content.startswith("- ") or cur_content == "-"
+                ):
+                    break
+                value_part = cur_content[1:].strip()
+                if value_part:
+                    items.append(_parse_yaml_scalar(value_part))
+                    index += 1
+                elif index + 1 < len(entries) and entries[index + 1][0] > cur_indent:
+                    nested, index = parse_block(index + 1, entries[index + 1][0])
+                    items.append(nested)
+                else:
+                    items.append(None)
+                    index += 1
+            return items, index
+
+        mapping: dict[str, Any] = {}
+        while index < len(entries):
+            cur_indent, cur_content = entries[index]
+            if cur_indent < expected_indent:
+                break
+            if cur_indent != expected_indent:
+                raise ValueError(f"Unexpected indentation at line: {cur_content!r}")
+            key_raw, value_raw = _split_yaml_key_value(cur_content)
+            key = str(_parse_yaml_scalar(key_raw))
+            if key in mapping:
+                raise ValueError(f"duplicate key: {key!r}")
+            index += 1
+            if value_raw:
+                mapping[key] = _parse_yaml_scalar(value_raw)
+            elif index < len(entries) and entries[index][0] > cur_indent:
+                nested, index = parse_block(index, entries[index][0])
+                mapping[key] = nested
+            else:
+                mapping[key] = None
+        return mapping, index
+
+    parsed, next_index = parse_block(0, entries[0][0] if entries else 0)
+    if next_index != len(entries) or not isinstance(parsed, dict):
+        raise ValueError("YAML root must be a single mapping")
+    return parsed
+
+
+def parse_yaml_mapping_unique(yaml_text: str) -> dict[str, Any]:
+    if yaml is not None:
+        parsed = yaml.load(yaml_text, Loader=_UniqueKeySafeLoader)
+        if not isinstance(parsed, dict):
+            raise ValueError("YAML root must be a single mapping")
+        return parsed
+    return _parse_simple_yaml_mapping_stdlib(yaml_text)
+
+
+def extract_skill_yaml_blocks(skill_text: str) -> list[str]:
+    return re.findall(r"```yaml\n(.*?)\n```", skill_text, flags=re.DOTALL)
+
+
+def test_skill_md_output_example_validates_against_schema():
+    skill_text = (Path(__file__).parents[1] / "SKILL.md").read_text(encoding="utf-8")
+    blocks = extract_skill_yaml_blocks(skill_text)
+    assert len(blocks) == 1
+    parsed = parse_yaml_mapping_unique(blocks[0])
+    assert parsed == _parse_simple_yaml_mapping_stdlib(blocks[0])
+    validate_result(parsed)
+
+
+def test_parse_yaml_mapping_unique_rejects_duplicate_keys():
+    duplicated = "schema_version: runtime-result/2.0\nstatus: PASS\nstatus: FAIL\n"
+    with pytest.raises(ValueError, match="duplicate key"):
+        parse_yaml_mapping_unique(duplicated)
+    with pytest.raises(ValueError, match="duplicate key"):
+        _parse_simple_yaml_mapping_stdlib(duplicated)
