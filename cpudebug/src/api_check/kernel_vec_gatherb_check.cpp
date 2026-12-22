@@ -20,7 +20,9 @@ namespace AscendC {
 namespace check {
 bool TikcppVecGatherbCheck::CheckOffsetTensorOverflow(const std::string& errMsg)
 {
-    ASCENDC_CHECK_AND_LOG(param_.offsetDtypeBytes != 0, { CHECK_LOG_ERROR("offset dtype bytes is 0."); });
+    ASCENDC_CHECK_AND_LOG(param_.offsetDtypeBytes != 0, {
+        CHECK_LOG_ERROR("Offset dtype size is 0 bytes but must be greater than 0 bytes.");
+    });
     if ((static_cast<uint32_t>(param_.repeatTimes) * static_cast<uint32_t>(PlatFormParams::BLK_NUM_PER_REP)) >
         static_cast<uint32_t>(param_.offsetSize / param_.offsetDtypeBytes)) {
         CHECK_LOG_ERROR("%s", errMsg.c_str());

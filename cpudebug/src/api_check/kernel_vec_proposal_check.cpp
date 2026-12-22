@@ -99,7 +99,7 @@ bool TikcppVecProposalCheck::Vbs32Check() const
         "check src1 tensor buffersize failed"));
 
     if (param_.dstDtypeBytes == 0) {
-        CHECK_LOG_ERROR("dst dtype bytes is zero");
+        CHECK_LOG_ERROR("Destination dtype size is 0 bytes but must be greater than 0 bytes.");
         return false;
     }
     // In 1 repeat, dst: 256B   src0: 32 * element   src1: 32 element

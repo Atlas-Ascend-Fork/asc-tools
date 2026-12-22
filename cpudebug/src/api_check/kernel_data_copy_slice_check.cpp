@@ -31,9 +31,8 @@ bool TikcppDataCopySliceCheck::CheckSliceInfoParamters(const std::string& errMsg
 
         if (i > 0 && param_.dstSliceInfo[i].burstLen != 1) {
             CHECK_LOG_ERROR(
-                "%s, "
-                "dim[%u]'s dstSliceInfo's burst len should be equal to 1, but get (%u)",
-                errMsg.c_str(), i, param_.dstSliceInfo[i].burstLen);
+                "%s, dstSliceInfo[%u].burstLen must be 1, but got %u.", errMsg.c_str(), i,
+                param_.dstSliceInfo[i].burstLen);
             return false;
         }
 

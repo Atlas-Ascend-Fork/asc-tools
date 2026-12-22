@@ -21,7 +21,7 @@ namespace check {
 bool TikcppVecBroadCastCheck::CheckSrcTensorOverflow(const std::string& errMsg)
 {
     if (param_.srcDtypeBytes == 0) {
-        CHECK_LOG_ERROR("src dtype byte size is zero");
+        CHECK_LOG_ERROR("Source dtype size is 0 bytes but must be greater than 0 bytes.");
         return false;
     }
     if ((static_cast<uint32_t>(param_.repeatTimes) * static_cast<uint32_t>(PlatFormParams::BLK_NUM_PER_REP)) >

@@ -81,9 +81,8 @@ bool TikcppVecReduceCheck::CheckCheckWorkSize(
     uint64_t needSize = static_cast<uint64_t>(needElements * byteLen);
     if (needSize > param_.src1Size) {
         CHECK_LOG_ERROR(
-            "%s, "
-            "Worktensor's size should be more than %lu, but get %lu",
-            errMsg.c_str(), needSize, param_.src1Size);
+            "%s, work tensor requires at least %lu bytes but has %lu bytes.", errMsg.c_str(), needSize,
+            param_.src1Size);
         return false;
     }
     return true;
@@ -112,7 +111,7 @@ bool TikcppVecReduceCheck::CheckWorkTensorOffset(const std::string& errMsg)
     }
 
     if (typeSize == 0) {
-        CHECK_LOG_ERROR("dtype byte size is zero");
+        CHECK_LOG_ERROR("Dtype size is 0 bytes but must be greater than 0 bytes.");
         return false;
     }
 
@@ -151,9 +150,8 @@ bool TikcppVecReduceCheck::CheckWorkTensorSizeEqual(const std::string& errMsg)
     uint64_t needSize = static_cast<uint64_t>(param_.repeatTimes * param_.src1DtypeBytes);
     if (needSize > param_.src1Size) {
         CHECK_LOG_ERROR(
-            "%s, "
-            "Need size: %lu, while tensor size is %lu",
-            errMsg.c_str(), needSize, param_.src1Size);
+            "%s, work tensor requires at least %lu bytes but has %lu bytes.", errMsg.c_str(), needSize,
+            param_.src1Size);
         return false;
     }
 
@@ -171,9 +169,8 @@ bool TikcppVecReduceCheck::CheckDstTensorSizeRange(const std::string& errMsg)
 
     if (needSize > param_.dstSize) {
         CHECK_LOG_ERROR(
-            "%s, "
-            "Need least output size: %lu, while tensor size is %lu",
-            errMsg.c_str(), needSize, param_.dstSize);
+            "%s, output tensor requires at least %lu bytes but has %lu bytes.", errMsg.c_str(), needSize,
+            param_.dstSize);
         return false;
     }
     return true;
