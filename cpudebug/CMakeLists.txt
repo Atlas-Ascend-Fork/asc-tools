@@ -30,9 +30,9 @@ if(BUILD_OPEN_PROJECT)
 
 endif()
 
-set(PRODUCT_TYPE_LIST ascend910 ascend310p ascend910B1 ascend310B1 ascend950pr_9599)
+set(PRODUCT_TYPE_LIST ascend910 ascend310p ascend910B1 ascend310B1 ascend950pr_9599 ascend960DT_968B7)
 if(CANN_CHIP_EXT STREQUAL "ascend960")
-  list(APPEND PRODUCT_TYPE_LIST ascend960DT_968B7 ascend960PR_969A1)
+  list(APPEND PRODUCT_TYPE_LIST ascend960PR_969A1)
   add_compile_definitions(CANN_CHIP_EXT=ascend960)
 endif()
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")

@@ -19,9 +19,9 @@
 #include "stub_fun.h"
 
 #if defined(CANN_CHIP_EXT) && (CANN_CHIP_EXT == ascend960)
-#define INTRI_FMT_NUM 6067
+#define INTRI_FMT_NUM 6075
 #else
-#define INTRI_FMT_NUM 5924
+#define INTRI_FMT_NUM 5953
 #endif
 
 struct IntriFmt {

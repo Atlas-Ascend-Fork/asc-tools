@@ -19,9 +19,9 @@
 #include "stub_fun.h"
 
 #if defined(CANN_CHIP_EXT) && (CANN_CHIP_EXT == ascend960)
-#define INTRI_FUN_NUM 6067
+#define INTRI_FUN_NUM 6075
 #else
-#define INTRI_FUN_NUM 5924
+#define INTRI_FUN_NUM 5953
 #endif
 
 typedef enum {
