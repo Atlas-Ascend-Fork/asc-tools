@@ -550,11 +550,6 @@ bool Run(std::vector<std::string> arguments, const fs::path& stdoutFile = {}, bo
             waited = waitpid(child, &status, 0);
         } while (waited < 0 && errno == EINTR);
     }
-    if (captureStderr && !stdoutFile.empty()) {
-        std::ifstream log(stdoutFile.string(), std::ios::binary);
-        const std::string output{std::istreambuf_iterator<char>(log), std::istreambuf_iterator<char>()};
-        std::fwrite(output.data(), 1, output.size(), stderr);
-    }
     const bool exited = error == 0 && waited == child && WIFEXITED(status) != 0;
     if (!exited || WEXITSTATUS(status) != 0) {
         ASCTOOL_ERROR(
@@ -830,7 +825,7 @@ static bool TuneProbeImage(
     const auto linked = directory / "linked.o";
     const auto patched = directory / "patched.o";
     // A successful tuner exit alone does not guarantee an entry hook was inserted.
-    // Capture its binding report for verification; the temporary log is cleaned up below.
+    // Keep tuner output private unless the tool or SIMT probe verification fails.
     const auto tuneLog = directory / "tune.log";
     std::vector<std::string> tuneArguments{
         tools.tuner.string(),
@@ -847,27 +842,31 @@ static bool TuneProbeImage(
         tuneArguments.emplace_back("--kernel-bounded-pcstb-mode");
         tuneArguments.emplace_back("--probe-verb=2");
     }
-    if (!Run(tuneArguments, simtStart ? tuneLog : fs::path{}, simtStart)) {
-        return false;
+    const bool tuned = Run(tuneArguments, tuneLog, true);
+    if (tuned && !simtStart) {
+        return true;
     }
-    if (simtStart) {
-        std::string normalizedPath;
-        std::ifstream log;
-        if (asctools::security::NormalizePath(
-                tuneLog.string(), asctools::security::PathKind::ExistingFile, normalizedPath)) {
-            log.open(normalizedPath, std::ios::binary);
-        }
-        const std::string tunerOutput{std::istreambuf_iterator<char>(log), std::istreambuf_iterator<char>()};
-        if (!log.is_open() || log.bad() || !HasSimtStartProbeInsertion(tunerOutput)) {
-            const std::string failure = "bisheng-tune did not report an inserted SIMT stack-frame probe (ApiId 398)";
-            if (pmSamplingMap != nullptr) {
-                pmSamplingMap->error = failure;
-            }
-            ASCTOOL_ERROR("[aclpti] %s code=%u", failure.c_str(), NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
-            return false;
-        }
+    std::string normalizedPath;
+    std::ifstream log;
+    if (asctools::security::NormalizePath(
+            tuneLog.string(), asctools::security::PathKind::ExistingFile, normalizedPath)) {
+        log.open(normalizedPath, std::ios::binary);
     }
-    return true;
+    const std::string tunerOutput{std::istreambuf_iterator<char>(log), std::istreambuf_iterator<char>()};
+    if (tuned && log.is_open() && !log.bad() && HasSimtStartProbeInsertion(tunerOutput)) {
+        return true;
+    }
+    if (std::fwrite(tunerOutput.data(), 1, tunerOutput.size(), stderr) != tunerOutput.size()) {
+        ASCTOOL_WARNING("[aclpti] Failed to write the full bisheng-tune diagnostic to stderr.");
+    }
+    if (tuned) {
+        const std::string failure = "bisheng-tune did not report an inserted SIMT stack-frame probe (ApiId 398)";
+        if (pmSamplingMap != nullptr) {
+            pmSamplingMap->error = failure;
+        }
+        ASCTOOL_ERROR("[aclpti] %s code=%u", failure.c_str(), NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
+    }
+    return false;
 }
 
 static bool ReadPatchedProbeImage(

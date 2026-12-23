@@ -26,6 +26,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
@@ -467,7 +469,8 @@ bool DecodeRawBiuFragment(
             },
             &stats);
         RecordBiuChannelFailures(fragment, stats, issues);
-        if (stats.incompleteIntervalCount != 0) {
+        const char* debug = std::getenv("NPU_COMPUTE_DEBUG");
+        if (stats.incompleteIntervalCount != 0 && debug != nullptr && std::strcmp(debug, "1") == 0) {
             std::fprintf(
                 stderr, "[WARNING] npu-compute: BIU device=%d replay=%llu skipped %llu incomplete intervals\n",
                 fragment.deviceId, static_cast<unsigned long long>(fragment.replayId),
@@ -560,54 +563,24 @@ struct PipeTracks {
     std::vector<const TraceEvent*> marks;
 };
 
-struct TraceWindow {
-    double begin = std::numeric_limits<double>::max();
-    double end = 0.0;
-};
-
-std::string BubbleColor(const std::string& pipe)
-{
-    static const std::map<std::string, std::string> colors = {
-        {"FIXP", "thread_state_running"}, {"SCALAR", "rail_idle"},         {"MTE1", "thread_state_runnable"},
-        {"CUBE", "rail_animation"},       {"MTE2", "thread_state_iowait"}, {"VECTOR", "startup"},
-        {"MTE3", "rail_response"}};
-    const auto it = colors.find(pipe);
-    return it == colors.end() ? "thread_state_unknown" : it->second;
-}
-
 struct PipeIdentity {
     const std::string& pidJson;
     const std::string& pipe;
 };
 
-void WritePipeTracks(TraceWriter& trace, const PipeIdentity& identity, PipeTracks& tracks, const TraceWindow& window)
+void WritePipeTracks(TraceWriter& trace, const PipeIdentity& identity, PipeTracks& tracks)
 {
     const auto& pid = identity.pidJson;
     const auto& pipe = identity.pipe;
     const auto pipeTid = TraceQuote(pipe + "_PIPE");
     const auto markTid = TraceQuote(pipe + "_MARK");
-    const auto bubble = pipe + "_BUBBLE";
-    const auto bubbleTid = TraceQuote(bubble);
-    const auto color = BubbleColor(pipe);
-    const auto writeGap = [&trace, &pid, &bubbleTid, &bubble, &color](double begin, double end) {
-        if (end > begin) {
-            trace.Duration({pid, bubbleTid, bubble, TraceNumber(begin), TraceNumber(end - begin), color, std::nullopt});
-        }
-    };
     std::stable_sort(tracks.busy.begin(), tracks.busy.end(), [](const TraceEvent* lhs, const TraceEvent* rhs) {
         return lhs->timestamp < rhs->timestamp;
     });
-    // Bubbles are gaps in observed busy coverage. A missing sample does not prove hardware idle.
-    double cursor = window.begin;
     for (const auto* event : tracks.busy) {
         trace.Duration(
             {pid, pipeTid, event->name, TraceNumber(event->timestamp), TraceNumber(event->duration), event->color,
              event->argsJson});
-        writeGap(cursor, event->timestamp);
-        cursor = std::max(cursor, event->timestamp + event->duration);
-    }
-    if (!tracks.busy.empty()) {
-        writeGap(cursor, window.end);
     }
     for (const auto* event : tracks.marks) {
         trace.Duration(
@@ -618,8 +591,6 @@ void WritePipeTracks(TraceWriter& trace, const PipeIdentity& identity, PipeTrack
 
 void WriteFragmentEvents(TraceWriter& trace, const Fragment& fragment, bool qualifyPid)
 {
-    // Keep replay clocks independent, but use a common window across cores within a replay.
-    TraceWindow window;
     std::map<std::string, std::map<std::string, PipeTracks>> groups;
     for (const auto& event : fragment.events) {
         auto& tracks = groups[event.pid][event.tid];
@@ -631,8 +602,6 @@ void WriteFragmentEvents(TraceWriter& trace, const Fragment& fragment, bool qual
         if (!std::isfinite(end)) {
             throw std::overflow_error("invalid PipeTrace interval end");
         }
-        window.begin = std::min(window.begin, event.timestamp);
-        window.end = std::max(window.end, end);
         tracks.busy.push_back(&event);
     }
     static const std::vector<std::string> cubeOrder = {"FIXP", "SCALAR", "MTE1", "CUBE", "MTE2"};
@@ -641,12 +610,12 @@ void WriteFragmentEvents(TraceWriter& trace, const Fragment& fragment, bool qual
         const auto pid = TraceQuote(FinalProcessId(fragment, group, qualifyPid));
         const auto& order = group.find("veccore") != std::string::npos ? vectorOrder : cubeOrder;
         size_t index = 1;
-        const auto emit = [&trace, &pid, &index, &window](const std::string& pipe, PipeTracks& tracks) {
-            for (const auto* suffix : {"_PIPE", "_BUBBLE", "_MARK"}) {
+        const auto emit = [&trace, &pid, &index](const std::string& pipe, PipeTracks& tracks) {
+            for (const auto* suffix : {"_PIPE", "_MARK"}) {
                 trace.Metadata(
                     {pid, TraceQuote(pipe + suffix), "thread_sort_index", "sort_index", std::to_string(index++)});
             }
-            WritePipeTracks(trace, {pid, pipe}, tracks, window);
+            WritePipeTracks(trace, {pid, pipe}, tracks);
         };
         for (const auto& name : order) {
             const auto it = pipes.find(name);

@@ -399,7 +399,7 @@ TEST(NpuComputePipeTraceFinalizer, DropsBackwardRegionButPublishesBothMarksAndLa
     }
 }
 
-TEST(NpuComputePipeTraceFinalizer, GroupsMarksAndComplementsBusyUnion)
+TEST(NpuComputePipeTraceFinalizer, SeparatesMarksAndBusyWithoutBubbleTracks)
 {
     const TestDirectory directory;
     const auto process = directory.Path() / ".biu-staging/process-tracks";
@@ -424,22 +424,23 @@ TEST(NpuComputePipeTraceFinalizer, GroupsMarksAndComplementsBusyUnion)
     std::ifstream input((directory.Path() / "PipeTrace.json").string());
     const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     const auto result = boost::json::parse(json);
-    std::vector<double> gaps;
+    EXPECT_EQ(json.find("_BUBBLE"), std::string::npos);
+    std::vector<double> busy;
     std::vector<std::string> marks;
     for (const auto& item : result.at("traceEvents").as_array()) {
         const auto& event = item.as_object();
         const auto& tid = event.at("tid").as_string();
         if (event.at("ph") == "M") {
             EXPECT_EQ(event.at("name"), "thread_sort_index");
-        } else if (tid == "VECTOR_BUBBLE") {
-            gaps.push_back(event.at("ts").to_number<double>());
-            gaps.push_back(event.at("dur").to_number<double>());
+        } else if (tid == "VECTOR_PIPE") {
+            busy.push_back(event.at("ts").to_number<double>());
+            busy.push_back(event.at("dur").to_number<double>());
         } else if (tid == "VECTOR_MARK") {
             marks.emplace_back(event.at("name").as_string());
         } else {
-            EXPECT_TRUE(tid == "VECTOR_PIPE" || tid == "SCALAR_MARK" || tid == "MTE2_PIPE");
+            EXPECT_TRUE(tid == "SCALAR_MARK" || tid == "MTE2_PIPE");
         }
     }
-    EXPECT_EQ(gaps, (std::vector<double>{1, 1, 4.5, 2.5}));
+    EXPECT_EQ(busy, (std::vector<double>{2, 1, 2.5, 2}));
     EXPECT_EQ(marks, (std::vector<std::string>{"inner", "VECTOR", "later"}));
 }

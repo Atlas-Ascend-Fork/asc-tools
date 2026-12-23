@@ -349,9 +349,13 @@ void RunIsolatedScenario(
     ASSERT_FALSE(result.timedOut);
     ASSERT_EQ(result.signal, 0) << result.standardOutput << result.standardError;
     ASSERT_EQ(result.exitCode, 0) << result.standardOutput << result.standardError;
-    if (toolsUsed && simtStart) {
-        EXPECT_NE(result.standardError.find("TUNE-INFO: probeFunc:"), std::string::npos);
-        EXPECT_NE(result.standardError.find(simtProbeInserted ? "StubTimes: 1" : "StubTimes: 0"), std::string::npos);
+    EXPECT_EQ(result.standardOutput.find("TUNE-INFO:"), std::string::npos);
+    if (toolsUsed && simtStart && !simtProbeInserted) {
+        EXPECT_NE(result.standardError.find("BOLT-WARNING: test diagnostic"), std::string::npos);
+        EXPECT_NE(result.standardError.find("StubTimes: 0"), std::string::npos);
+    } else {
+        EXPECT_EQ(result.standardError.find("TUNE-INFO:"), std::string::npos);
+        EXPECT_EQ(result.standardError.find("BOLT-WARNING: test diagnostic"), std::string::npos);
     }
     CheckToolCallsAndCleanup(root, toolsUsed, simtStart);
 }
