@@ -28,6 +28,7 @@ public:
     static void DispatchDeviceMemoryAccess(const AclsanDeviceMemoryAccessData& cbData) noexcept;
     static void DispatchSimtMemoryAccess(const AclsanDeviceMemoryAccessData& cbData) noexcept;
     static void DispatchDeviceState(const AclsanDeviceRegisterStateData& cbData) noexcept;
+    static void DispatchSimtSync(const AclsanDeviceSimtSyncData& cbData) noexcept;
     static void DispatchDeviceSync(const AclsanDeviceSyncData& cbData) noexcept;
     static void DispatchDeviceBarrier(const AclsanDeviceBarrierData& cbData) noexcept;
     static void DispatchDeviceVf(const AclsanDeviceVfData& cbData) noexcept;

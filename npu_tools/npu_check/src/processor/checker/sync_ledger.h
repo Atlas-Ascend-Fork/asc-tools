@@ -20,7 +20,9 @@
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <map>
 #include <optional>
+#include <tuple>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -49,6 +51,8 @@ struct LaunchTopology {
 
 struct SynccheckStats {
     uint64_t syncEvents = 0;
+    uint64_t simtBarriers = 0;
+    uint64_t simtBarrierMismatches = 0;
     uint64_t synchronizationEvents = 0;
     uint64_t matchedPairs = 0;
     uint64_t duplicateOpens = 0;
@@ -81,7 +85,7 @@ public:
     void OnDeviceSync(const AclsanDeviceSyncData& data);
     std::vector<npucheck::NpuCheckSynccheckReport> OnSynchronization();
     std::vector<npucheck::NpuCheckSynccheckReport> OnSynchronization(void* stream);
-    std::vector<npucheck::NpuCheckSynccheckReport> OnOperatorComplete(uint64_t launchId);
+    std::vector<npucheck::NpuCheckSynccheckReport> OnOperatorComplete(uint64_t launchId, bool complete = true);
     SynccheckStats Stats() const;
     std::optional<LaunchTopology> TopologyForLaunch(uint64_t launchId) const;
     std::optional<uint32_t> CrossCounterValue(
@@ -216,6 +220,23 @@ private:
         SyncBufPendingMap pending;
         ActiveSyncBufMap activeSyncBufs;
     };
+    // Physical core, SIMT invocation and logical block within one launch.
+    using SimtBlockKey = std::tuple<uint32_t, uint64_t, uint32_t>;
+    struct SimtBarrier {
+        AclsanDeviceSimtSyncData firstEvent{};
+        std::vector<uint64_t> counts;
+    };
+    struct SimtBlock {
+        std::map<uint64_t, SimtBarrier> barriers;
+        std::vector<size_t> nextRound;
+        std::vector<uint64_t> roundPcs;
+        std::vector<uint64_t> divergentPcs;
+        void ObserveOrder(uint32_t tid, uint64_t pc);
+    };
+    struct SimtCallInfo {
+        uint64_t pc = 0;
+        uint64_t instrExecId = 0;
+    };
     struct LaunchSyncState {
         uint64_t launchId = 0;
         void* stream = nullptr;
@@ -223,7 +244,15 @@ private:
         FlagState flags;
         SyncBufState syncBufs;
         CrossCoreState crossCore;
+        std::string kernelName;
+        // Indexed by physical core and one-based invocation ID minus one.
+        std::vector<std::vector<SimtCallInfo>> simtCalls;
+        std::map<SimtBlockKey, SimtBlock> simtBlocks;
+        bool simtIncomplete = false;
         Reports reports;
+
+        bool RecordCall(const AclsanDeviceSimtSyncData& event);
+        SimtCallInfo FindCall(const AclsanDeviceSimtSyncData& event) const;
     };
     struct CanonicalCrossFlag {
         uint32_t sourceFlagId = 0;
@@ -231,6 +260,8 @@ private:
         uint32_t aivIndex = 0;
     };
 
+    bool OnSimtSync(const AclsanDeviceSimtSyncData& data);
+    void FinalizeSimtBarriers(LaunchSyncState& state, Reports& reports);
     static SyncBufOccupancyKey BuildSyncBufOccupancyKey(const AclsanDeviceSyncData& data);
     static bool ResolveParticipant(
         const LaunchTopology& topology, const AclsanDeviceSyncData& data, ParticipantKey& participant,
@@ -274,7 +305,7 @@ private:
     static Report BuildMismatchBase(
         const AclsanDeviceSyncData& trigger, const AclsanDeviceSyncData* related, uint32_t reason);
     static Report BuildReportBase(
-        const AclsanDeviceSyncData& trigger, NpuCheckReportPattern pattern, NpuCheckSyncPrimitiveKind primitiveKind,
+        NpuCheckSyncPoint trigger, NpuCheckReportPattern pattern, NpuCheckSyncPrimitiveKind primitiveKind,
         NpuCheckSyncDetailKind detailKind);
     static Report BuildMismatch(
         const AclsanDeviceSyncData& trigger, const AclsanDeviceSyncData* related, uint32_t reason,

@@ -29,6 +29,8 @@ constexpr bool IsGridSyncCounterAccess(uint64_t parameterBase, uint64_t address,
     return address >= counter && address - counter < counterBytes && bytes <= counterBytes - (address - counter);
 }
 
+AclsanDeviceSimtSyncData TranslateSimtCall(const ParsedTraceRecord& parsed) noexcept;
+AclsanDeviceSimtSyncData TranslateSimtBarrier(const ParsedSimtTraceRecord& parsed) noexcept;
 std::optional<AclsanDeviceMemoryAccessData> TranslateSimtTraceRecord(const ParsedSimtTraceRecord& parsed) noexcept;
 
 } // namespace aclsan

@@ -7,6 +7,7 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 #include "checker/synccheck.h"
+#include "../../shared/plog_capture.h"
 #include "acl_san/aclsan_cbdata_operator.h"
 
 #include <gtest/gtest.h>
@@ -32,6 +33,404 @@ AclsanDeviceSyncData MakeSyncEvent(
     data.mode = mode;
     data.objectId = objectId;
     return data;
+}
+
+class SimtSynccheckTest : public testing::Test {
+protected:
+    void SetUp() override
+    {
+        checker.OnKernelLaunch(7, {});
+        event.header.version = ACLSAN_API_VERSION;
+        event.header.size = sizeof(event);
+        event.header.launchId = 7;
+        event.header.executor.phyCoreId = 2;
+        event.simt.invocationId = 1;
+        event.syncKind = ACLSAN_SIMT_SYNC_THREAD_BLOCK_BARRIER;
+        event.simt.blockDimX = 64;
+        event.simt.blockDimY = 1;
+        event.simt.blockDimZ = 1;
+    }
+
+    void Call(uint32_t core, uint64_t invocation, uint64_t pc)
+    {
+        AclsanDeviceSimtSyncData call{};
+        call.header = event.header;
+        call.header.executor.phyCoreId = core;
+        call.header.pc = pc;
+        call.header.instrExecId = (static_cast<uint64_t>(core) << 32U) | invocation;
+        call.simt.invocationId = invocation;
+        call.syncKind = ACLSAN_SIMT_SYNC_CALL;
+        ASSERT_TRUE(
+            checker.OnCallback(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_SYNC, &call, reports));
+    }
+
+    void Arrive(uint32_t tid, uint64_t pc = 0x120, uint32_t count = 1)
+    {
+        event.header.pc = pc;
+        event.simt.threadX = tid % event.simt.blockDimX;
+        event.simt.threadY = tid / event.simt.blockDimX % event.simt.blockDimY;
+        event.simt.threadZ = tid / event.simt.blockDimX / event.simt.blockDimY;
+        for (uint32_t i = 0; i < count; ++i) {
+            ++event.header.instrExecId;
+            ASSERT_TRUE(
+                checker.OnCallback(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_SYNC, &event, reports));
+        }
+        EXPECT_TRUE(reports.empty());
+    }
+
+    void Complete(uint32_t flags = 0, int result = 0)
+    {
+        AclsanOperatorExecutionData complete{};
+        complete.common.version = ACLSAN_API_VERSION;
+        complete.common.size = sizeof(complete);
+        complete.common.result = result;
+        complete.launchId = event.header.launchId;
+        complete.flags = flags;
+        ASSERT_TRUE(checker.OnCallback(
+            ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE, &complete, reports));
+    }
+
+    std::string Render(size_t index = 0)
+    {
+        const auto& report = std::get<NpuCheckSynccheckReport>(reports.at(index));
+        std::string text;
+        EXPECT_EQ(
+            RenderNpuCheckReportRecord(NpuCheckReportRecord::From(report), {}, &text), ReportRenderStatus::SUCCESS);
+        return text;
+    }
+
+    Synccheck checker;
+    CheckerReportList reports;
+    AclsanDeviceSimtSyncData event{};
+};
+
+TEST_F(SimtSynccheckTest, ManagedBarrierIsCountedOnceAndDoesNotInvalidateMemoryGraph)
+{
+    auto analysis = std::make_shared<MemoryAnalysis>(true);
+    Synccheck managed(analysis);
+    const auto launchId = event.header.launchId;
+    analysis->Get(launchId).registered = true;
+    managed.OnKernelLaunch(launchId, {});
+    const auto dispatch = [&](AclsanCallbackDomain domain, AclsanCallbackId id, const void* data) {
+        ASSERT_TRUE(analysis->BeginCallback(domain, id, data));
+        EXPECT_TRUE(managed.OnCallback(domain, id, data, reports));
+        analysis->EndCallback();
+    };
+    event.header.pc = 0x120;
+    event.header.instrExecId = 1;
+    dispatch(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_SYNC, &event);
+    EXPECT_EQ(managed.Stats().simtBarriers, 1U);
+    EXPECT_TRUE(analysis->Get(launchId).sync.empty());
+
+    AclsanOperatorExecutionData complete{};
+    complete.common.version = ACLSAN_API_VERSION;
+    complete.common.size = sizeof(complete);
+    complete.launchId = launchId;
+    dispatch(ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE, &complete);
+    EXPECT_EQ(reports.size(), 1U);
+    EXPECT_EQ(managed.Stats().simtBarrierMismatches, 1U);
+    EXPECT_FALSE(analysis->HasInvalidSynchronization(launchId));
+}
+
+TEST_F(SimtSynccheckTest, IgnoresNonBarrierSyncKinds)
+{
+    event.syncKind = ACLSAN_SIMT_SYNC_UNKNOWN;
+    Arrive(0);
+    event.syncKind = UINT32_MAX;
+    Arrive(1);
+    EXPECT_EQ(checker.Stats().simtBarriers, 0U);
+    event.syncKind = ACLSAN_SIMT_SYNC_THREAD_BLOCK_BARRIER;
+    for (uint32_t tid = 0; tid < 64; ++tid) {
+        Arrive(tid);
+    }
+    Complete();
+    EXPECT_EQ(checker.Stats().simtBarriers, 64U);
+    EXPECT_TRUE(reports.empty());
+    EXPECT_TRUE(checker.AnalysisComplete());
+}
+
+TEST_F(SimtSynccheckTest, RejectsTruncatedSyncData)
+{
+    event.header.size = sizeof(event) - 1;
+    EXPECT_FALSE(
+        checker.OnCallback(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_SYNC, &event, reports));
+    EXPECT_EQ(checker.Stats().simtBarriers, 0U);
+    EXPECT_FALSE(checker.AnalysisComplete());
+}
+
+TEST_F(SimtSynccheckTest, MissingCallPcPreservesBarrierAndNextInvocation)
+{
+    PlogCapture capture;
+    event.header.flags |= ACLSAN_DEVICE_EVENT_FLAG_SIMT_CALL_EXPECTED;
+    Arrive(0);
+    event.simt.invocationId = 2;
+    Arrive(32);
+    Call(2, 2, 0x180);
+    Arrive(0);
+    Complete();
+    EXPECT_NE(capture.Text().find("launch=7 core=2 block=0 invocation=1 missing_blocks=1"), std::string::npos);
+    ASSERT_EQ(reports.size(), 2U);
+    EXPECT_TRUE(checker.AnalysisComplete());
+    const auto text = Render(0) + Render(1);
+    EXPECT_NE(text.find("SIMT invocation: 1    Call PC: unknown    Barrier PC: 0x120"), std::string::npos);
+    EXPECT_NE(text.find("SIMT invocation: 2    Call PC: 0x180    Barrier PC: 0x120"), std::string::npos);
+}
+
+TEST_F(SimtSynccheckTest, MissingCallPcCountsBalancedBlocksOnce)
+{
+    PlogCapture capture;
+    event.simt.blockDimX = 1;
+    event.header.flags |= ACLSAN_DEVICE_EVENT_FLAG_SIMT_CALL_EXPECTED;
+    for (uint32_t i = 1; i <= 3; ++i) {
+        event.simt.invocationId = i;
+        Arrive(0);
+        Arrive(0, 0x168);
+    }
+    Call(2, 2, 0x180);
+    Complete();
+    EXPECT_TRUE(reports.empty());
+    EXPECT_TRUE(checker.AnalysisComplete());
+    const auto text = capture.Text();
+    const auto first = text.find("SIMT Call PC unavailable");
+    ASSERT_NE(first, std::string::npos);
+    EXPECT_EQ(text.find("SIMT Call PC unavailable", first + 1), std::string::npos);
+    EXPECT_NE(text.find("missing_blocks=2"), std::string::npos);
+}
+
+TEST_F(SimtSynccheckTest, NoMissingPcWhenNoScalarCallIsExpected)
+{
+    PlogCapture capture;
+    Arrive(0);
+    Complete();
+    EXPECT_EQ(capture.Text().find("SIMT Call PC unavailable"), std::string::npos);
+}
+
+TEST_F(SimtSynccheckTest, MatchesCallSitesAcrossCoresAndIndependentDelivery)
+{
+    for (uint64_t i = 1; i <= 258; ++i) {
+        Call(3, i, 0x3000 + i);
+    }
+    for (uint32_t core : {2U, 3U}) {
+        event.header.executor.phyCoreId = core;
+        for (uint64_t i : {1U, 64U, 65U, 128U, 129U, 256U, 258U}) {
+            event.simt.invocationId = i;
+            Arrive(0);
+        }
+    }
+    for (uint64_t i = 1; i <= 258; ++i) {
+        Call(2, i, 0x2000 + i);
+    }
+    Complete();
+    ASSERT_EQ(reports.size(), 14U);
+    size_t index = 0;
+    for (uint64_t core : {2U, 3U}) {
+        for (uint64_t i : {1U, 64U, 65U, 128U, 129U, 256U, 258U}) {
+            const auto& report = std::get<NpuCheckSynccheckReport>(reports.at(index++));
+            EXPECT_EQ(report.relatedPoint.exec.pc, core * 0x1000 + i);
+            EXPECT_EQ(report.relatedPoint.exec.instrExecId, (core << 32U) | i);
+        }
+    }
+}
+
+TEST_F(SimtSynccheckTest, ReportsDisjointMissingRanges)
+{
+    Call(2, 1, 0x80);
+    Arrive(32);
+    Arrive(0);
+    Complete();
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_TRUE(checker.HasErrors());
+    EXPECT_TRUE(checker.AnalysisComplete());
+    const auto text = Render();
+    EXPECT_NE(text.find("Inconsistent thread block barrier execution count"), std::string::npos);
+    EXPECT_NE(text.find("Launch: 7    Core: 2    Block: 0"), std::string::npos);
+    EXPECT_NE(text.find("SIMT invocation: 1    Call PC: 0x80    Barrier PC: 0x120"), std::string::npos);
+    EXPECT_NE(text.find("Threads 0, 32: executed thread block barrier 1 time"), std::string::npos);
+    EXPECT_NE(text.find("Threads 1-31, 33-63: executed thread block barrier 0 times"), std::string::npos);
+}
+
+TEST_F(SimtSynccheckTest, CountsDistinctBranchPcsIndependently)
+{
+    for (uint32_t tid = 0; tid < 64; ++tid) {
+        Arrive(tid, tid < 32 ? 0x120 : 0x168);
+    }
+    Complete();
+    ASSERT_EQ(reports.size(), 2U);
+    EXPECT_NE(Render(0).find("Threads 32-63: executed thread block barrier 0 times"), std::string::npos);
+    EXPECT_NE(Render(1).find("Threads 0-31: executed thread block barrier 0 times"), std::string::npos);
+}
+
+TEST_F(SimtSynccheckTest, ReportsOppositeOrderWithEqualCounts)
+{
+    for (uint32_t tid = 0; tid < 64; ++tid) {
+        Arrive(tid, tid < 32 ? 0x120 : 0x168);
+        Arrive(tid, tid < 32 ? 0x168 : 0x120);
+    }
+    Complete();
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_TRUE(checker.HasErrors());
+    EXPECT_TRUE(checker.AnalysisComplete());
+    const auto text = Render();
+    EXPECT_NE(text.find("Inconsistent thread block barrier execution order"), std::string::npos);
+    EXPECT_EQ(text.find("same number of times"), std::string::npos);
+    EXPECT_NE(text.find("First divergent round: 1"), std::string::npos);
+    EXPECT_NE(text.find("Threads 0-31: Barrier PC 0x120"), std::string::npos);
+    EXPECT_NE(text.find("Threads 32-63: Barrier PC 0x168"), std::string::npos);
+}
+
+TEST_F(SimtSynccheckTest, ComparesThreadOrderAcrossInterleavedInvocations)
+{
+    for (uint32_t i = 0; i < 64; ++i) {
+        const uint32_t tid = (i * 17) % 64;
+        event.simt.invocationId = 1;
+        Arrive(tid, 0x120, 192);
+        Arrive(tid, 0x168);
+        event.simt.invocationId = 2;
+        Arrive(tid, 0x168, 192);
+        Arrive(tid, tid == 63 ? 0x168 : 0x120);
+        Arrive(tid, tid == 63 ? 0x120 : 0x168);
+    }
+    Complete();
+    ASSERT_EQ(reports.size(), 1U);
+    const auto text = Render();
+    EXPECT_NE(text.find("SIMT invocation: 2"), std::string::npos);
+    EXPECT_NE(text.find("First divergent round: 193"), std::string::npos);
+    EXPECT_NE(text.find("Threads 63: Barrier PC 0x168"), std::string::npos);
+}
+
+TEST_F(SimtSynccheckTest, LateLaneRevealsEarlierDivergence)
+{
+    event.simt.blockDimX = 4;
+    for (uint64_t pc : {0x120, 0x140, 0x168}) {
+        Arrive(0, pc);
+    }
+    for (uint64_t pc : {0x120, 0x168, 0x140}) {
+        Arrive(1, pc);
+    }
+    for (uint64_t pc : {0x140, 0x120, 0x168}) {
+        Arrive(2, pc);
+    }
+    for (uint64_t pc : {0x168, 0x120, 0x140}) {
+        Arrive(3, pc);
+    }
+    Complete();
+    ASSERT_EQ(reports.size(), 1U);
+    const auto text = Render();
+    EXPECT_NE(text.find("First divergent round: 1"), std::string::npos);
+    EXPECT_NE(text.find("Threads 0-1: Barrier PC 0x120"), std::string::npos);
+    EXPECT_NE(text.find("Threads 2: Barrier PC 0x140"), std::string::npos);
+    EXPECT_NE(text.find("Threads 3: Barrier PC 0x168"), std::string::npos);
+}
+
+TEST_F(SimtSynccheckTest, AcceptsSkewedArrivalAcrossManyWarps)
+{
+    event.simt.blockDimX = 1024;
+    for (uint32_t tid = 0; tid < 1024; ++tid) {
+        Arrive(tid, 0x120);
+        if (tid % 2 == 0) {
+            Arrive(tid, 0x168);
+        }
+    }
+    for (uint32_t tid = 1024; tid-- > 0;) {
+        if (tid % 2 != 0) {
+            Arrive(tid, 0x168);
+        }
+        Arrive(tid, 0x120);
+    }
+    Complete();
+    EXPECT_TRUE(reports.empty());
+    EXPECT_FALSE(checker.HasErrors());
+    EXPECT_TRUE(checker.AnalysisComplete());
+}
+
+TEST_F(SimtSynccheckTest, CountsLoopIterationsAcrossThreeDimensions)
+{
+    event.simt.blockDimX = 8;
+    event.simt.blockDimY = 4;
+    event.simt.blockDimZ = 2;
+    for (uint32_t tid = 0; tid < 64; ++tid) {
+        Arrive(tid, 0x120, 3);
+        Arrive(tid, 0x168, tid < 32 ? 3 : 2);
+    }
+    Complete();
+    ASSERT_EQ(reports.size(), 1U);
+    const auto text = Render();
+    EXPECT_NE(text.find("Barrier PC: 0x168"), std::string::npos);
+    EXPECT_EQ(text.find("Maximum count"), std::string::npos);
+    EXPECT_NE(
+        text.find("All threads in the block must execute this barrier the same number of times."), std::string::npos);
+    EXPECT_NE(text.find("Block dimensions: (8, 4, 2)"), std::string::npos);
+    EXPECT_NE(text.find("Threads 0-31: executed thread block barrier 3 times"), std::string::npos);
+    EXPECT_NE(text.find("Threads 32-63: executed thread block barrier 2 times"), std::string::npos);
+}
+
+TEST_F(SimtSynccheckTest, SeparatesInvocationsCoresAndBlocks)
+{
+    for (uint32_t tid = 0; tid < 64; ++tid) {
+        event.header.executor.phyCoreId = 2;
+        event.header.executor.blockId = 0;
+        event.simt.invocationId = 1;
+        Arrive(tid);
+        event.simt.invocationId = 2;
+        if (tid != 0) {
+            Arrive(tid);
+        }
+        event.header.executor.phyCoreId = 3;
+        Arrive(tid, 0x120, 2);
+        event.header.executor.phyCoreId = 2;
+        event.header.executor.blockId = 1;
+        Arrive(tid, 0x120, 3);
+    }
+    Complete();
+    ASSERT_EQ(reports.size(), 1U);
+    const auto text = Render();
+    EXPECT_NE(text.find("SIMT invocation: 2"), std::string::npos);
+    EXPECT_NE(text.find("Threads 1-63: executed thread block barrier 1 time"), std::string::npos);
+    EXPECT_NE(text.find("Threads 0: executed thread block barrier 0 times"), std::string::npos);
+}
+
+TEST_F(SimtSynccheckTest, AcceptsUniformCountsAcrossCoresAndBlocks)
+{
+    for (uint32_t core : {1U, 2U}) {
+        event.header.executor.phyCoreId = core;
+        for (uint32_t block : {0U, 1U}) {
+            event.header.executor.blockId = block;
+            for (uint32_t tid = 0; tid < 64; ++tid) {
+                Arrive(tid, 0x120, core + block);
+            }
+        }
+    }
+    Complete();
+    EXPECT_TRUE(reports.empty());
+    EXPECT_TRUE(checker.AnalysisComplete());
+    EXPECT_FALSE(checker.HasErrors());
+    EXPECT_NE(checker.Summary().find("simt_barriers=512"), std::string::npos);
+}
+
+TEST_F(SimtSynccheckTest, SuppressesIncompleteLaunchOnly)
+{
+    Arrive(0);
+    Complete(ACLSAN_OPERATOR_EXECUTION_FLAG_DROPPED);
+    EXPECT_TRUE(checker.TakeLaunchIncomplete(7));
+    checker.OnKernelLaunch(++event.header.launchId, {});
+    Arrive(0);
+    Complete(ACLSAN_OPERATOR_EXECUTION_FLAG_INCOMPLETE);
+    EXPECT_TRUE(checker.TakeLaunchIncomplete(8));
+    checker.OnKernelLaunch(++event.header.launchId, {});
+    Arrive(0);
+    Complete(0, 1);
+    EXPECT_TRUE(checker.TakeLaunchIncomplete(9));
+    EXPECT_TRUE(reports.empty());
+    EXPECT_FALSE(checker.HasErrors());
+    EXPECT_FALSE(checker.AnalysisComplete());
+    checker.OnKernelLaunch(++event.header.launchId, {});
+    Arrive(0);
+    Arrive(1, 0x120, 2);
+    Complete();
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_NE(Render().find("Threads 1: executed thread block barrier 2 times"), std::string::npos);
+    EXPECT_NE(Render().find("Threads 2-63: executed thread block barrier 0 times"), std::string::npos);
+    EXPECT_NE(Render().find("Threads 0: executed thread block barrier 1 time"), std::string::npos);
 }
 
 TEST(SynccheckTest, TracksFlagAndSyncBufStatesIndependently)

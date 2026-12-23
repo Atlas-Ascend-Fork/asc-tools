@@ -183,6 +183,7 @@ enum class NpuCheckReportPattern : std::uint32_t {
     SYNCCHECK_DEADLOCK = 0x0406,
     SYNCCHECK_OBJECT_NOT_INITIALIZED = 0x0407,
     SYNCCHECK_INSTRUCTION_SEQUENCE_MISMATCH = 0x0408,
+    SYNCCHECK_SIMT_BARRIER_MISMATCH = 0x0409,
 
     SOCCHECK_UNINITIALIZED_STATE_READ = 0x0501,
     SOCCHECK_REGISTER_MISMATCH = 0x0502,
@@ -211,6 +212,7 @@ enum class NpuCheckSyncDetailKind {
     PAIRING = 2,
     SEQUENCE = 3,
     OBJECT = 4,
+    SIMT_BARRIER = 5,
 };
 
 enum class NpuCheckSyncPrimitiveKind {
@@ -341,8 +343,19 @@ struct NpuCheckSyncObjectError {
     std::uint64_t timeoutNs = 0;
 };
 
+struct NpuCheckSimtBarrierError {
+    std::uint64_t invocationId = 0;
+    std::uint32_t blockDimX = 0;
+    std::uint32_t blockDimY = 0;
+    std::uint32_t blockDimZ = 0;
+    std::vector<std::uint64_t> counts;
+    std::uint64_t divergentRound = 0;
+    std::vector<std::uint64_t> divergentPcs;
+};
+
 using NpuCheckSyncErrorDetail = std::variant<
-    NpuCheckSyncBarrierError, NpuCheckSyncPairingError, NpuCheckSyncSequenceError, NpuCheckSyncObjectError>;
+    NpuCheckSyncBarrierError, NpuCheckSyncPairingError, NpuCheckSyncSequenceError, NpuCheckSyncObjectError,
+    NpuCheckSimtBarrierError>;
 
 struct NpuCheckSocStateRef {
     std::uint32_t stateKind = 0;  // Checker-defined SOC state category; 0 means unknown.

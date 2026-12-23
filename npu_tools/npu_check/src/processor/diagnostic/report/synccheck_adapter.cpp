@@ -14,6 +14,7 @@
 #include "diagnostic/report/report_catalog.h"
 #include "diagnostic/report/report_fields.h"
 
+#include <map>
 #include <sstream>
 
 namespace npucheck::detail {
@@ -269,6 +270,11 @@ bool ValidateObjectDetail(const NpuCheckSynccheckReport& report)
 bool ValidateSyncReportDetail(const NpuCheckSynccheckReport& report)
 {
     switch (report.common.pattern) {
+        case NpuCheckReportPattern::SYNCCHECK_SIMT_BARRIER_MISMATCH:
+            return report.detailKind == NpuCheckSyncDetailKind::SIMT_BARRIER &&
+                   report.primitiveKind == NpuCheckSyncPrimitiveKind::BARRIER && report.hasRelatedPoint &&
+                   IsActualPoint(report.relatedPoint) &&
+                   std::holds_alternative<NpuCheckSimtBarrierError>(report.detail);
         case NpuCheckReportPattern::SYNCCHECK_INTRA_CORE_DIVERGENT:
         case NpuCheckReportPattern::SYNCCHECK_INTER_CORE_DIVERGENT:
         case NpuCheckReportPattern::SYNCCHECK_PARTICIPANT_MISMATCH:
@@ -342,6 +348,41 @@ std::string ActualRelatedPointLine(const NpuCheckSyncPoint& point, const ReportF
     return os.str();
 }
 
+std::string SimtThreadLines(const NpuCheckSimtBarrierError& detail)
+{
+    const bool order = detail.divergentRound != 0;
+    const auto& values = order ? detail.divergentPcs : detail.counts;
+    const auto compare = [order](uint64_t a, uint64_t b) { return order ? a < b : a > b; };
+    std::map<uint64_t, std::vector<size_t>, decltype(compare)> groups(compare);
+    for (size_t tid = 0; tid < values.size(); ++tid) {
+        groups[values[tid]].push_back(tid);
+    }
+
+    std::ostringstream lines;
+    for (const auto& [value, threads] : groups) {
+        lines << "=========     Threads ";
+        for (size_t i = 0; i < threads.size(); ++i) {
+            const auto start = threads[i];
+            lines << (i == 0 ? "" : ", ") << start;
+            while (i + 1 < threads.size() && threads[i + 1] == threads[i] + 1) {
+                ++i;
+            }
+            if (threads[i] != start) {
+                lines << '-' << threads[i];
+            }
+        }
+        if (order) {
+            lines << ": Barrier PC 0x" << Hex(value) << '\n';
+        } else {
+            lines << ": executed thread block barrier " << value << (value == 1 ? " time\n" : " times\n");
+        }
+    }
+    if (!order) {
+        lines << "=========     All threads in the block must execute this barrier the same number of times.\n";
+    }
+    return lines.str();
+}
+
 ReportRecord ToReportRecord(const NpuCheckSynccheckReport& report)
 {
     ReportFields fields;
@@ -360,6 +401,19 @@ ReportRecord ToReportRecord(const NpuCheckSynccheckReport& report)
     }
 
     switch (report.detailKind) {
+        case NpuCheckSyncDetailKind::SIMT_BARRIER: {
+            const auto& detail = std::get<NpuCheckSimtBarrierError>(report.detail);
+            fields["invocationId"] = std::to_string(detail.invocationId);
+            fields["simtCallPc"] =
+                report.relatedPoint.exec.pc == 0U ? "unknown" : "0x" + Hex(report.relatedPoint.exec.pc);
+            fields["dimensions"] = std::to_string(detail.blockDimX) + ", " + std::to_string(detail.blockDimY) + ", " +
+                                   std::to_string(detail.blockDimZ);
+            const bool order = detail.divergentRound != 0;
+            fields["mismatch"] = order ? "order" : "count";
+            fields["comparison"] = order ? "    First divergent round: " + std::to_string(detail.divergentRound) : "";
+            fields["threadLines"] = SimtThreadLines(detail);
+            break;
+        }
         case NpuCheckSyncDetailKind::BARRIER: {
             const auto& detail = std::get<NpuCheckSyncBarrierError>(report.detail);
             fields["reason"] = OrUnknown(detail.reason);

@@ -155,15 +155,15 @@ __aicore__ inline void WriteTraceRecord(
 // A scalar caller normally updates invocation state before the SIMT function.
 // Pure SIMT kernels can establish their first invocation lazily in the lane
 // writer below, so they do not depend on an application-side scalar call.
-__aicore__ inline void WriteSimtCallContext(__gm__ uint8_t* memInfo, int64_t pc)
+__aicore__ inline uint64_t WriteSimtCallContext(__gm__ uint8_t* memInfo, int64_t pc)
 {
     if (memInfo == nullptr) {
-        return;
+        return 0U;
     }
     auto* trace = reinterpret_cast<__gm__ AclsanTraceBufferHeader*>(memInfo);
     const uint32_t coreId = static_cast<uint32_t>(get_coreid());
     if (!IsTraceSegmentValid(trace, coreId) || trace->simtSegmentBytes != ASCSAN_SIMT_SEGMENT_BYTES) {
-        return;
+        return 0U;
     }
     auto* sidecar = reinterpret_cast<__gm__ const AclsanSimtTraceHeader*>(memInfo + ASCSAN_SIMT_SEGMENT_OFFSET);
     const bool fifo = sidecar->version == ASCSAN_SIMT_FIFO_VERSION;
@@ -171,18 +171,23 @@ __aicore__ inline void WriteSimtCallContext(__gm__ uint8_t* memInfo, int64_t pc)
         sidecar->bytes != ASCSAN_SIMT_SEGMENT_BYTES || sidecar->physicalCoreCount != ASCSAN_PHYSICAL_CORE_SLOT_COUNT ||
         sidecar->threadsPerCore != ASCSAN_SIMT_THREADS_PER_CORE ||
         sidecar->recordsPerThread != (fifo ? ASCSAN_SIMT_FIFO_CAPACITY : ASCSAN_SIMT_RECORDS_PER_THREAD)) {
-        return;
+        return 0U;
     }
     auto* core = reinterpret_cast<__gm__ AclsanSimtCoreHeader*>(
         memInfo + ASCSAN_SIMT_SEGMENT_OFFSET + sizeof(AclsanSimtTraceHeader) +
         static_cast<uint64_t>(coreId) * ASCSAN_SIMT_CORE_BYTES);
     if (core->invocationId == UINT64_MAX || (!fifo && core->invocationId >= ASCSAN_SIMT_COMPLETION_BITS)) {
         core->flags = ASCSAN_SIMT_COVERAGE_INCOMPLETE;
-    } else {
-        core->invocationId = core->invocationId + 1U;
+        dcci(core, cache_line_t::ENTIRE_DATA_CACHE, dcci_dst_t::CACHELINE_OUT);
+        return 0U;
     }
-    core->scalarPc = static_cast<uint64_t>(pc);
+    const uint64_t invocation = core->invocationId + 1U;
+    core->invocationId = invocation;
+    if (!fifo) {
+        core->scalarPc = static_cast<uint64_t>(pc);
+    }
     dcci(core, cache_line_t::ENTIRE_DATA_CACHE, dcci_dst_t::CACHELINE_OUT);
+    return fifo ? invocation : 0U;
 }
 
 #if defined(NPU_CHECK_SIMT_PROBE) && defined(__NPU_ARCH__) && __NPU_ARCH__ == 3510 && defined(__DAV_VEC__)
@@ -275,6 +280,32 @@ __simt_callee__ __aicore__ inline void StoreSimtFifoPayload(
     __builtin_cce_stg_uncache_b64(words + 7, static_cast<int64_t>(dimensionsAndKind), shared);
 }
 
+__simt_callee__ __aicore__ inline uint64_t LoadSimtControl64(__gm__ uint64_t* value)
+{
+    return static_cast<uint64_t>(__builtin_cce_ldg_uncache_s64(
+        reinterpret_cast<__gm__ int64_t*>(value), static_cast<uint32_t>(LD_L2CacheType::L2_CACHE_HINT_NOTALLOC_KEEP)));
+}
+
+// END completes a lane even when its BEGIN could not be published. Only the owner can count it once.
+__simt_callee__ __aicore__ inline void CompleteSimtFifoLane(
+    __gm__ AclsanSimtFifoLane* lane, __gm__ SimtFifoCompletion* completion, uint32_t owner, uint32_t lanes)
+{
+    constexpr auto shared = ST_L2CacheType::L2_CACHE_HINT_WTS_FV;
+    const uint32_t invocation = static_cast<uint32_t>(lane->invocationId);
+    __threadfence();
+    if (atomicCAS<shared>(&lane->owner, owner, 0U) != owner) {
+        StoreSimtControl(&completion->invalidContext, 1U);
+        return;
+    }
+    if (atomicAdd<shared>(&completion->endedThreads, 1U) == lanes - 1U) {
+        StoreSimtControl(&completion->endedThreads, 0U);
+        // Make the reset visible before publishing completion to the next invocation.
+        __threadfence();
+        StoreSimtControl(&completion->completedCalls, invocation);
+        __threadfence();
+    }
+}
+
 __simt_callee__ __aicore__ inline void WriteSimtFifoRecord(
     __gm__ uint8_t* coreAddress, __gm__ SimtFifoFirstLoss* firstLoss, uint32_t core, AclsanSimtRawTraceRecord payload,
     uint32_t elementBytes)
@@ -287,40 +318,51 @@ __simt_callee__ __aicore__ inline void WriteSimtFifoRecord(
     auto* write = reinterpret_cast<__gm__ AclsanSimtFifoWriteControl*>(coreAddress + SimtFifoWriteOffset) + slot;
     auto* read = reinterpret_cast<__gm__ const uint32_t*>(coreAddress + SimtFifoReadOffset) + slot;
     auto* lane = reinterpret_cast<__gm__ AclsanSimtFifoLane*>(coreAddress + SimtFifoLaneOffset) + slot;
+    auto* completion = reinterpret_cast<__gm__ SimtFifoCompletion*>(coreAddress + sizeof(AclsanSimtCoreHeader));
     const bool begin = payload.instructionId == ASCSAN_SIMT_START_INSTRUCTION_ID;
     const bool end = payload.instructionId == ASCSAN_SIMT_END_INSTRUCTION_ID;
+    const bool barrier = payload.instructionId == ASCSAN_SIMT_BARRIER_INSTRUCTION_ID;
     constexpr auto shared = ST_L2CacheType::L2_CACHE_HINT_WTS_FV;
     if (begin) {
         if (atomicCAS<shared>(&lane->owner, 0U, SIMT_FIFO_LANE_ACTIVE) != 0U) {
             // Without an unambiguous owner, discard later records from this slot.
+            StoreSimtControl(&completion->invalidContext, 1U);
             atomicExch<shared>(&lane->owner, SIMT_FIFO_LANE_COLLIDED);
             MarkSimtFifoLoss(
                 write, firstLoss, SimtFifoLoss::OwnerConflict, core, slot, LoadSimtControl(&write->writeSequence),
                 LoadSimtControl(read));
             return;
         }
-        auto* context = reinterpret_cast<__gm__ const volatile AclsanSimtCoreHeader*>(coreAddress);
-        const uint64_t invocation = context->invocationId;
-        lane->scalarPc = context->scalarPc;
-        lane->invocationId = invocation == 0U ? 1U : invocation;
-        lane->blockId = payload.blockId;
-        if (context->flags != 0U || context->invocationId != invocation) {
+        auto* context = reinterpret_cast<__gm__ AclsanSimtCoreHeader*>(coreAddress);
+        // Scalar can issue ahead. Number invocations in SIMT execution order.
+        const uint64_t issued = LoadSimtControl64(&context->invocationId);
+        const uint32_t completed = issued == 0U ? 0U : LoadSimtControl(&completion->completedCalls);
+        const bool invalidCall = issued != 0U && issued <= completed;
+        if (LoadSimtControl(&completion->invalidContext) != 0U || LoadSimtControl(&context->flags) != 0U ||
+            invalidCall) {
+            StoreSimtControl(&completion->invalidContext, 1U);
             atomicExch<shared>(&lane->owner, SIMT_FIFO_LANE_COLLIDED);
             MarkSimtFifoLoss(
                 write, firstLoss, SimtFifoLoss::InvalidContext, core, slot, LoadSimtControl(&write->writeSequence),
                 LoadSimtControl(read));
             return;
         }
+        lane->invocationId = static_cast<uint64_t>(completed) + 1U;
+        lane->blockId = payload.blockId;
     } else {
         const uint32_t owner = LoadSimtControl(&lane->owner);
         if (owner == SIMT_FIFO_LANE_SUPPRESSED && lane->blockId == payload.blockId) {
             if (end) {
-                __threadfence();
-                atomicCAS<shared>(&lane->owner, SIMT_FIFO_LANE_SUPPRESSED, 0U);
+                CompleteSimtFifoLane(lane, completion, SIMT_FIFO_LANE_SUPPRESSED, lanes);
             }
             return;
         }
-        if (owner != SIMT_FIFO_LANE_ACTIVE || lane->blockId != payload.blockId || (!end && elementBytes == 0U)) {
+        if (owner != SIMT_FIFO_LANE_ACTIVE || lane->blockId != payload.blockId ||
+            (!end && !barrier && elementBytes == 0U)) {
+            if (end) {
+                // An unmatched END must not advance a different invocation's cursor.
+                StoreSimtControl(&completion->invalidContext, 1U);
+            }
             MarkSimtFifoLoss(
                 write, firstLoss, SimtFifoLoss::InvalidContext, core, slot, LoadSimtControl(&write->writeSequence),
                 LoadSimtControl(read));
@@ -336,19 +378,21 @@ __simt_callee__ __aicore__ inline void WriteSimtFifoRecord(
             __threadfence();
             atomicCAS<shared>(&lane->owner, SIMT_FIFO_LANE_ACTIVE, SIMT_FIFO_LANE_SUPPRESSED);
         }
-        auto reason =
-            begin ? SimtFifoLoss::BeginTimeout : (end ? SimtFifoLoss::EndTimeout : SimtFifoLoss::MemoryTimeout);
+        auto reason = begin   ? SimtFifoLoss::BeginTimeout :
+                      end     ? SimtFifoLoss::EndTimeout :
+                      barrier ? SimtFifoLoss::BarrierTimeout :
+                                SimtFifoLoss::MemoryTimeout;
         if (sequence == UINT32_MAX || ack > sequence) {
             reason = SimtFifoLoss::InvalidCursor;
         }
         MarkSimtFifoLoss(write, firstLoss, reason, core, slot, sequence, ack);
     } else {
         payload.invocationId = lane->invocationId;
-        payload.scalarPc = lane->scalarPc;
         payload.reserved = static_cast<uint32_t>(
-            begin ? AclsanSimtRecordKind::Begin :
-            end   ? AclsanSimtRecordKind::End :
-                    AclsanSimtRecordKind::Memory);
+            begin   ? AclsanSimtRecordKind::Begin :
+            end     ? AclsanSimtRecordKind::End :
+            barrier ? AclsanSimtRecordKind::Barrier :
+                      AclsanSimtRecordKind::Memory);
         auto* record = reinterpret_cast<__gm__ AclsanSimtRawTraceRecord*>(coreAddress + SimtFifoRecordsOffset) +
                        slot * ASCSAN_SIMT_FIFO_CAPACITY + sequence % ASCSAN_SIMT_FIFO_CAPACITY;
         StoreSimtFifoPayload(record, payload);
@@ -356,8 +400,7 @@ __simt_callee__ __aicore__ inline void WriteSimtFifoRecord(
         StoreSimtControl(&write->writeSequence, sequence + 1U);
     }
     if (end) {
-        __threadfence();
-        atomicCAS<shared>(&lane->owner, SIMT_FIFO_LANE_ACTIVE, 0U);
+        CompleteSimtFifoLane(lane, completion, SIMT_FIFO_LANE_ACTIVE, lanes);
     }
 }
 
@@ -431,7 +474,7 @@ __simt_callee__ __aicore__ inline void WriteSimtTraceRecord(
         WriteSimtFifoRecord(coreAddress, &sidecar->firstLoss, coreId, payload, elementBytes);
         return;
     }
-    if (instructionId == ASCSAN_SIMT_START_INSTRUCTION_ID) {
+    if (instructionId == ASCSAN_SIMT_START_INSTRUCTION_ID || instructionId == ASCSAN_SIMT_BARRIER_INSTRUCTION_ID) {
         return;
     }
     auto* core = reinterpret_cast<__gm__ AclsanSimtCoreHeader*>(coreAddress);

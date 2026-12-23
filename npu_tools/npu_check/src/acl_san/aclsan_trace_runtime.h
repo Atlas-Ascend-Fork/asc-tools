@@ -80,6 +80,7 @@ struct PreparedTraceLaunch {
     std::shared_ptr<NpubitUbHandle> hibitHandle;
     bool instrumented = false;
     bool pureSimt = false;
+    bool simtMemoryEnabled = false;
     AclsanUbLaunchMetadata ubMetadata{};
     AclsanUbLayout ubLayout{};
     uint64_t launchId = 0;

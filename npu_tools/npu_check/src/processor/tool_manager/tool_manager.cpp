@@ -682,6 +682,11 @@ void ToolManager::CountDeviceCallbackLocked(AclsanCallbackId cbid, const void* c
                 ++simtVfMemEvents_;
             }
             break;
+        case ACLSAN_CBID_DEVICE_SIMT_SYNC:
+            if (static_cast<const AclsanDeviceSimtSyncData*>(cbdata)->syncKind == ACLSAN_SIMT_SYNC_CALL) {
+                break;
+            }
+            [[fallthrough]];
         case ACLSAN_CBID_DEVICE_SYNC:
             ++syncEvents_;
             break;

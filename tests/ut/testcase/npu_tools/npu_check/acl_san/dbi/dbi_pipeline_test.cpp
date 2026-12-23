@@ -54,11 +54,12 @@ TEST(DbiPipelineTest, AddsScalarDependencyForEveryMemoryConsumerGroup)
 TEST(DbiPipelineTest, ObjectAndCtrlbinPlansAgreeForEveryProbeMask)
 {
     const std::pair<uint32_t, ProbeGroup> groupBits[] = {
-        {PROBE_GROUP_MTE1, ProbeGroup::Mte1},         {PROBE_GROUP_MTE2, ProbeGroup::Mte2},
-        {PROBE_GROUP_MTE3, ProbeGroup::Mte3},         {PROBE_GROUP_FIXPIPE, ProbeGroup::Fixpipe},
-        {PROBE_GROUP_SYNC, ProbeGroup::Sync},         {PROBE_GROUP_SCALAR, ProbeGroup::Scalar},
-        {PROBE_GROUP_MATRIX, ProbeGroup::Matrix},     {PROBE_GROUP_VECTOR, ProbeGroup::Vector},
-        {PROBE_GROUP_BOUNDARY, ProbeGroup::Boundary}, {PROBE_GROUP_SIMT, ProbeGroup::Simt},
+        {PROBE_GROUP_MTE1, ProbeGroup::Mte1},          {PROBE_GROUP_MTE2, ProbeGroup::Mte2},
+        {PROBE_GROUP_MTE3, ProbeGroup::Mte3},          {PROBE_GROUP_FIXPIPE, ProbeGroup::Fixpipe},
+        {PROBE_GROUP_SYNC, ProbeGroup::Sync},          {PROBE_GROUP_SCALAR, ProbeGroup::Scalar},
+        {PROBE_GROUP_MATRIX, ProbeGroup::Matrix},      {PROBE_GROUP_VECTOR, ProbeGroup::Vector},
+        {PROBE_GROUP_BOUNDARY, ProbeGroup::Boundary},  {PROBE_GROUP_SIMT, ProbeGroup::Simt},
+        {PROBE_GROUP_SIMT_SYNC, ProbeGroup::SimtSync},
     };
     for (uint32_t mask = 0; mask <= PROBE_GROUP_ALL; ++mask) {
         std::vector<ProbeGroup> rawGroups;
@@ -78,6 +79,7 @@ TEST(DbiPipelineTest, NamesNewPipelineGroups)
     EXPECT_EQ(ProbeGroupName(ProbeGroup::Matrix), "matrix");
     EXPECT_EQ(ProbeGroupName(ProbeGroup::Vector), "vector");
     EXPECT_EQ(ProbeGroupName(ProbeGroup::Simt), "simt");
+    EXPECT_EQ(ProbeGroupName(ProbeGroup::SimtSync), "simt_sync");
     EXPECT_EQ(PROBE_GROUP_ALL & PROBE_GROUP_MATRIX, PROBE_GROUP_MATRIX);
     EXPECT_EQ(PROBE_GROUP_ALL & PROBE_GROUP_VECTOR, PROBE_GROUP_VECTOR);
 }
@@ -229,9 +231,16 @@ TEST(DbiPipelineTest, CompleteProbeSetCoversAicAndMixKernels)
 {
     const std::vector<ProbeGroup> requested{ProbeGroup::Mte2};
     auto cubeGroups = AllProbeGroups();
-    cubeGroups.erase(std::remove(cubeGroups.begin(), cubeGroups.end(), ProbeGroup::Simt), cubeGroups.end());
+    cubeGroups.erase(std::remove_if(cubeGroups.begin(), cubeGroups.end(), IsSimtProbeGroup), cubeGroups.end());
     EXPECT_EQ(ResolveProbeGroups(requested, ProbeCoreType::Aic, true), cubeGroups);
-    EXPECT_EQ(ResolveProbeGroups(requested, ProbeCoreType::Mix, true), AllProbeGroups());
+    EXPECT_EQ(ResolveProbeGroups(requested, ProbeCoreType::Mix, true), cubeGroups);
+    auto memoryGroups = cubeGroups;
+    memoryGroups.push_back(ProbeGroup::Simt);
+    EXPECT_EQ(ResolveProbeGroups({ProbeGroup::Simt}, ProbeCoreType::Mix, true), memoryGroups);
+    auto syncGroups = cubeGroups;
+    syncGroups.push_back(ProbeGroup::SimtSync);
+    EXPECT_EQ(ResolveProbeGroups({ProbeGroup::SimtSync}, ProbeCoreType::Mix, true), syncGroups);
+    EXPECT_EQ(ResolveProbeGroups({ProbeGroup::Simt, ProbeGroup::SimtSync}, ProbeCoreType::Mix, true), AllProbeGroups());
     EXPECT_EQ(
         ResolveProbeGroups(requested, ProbeCoreType::Aiv, true),
         (std::vector<ProbeGroup>{ProbeGroup::Mte2, ProbeGroup::Scalar}));
@@ -419,9 +428,11 @@ TEST(CtrlbinGeneratorTest, GeneratedCatalogMatchesEveryBindingSymbol)
         const GeneratedProbeSource generated = GenerateProbeSource("dav-3510", group);
         ASSERT_TRUE(generated.success) << generated.diagnostic;
         for (const auto& symbol : generated.symbols) {
-            // SIMT_CALL is the same weak probe in both independently selectable groups.
-            // Count its canonical SIMT definition once, matching its single ctrlbin binding.
-            if (group != ProbeGroup::Vector || symbol != "__npu_check_probe_simt_call") {
+            // Count shared weak definitions once under their canonical SIMT group.
+            const bool sharedCall = symbol == "__npu_check_probe_simt_call" && group != ProbeGroup::Simt;
+            const bool sharedBoundary = group == ProbeGroup::SimtSync && (symbol == "__npu_check_probe_simt_start" ||
+                                                                          symbol == "__npu_check_probe_simt_end");
+            if (!sharedCall && !sharedBoundary) {
                 generatedSymbols.push_back(symbol);
             }
         }

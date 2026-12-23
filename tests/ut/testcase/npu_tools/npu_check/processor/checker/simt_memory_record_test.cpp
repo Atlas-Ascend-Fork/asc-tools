@@ -290,6 +290,62 @@ TEST(SimtTraceTest, RejectsMissingOrTruncatedSidecar)
     EXPECT_FALSE(ParseSimtTraceBuffer(buffer.data(), buffer.size(), ASCSAN_PHYSICAL_CORE_SLOT_COUNT, 1, 9, 0, true).ok);
 }
 
+TEST(SimtTraceTest, FifoTracksManyCoresAcrossOutOfOrderCompletions)
+{
+    SimtFifoBoundaries tracker;
+    AclsanSimtRawTraceRecord record{};
+    record.blockDimX = 2;
+    record.blockDimY = record.blockDimZ = 1;
+    const auto observe = [&](uint32_t core, uint64_t call, uint32_t lane, bool begin) {
+        record.invocationId = call;
+        record.threadX = lane;
+        record.reserved = static_cast<uint32_t>(begin ? AclsanSimtRecordKind::Begin : AclsanSimtRecordKind::End);
+        record.instructionId = begin ? ASCSAN_SIMT_START_INSTRUCTION_ID : ASCSAN_SIMT_END_INSTRUCTION_ID;
+        return tracker.Observe(record, core, lane, 1);
+    };
+    // One FIFO lane can drain well ahead of another. Leave 72 * 256 calls open at once.
+    for (uint32_t lane = 0; lane < 2; ++lane) {
+        for (uint32_t core = 0; core < ASCSAN_PHYSICAL_CORE_SLOT_COUNT; ++core) {
+            if (IsAicPhysicalCore(core)) {
+                continue;
+            }
+            for (uint32_t call = 1; call <= 256; ++call) {
+                ASSERT_TRUE(observe(core, call, lane, true));
+                ASSERT_TRUE(observe(core, call, lane, false));
+            }
+        }
+        EXPECT_EQ(tracker.Complete(), lane == 1);
+    }
+    constexpr auto core = ASCSAN_AIC_CORES_PER_DIE;
+    EXPECT_FALSE(observe(core, 1, 0, true));
+    EXPECT_FALSE(observe(core, 64, 1, true));
+    EXPECT_FALSE(observe(core, 65, 0, false));
+    EXPECT_FALSE(observe(core, 256, 1, true));
+    EXPECT_FALSE(tracker.Complete(1));
+}
+
+TEST(SimtTraceTest, RetiringNewerCallDoesNotHideOlderCall)
+{
+    SimtFifoBoundaries tracker;
+    AclsanSimtRawTraceRecord record{};
+    record.blockDimX = record.blockDimY = record.blockDimZ = 1;
+    const auto observe = [&](uint64_t call, bool begin) {
+        record.invocationId = call;
+        record.reserved = static_cast<uint32_t>(begin ? AclsanSimtRecordKind::Begin : AclsanSimtRecordKind::End);
+        record.instructionId = begin ? ASCSAN_SIMT_START_INSTRUCTION_ID : ASCSAN_SIMT_END_INSTRUCTION_ID;
+        return tracker.Observe(record, ASCSAN_AIC_CORES_PER_DIE, 0, 1);
+    };
+    ASSERT_TRUE(observe(2, true));
+    ASSERT_TRUE(observe(2, false));
+    EXPECT_TRUE(tracker.Complete(1));
+    ASSERT_TRUE(observe(1, true));
+    EXPECT_FALSE(tracker.Complete());
+    ASSERT_TRUE(observe(1, false));
+    EXPECT_TRUE(tracker.Complete());
+    EXPECT_FALSE(tracker.Complete(1));
+    EXPECT_FALSE(observe(2, true));
+}
+
 TEST(SimtTraceTest, FifoPairsInterleavedLaneBoundariesAndRequiresExpectedBlocks)
 {
     SimtFifoBoundaries tracker;
@@ -327,6 +383,27 @@ TEST(SimtTraceTest, FifoPairsInterleavedLaneBoundariesAndRequiresExpectedBlocks)
     }
     EXPECT_TRUE(tracker.Complete(2));
     EXPECT_FALSE(observe(1, 1, AclsanSimtRecordKind::End));
+}
+
+TEST(SimtTraceTest, BarrierRequiresMatchingInstructionAndOpenLane)
+{
+    SimtFifoBoundaries tracker;
+    AclsanSimtRawTraceRecord record{};
+    record.invocationId = 1;
+    record.blockDimX = record.blockDimY = record.blockDimZ = 1;
+    bool missingBegin = false;
+    const auto observe = [&](AclsanSimtRecordKind kind, uint32_t instruction) {
+        record.reserved = static_cast<uint32_t>(kind);
+        record.instructionId = instruction;
+        return tracker.Observe(record, ASCSAN_AIC_CORES_PER_DIE, 0, 1, &missingBegin);
+    };
+    EXPECT_FALSE(observe(AclsanSimtRecordKind::Barrier, ASCSAN_SIMT_BARRIER_INSTRUCTION_ID));
+    EXPECT_TRUE(missingBegin);
+    ASSERT_TRUE(observe(AclsanSimtRecordKind::Begin, ASCSAN_SIMT_START_INSTRUCTION_ID));
+    EXPECT_FALSE(observe(AclsanSimtRecordKind::Barrier, ASCSAN_SIMT_END_INSTRUCTION_ID));
+    EXPECT_TRUE(observe(AclsanSimtRecordKind::Barrier, ASCSAN_SIMT_BARRIER_INSTRUCTION_ID));
+    ASSERT_TRUE(observe(AclsanSimtRecordKind::End, ASCSAN_SIMT_END_INSTRUCTION_ID));
+    EXPECT_FALSE(observe(AclsanSimtRecordKind::Barrier, ASCSAN_SIMT_BARRIER_INSTRUCTION_ID));
 }
 
 TEST(SimtTraceTest, FifoWrapsSlotOffsetsWithoutOverlappingHostControls)

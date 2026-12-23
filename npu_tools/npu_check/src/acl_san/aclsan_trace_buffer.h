@@ -66,14 +66,19 @@ public:
 
 private:
     struct Invocation {
+        static_assert(ASCSAN_SIMT_THREADS_PER_CORE <= UINT16_MAX);
         std::bitset<ASCSAN_SIMT_THREADS_PER_CORE> begun;
         std::bitset<ASCSAN_SIMT_THREADS_PER_CORE> ended;
-        uint32_t lanes;
+        uint16_t lanes;
+        uint16_t remaining;
         uint16_t dimX;
         uint16_t dimY;
-        uint64_t scalarPc;
     };
-    std::map<std::tuple<uint32_t, uint32_t, uint64_t>, Invocation> invocations_;
+    using Key = std::tuple<uint32_t, uint32_t, uint64_t>;
+    std::map<Key, Invocation> invocations_;
+    // One bit per completed call, grouped by core, block and 64 consecutive IDs.
+    static constexpr size_t callsPerWord = 64U;
+    std::map<Key, std::bitset<callsPerWord>> completed_;
 };
 
 bool InitializeTraceBuffer(

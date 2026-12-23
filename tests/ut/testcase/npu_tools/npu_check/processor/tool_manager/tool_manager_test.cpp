@@ -310,9 +310,10 @@ TEST(ToolManagerTest, CombinedToolsReportBothAndSubscribeSharedCallbackOnce)
         {"npu-check", "--tool", "synccheck", "--tool", "memcheck", "--tool", "memcheck", "/bin/true"}, true, true);
     ASSERT_EQ(result.initialized, 0);
     ASSERT_TRUE(result.error.empty()) << result.error;
-    EXPECT_EQ(enableCalls, 11U);
-    EXPECT_EQ(enabled.size(), 11U);
+    EXPECT_EQ(enableCalls, 12U);
+    EXPECT_EQ(enabled.size(), 12U);
     EXPECT_EQ(enabled.count({ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS}), 1U);
+    EXPECT_EQ(enabled.count({ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_SYNC}), 1U);
     EXPECT_NE(result.text.find("tool=memcheck"), std::string::npos);
     EXPECT_NE(result.text.find("tool=synccheck"), std::string::npos);
     EXPECT_NE(result.text.find("status=complete"), std::string::npos);
@@ -388,6 +389,7 @@ TEST(ToolManagerTest, ThreeToolsReportIndependentlyAndShareCallbacks)
         {ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_MEMORY_ACCESS},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS},
+        {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_SYNC},
         {ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL},
         {ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END}};
     EXPECT_EQ(enabled, expected);
@@ -465,7 +467,7 @@ TEST(ToolManagerTest, SingleCheckerAndFailedSyncRetainIndependentState)
 {
     const auto single = RunSession({"npu-check", "--tool", "synccheck", "/bin/true"}, true, true);
     ASSERT_TRUE(single.error.empty()) << single.error;
-    EXPECT_EQ(enableCalls, 4U);
+    EXPECT_EQ(enableCalls, 5U);
     EXPECT_EQ(single.text.find("tool=memcheck"), std::string::npos);
     EXPECT_NE(single.text.find("tool=synccheck"), std::string::npos);
     const auto incomplete =

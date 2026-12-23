@@ -13,7 +13,7 @@ When using this tool through an Agent, refer to the [tool-npu-check Skill](../..
 | Feature | Purpose | Issues Checked |
 | --- | --- | --- |
 | `memcheck` | Checks out-of-bounds access issues | Out-of-bounds accesses in an operator, such as accessing unallocated GM or an address beyond the buffer size in the AI Core |
-| `synccheck` | Checks whether device synchronization operations are correctly paired | Repeated event notifications, waits for events that have not been notified, notifications without corresponding waits, and mismatched notification/wait pairs |
+| `synccheck` | Checks for incorrect use of device synchronization operations | Repeated event notifications, waits without notifications, notifications without waits, mismatched event pairs, and inconsistent barrier counts or execution order |
 | `initcheck` | Checks whether persistent registers and memory are initialized before use | Data-transfer or compute instructions using persistent registers before they are set, or reads from uninitialized memory |
 | `racecheck` | Checks conflicting memory accesses that lack required synchronization | Read-after-write, write-after-read, and write-after-write races and atomic write semantic conflicts |
 
@@ -108,7 +108,7 @@ This command sets the operator execution timeout to 5 seconds to help investigat
 - Device checking currently covers Ascend 950PR&950DT series products.
 - A single invocation of a single operator through either `<<<>>>` or ACLNN is currently supported.
 - `memcheck` checks out-of-bounds GM accesses from supported instructions and accesses beyond buffer boundaries in UB, L1, L0A, L0B, and L0C.
-- `synccheck` checks intra-core and inter-core synchronization pairing issues and repeated synchronization setting issues.
+- `synccheck` checks intra-core and inter-core synchronization pairs and detects repeated event notifications within a core.
 - `initcheck` checks initialization of persistent registers required by data-transfer and compute instructions, as well as initialization of GM, UB, L1, L0A, L0B, and L0C memory.
 - `racecheck` checks conflicting accesses to GM, UB, L1, L0A, L0B, and L0C.
 - `racecheck` supports ADD/MIN/MAX/EXCH/CAS atomic write checking. Writes using the same atomic mode are not considered race conflicts; writes using different atomic modes report an atomic write semantic conflict when their address ranges overlap and required synchronization is missing. Atomic writes are also checked for conflicts with ordinary reads and writes.
@@ -137,5 +137,8 @@ This command sets the operator execution timeout to 5 seconds to help investigat
   | Inter-core mode 2: AIC and all AIVs in one group | `CrossCoreSetFlag<2, pipe>/CrossCoreWaitFlag<2, pipe>` | `asc_sync_block_arrive/asc_sync_block_wait` |
   | Inter-core mode 4: AIC and one AIV in one group | `CrossCoreSetFlag<4, pipe>/CrossCoreWaitFlag<4, pipe>` | `asc_sync_intra_arrive/asc_sync_intra_wait` |
   | Hardware synchronization across all cores | `SyncAll<isAIVOnly>()` and `SyncAll<isAIVOnly, config>()` without workspace arguments | None |
+  | SIMT thread block barriers | `AscendC::Simt::ThreadBarrier()`, `cooperative_groups::thread_block::sync()`, `cooperative_groups::thread_block_tile<2048>::sync()` | `asc_syncthreads()` |
 
   If diagnostics indicate mismatched synchronization operations, initialization issues, or race conditions within a high-level API, the diagnostic results reported for this run are unreliable.
+
+- For SIMT synchronization, `synccheck` does not check memory fences (`asc_threadfence()`, `asc_threadfence_block()`, and `AscendC::Simt::ThreadFence()`), intra-warp synchronization, or software synchronization across warps.

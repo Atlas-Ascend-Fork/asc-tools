@@ -200,10 +200,11 @@ static_assert(TraceRecordOffset(0U, 0U) == 13888U);
 // core and linear thread owns a fixed partition; no lane shares a write cursor.
 constexpr uint64_t ASCSAN_SIMT_TRACE_MAGIC = 0x53494D5454524331ULL;
 constexpr uint32_t ASCSAN_SIMT_TRACE_VERSION = 3U;
-// Version 6: write controls carry loss flags and the header carries the first loss.
-constexpr uint32_t ASCSAN_SIMT_FIFO_VERSION = 6U;
-constexpr uint32_t ASCSAN_SIMT_START_INSTRUCTION_ID = 476U; // TRI SIMT_START.
-constexpr uint32_t ASCSAN_SIMT_END_INSTRUCTION_ID = 477U;   // TRI SIMT_END.
+// FIFO lanes carry the invocation number. Scalar records carry the call site.
+constexpr uint32_t ASCSAN_SIMT_FIFO_VERSION = 11U;
+constexpr uint32_t ASCSAN_SIMT_BARRIER_INSTRUCTION_ID = 436U; // TRI THREAD_BLOCK_BARRIER.
+constexpr uint32_t ASCSAN_SIMT_START_INSTRUCTION_ID = 476U;   // TRI SIMT_START.
+constexpr uint32_t ASCSAN_SIMT_END_INSTRUCTION_ID = 477U;     // TRI SIMT_END.
 constexpr uint32_t ASCSAN_SIMT_THREADS_PER_CORE = 2048U;
 constexpr size_t ASCSAN_SIMT_CORE_BYTES = 24U * 1024U * 1024U;
 constexpr size_t ASCSAN_SIMT_THREAD_BYTES = ASCSAN_SIMT_CORE_BYTES / ASCSAN_SIMT_THREADS_PER_CORE;
@@ -222,8 +223,9 @@ enum class SimtFifoLoss : uint32_t {
     OwnerConflict = 1U << 3U,
     InvalidContext = 1U << 4U,
     InvalidCursor = 1U << 5U,
+    BarrierTimeout = 1U << 6U,
 };
-constexpr uint32_t SIMT_FIFO_LOSS_FLAG_COUNT = 6U;
+constexpr uint32_t SIMT_FIFO_LOSS_FLAG_COUNT = 7U;
 constexpr uint32_t SIMT_FIFO_LOSS_FLAGS = (1U << SIMT_FIFO_LOSS_FLAG_COUNT) - 1U;
 constexpr uint32_t SIMT_FIFO_FIRST_LOSS_WRITING = 1U;
 constexpr uint32_t SIMT_FIFO_FIRST_LOSS_READY = 2U;
@@ -253,7 +255,7 @@ struct AclsanSimtCoreHeader {
     uint64_t scalarPc;
     uint32_t flags; // Scalar-only sticky coverage flags.
     uint32_t reserved;
-    uint64_t cacheLinePadding[5]; // dcci of the scalar context must not touch a SIMT lane cursor.
+    uint64_t cacheLinePadding[5];
 };
 static_assert(
     sizeof(AclsanSimtTraceHeader) == ASCSAN_TRACE_CACHE_LINE_BYTES, "SIMT sidecar header must occupy one cache line");
@@ -304,7 +306,7 @@ constexpr uint32_t ASCSAN_SIMT_RECORDS_PER_THREAD = static_cast<uint32_t>(
     (ASCSAN_SIMT_THREAD_BYTES - sizeof(AclsanSimtThreadHeader) - sizeof(AclsanSimtCoreHeader)) /
     sizeof(AclsanSimtRawTraceRecord));
 
-enum class AclsanSimtRecordKind : uint32_t { Memory = 0, Begin, End };
+enum class AclsanSimtRecordKind : uint32_t { Memory = 0, Begin, End, Barrier };
 
 struct AclsanSimtFifoWriteControl {
     uint32_t writeSequence;
@@ -313,13 +315,21 @@ struct AclsanSimtFifoWriteControl {
 
 struct AclsanSimtFifoLane {
     uint64_t invocationId;
-    uint64_t scalarPc;
     uint32_t blockId;
     uint32_t owner;
 };
 
 // A core keeps compact D2H write controls and H2D ACKs separate from device-owned lane state.
-constexpr size_t SimtFifoWriteOffset = sizeof(AclsanSimtCoreHeader);
+struct alignas(ASCSAN_TRACE_CACHE_LINE_BYTES) SimtFifoCompletion {
+    uint32_t endedThreads; // Includes lanes whose BEGIN timed out, once their END executes.
+    uint32_t completedCalls;
+    uint32_t invalidContext; // Sticky for this core when a lane cannot be attributed to a call.
+};
+
+static_assert(
+    sizeof(SimtFifoCompletion) == ASCSAN_TRACE_CACHE_LINE_BYTES, "SIMT completion state must occupy one cache line");
+
+constexpr size_t SimtFifoWriteOffset = sizeof(AclsanSimtCoreHeader) + sizeof(SimtFifoCompletion);
 constexpr size_t SimtFifoReadOffset =
     SimtFifoWriteOffset + ASCSAN_SIMT_THREADS_PER_CORE * sizeof(AclsanSimtFifoWriteControl);
 constexpr size_t SimtFifoLaneOffset = SimtFifoReadOffset + ASCSAN_SIMT_THREADS_PER_CORE * sizeof(uint32_t);

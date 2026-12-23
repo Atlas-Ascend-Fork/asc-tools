@@ -102,7 +102,12 @@ TEST(CheckerTest, CallbackUnionAndIndependentTools)
 {
     auto checkers = Both();
     const auto callbacks = RequiredCallbacks(checkers);
-    EXPECT_EQ(callbacks.size(), 11U);
+    EXPECT_EQ(callbacks.size(), 12U);
+    EXPECT_EQ(
+        std::count(
+            callbacks.begin(), callbacks.end(),
+            CallbackSpec{ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_SYNC}),
+        1);
     EXPECT_EQ(
         std::count(
             callbacks.begin(), callbacks.end(),

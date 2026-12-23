@@ -243,6 +243,9 @@ TEST(AclsanProbePlanCallback, VfAndSimtSubscriptionsRemainIndependent)
     const auto domain = ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION;
     const uint32_t vfMask = aclsan::PROBE_GROUP_VECTOR | aclsan::PROBE_GROUP_SCALAR;
     const uint32_t simtMask = aclsan::PROBE_GROUP_SIMT;
+    ASSERT_EQ(aclsanEnableCallback(1, subscriber, domain, ACLSAN_CBID_DEVICE_SIMT_SYNC), ACLSAN_STATUS_SUCCESS);
+    EXPECT_EQ(aclsan::SnapshotActiveProbePlan(), aclsan::PROBE_GROUP_SIMT_SYNC | aclsan::PROBE_GROUP_BOUNDARY);
+    ASSERT_EQ(aclsanEnableCallback(0, subscriber, domain, ACLSAN_CBID_DEVICE_SIMT_SYNC), ACLSAN_STATUS_SUCCESS);
     EXPECT_EQ(aclsanEnableCallback(1, subscriber, domain, ACLSAN_CBID_DEVICE_VF), ACLSAN_STATUS_SUCCESS);
     EXPECT_EQ(
         aclsanEnableCallback(1, subscriber, domain, ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS), ACLSAN_STATUS_SUCCESS);

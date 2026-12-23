@@ -97,7 +97,8 @@ typedef enum AclsanDeviceEventFlags {
     // 地址和布局已知，原子配置或子操作码缺失；READ/WRITE 供 Memcheck 检查边界，不能据此推断原子子类型。
     ACLSAN_DEVICE_EVENT_FLAG_ATOMIC_CONFIG_UNKNOWN = 1u << 5u,
     // SIMT UB memcheck callbacks carry the private AclsanSimtUbMemoryAccessData payload.
-    ACLSAN_DEVICE_EVENT_FLAG_SIMT_UB = 1u << 6u
+    ACLSAN_DEVICE_EVENT_FLAG_SIMT_UB = 1u << 6u,
+    ACLSAN_DEVICE_EVENT_FLAG_SIMT_CALL_EXPECTED = 1u << 7u // Barrier has a corresponding scalar SIMT_CALL.
 } AclsanDeviceEventFlags;
 
 typedef struct AclsanCoreInfo {
@@ -198,9 +199,11 @@ typedef struct AclsanMemValidNzLayout {
     uint32_t reserved;
     uint64_t baseAddress; // Original Nz origin, preserved when reads are split.
 } AclsanMemValidNzLayout;
-// Optional context emitted by SIMT GM probes. The base/offset pair is kept so
+// Shared SIMT context. Memory probes retain the base/offset pair so
 // host-side checking can report the original lane addressing expression.
 typedef struct AclsanSimtAccessContext {
+    // Memory callbacks encode (phyCoreId << 32) | core-local invocation number.
+    // SIMT sync callbacks carry the core-local number. Use the event header for the physical core.
     uint64_t invocationId;
     uint64_t scalarPc;
     uint32_t threadX;
@@ -214,6 +217,19 @@ typedef struct AclsanSimtAccessContext {
     uint32_t elementBytes;
     uint32_t validFlags;
 } AclsanSimtAccessContext;
+
+typedef enum AclsanSimtSyncKind {
+    ACLSAN_SIMT_SYNC_UNKNOWN = 0,
+    ACLSAN_SIMT_SYNC_THREAD_BLOCK_BARRIER = 1,
+    ACLSAN_SIMT_SYNC_CALL = 2 // Scalar call site for the corresponding SIMT invocation.
+} AclsanSimtSyncKind;
+
+typedef struct AclsanDeviceSimtSyncData {
+    AclsanDeviceEventHeader header;
+    AclsanSimtAccessContext simt;
+    uint32_t syncKind; // AclsanSimtSyncKind
+    uint32_t reserved;
+} AclsanDeviceSimtSyncData;
 
 typedef enum AclsanSimtAccessContextFlags {
     ACLSAN_SIMT_CONTEXT_INVOCATION = 1u << 0u,

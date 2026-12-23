@@ -178,6 +178,15 @@ void AddSyncParticipantsPatterns(PatternCatalog& catalog)
 {
     catalog.insert({
         MakePattern(
+            ReportTool::SYNCCHECK, NpuCheckReportPattern::SYNCCHECK_SIMT_BARRIER_MISMATCH, "simt_barrier_mismatch",
+            "========= {{Severity}}:[SYNCCHECK] Inconsistent thread block barrier execution {{mismatch}}\n"
+            "=========     Kernel: {{triggerKernelName}}    Launch: {{triggerLaunchId}}    Core: {{triggerCoreId}}"
+            "    Block: {{triggerBlock}}\n"
+            "=========     SIMT invocation: {{invocationId}}    Call PC: {{simtCallPc}}    Barrier PC: "
+            "0x{{triggerPc}}\n"
+            "=========     Block dimensions: ({{dimensions}}){{comparison}}\n"
+            "{{threadLines}}"),
+        MakePattern(
             ReportTool::SYNCCHECK, NpuCheckReportPattern::SYNCCHECK_INTRA_CORE_DIVERGENT, "intra_core_divergent",
             "========= {{Severity}}:[SYNCCHECK] Barrier error detected. {{reason}}.\n"
             "{{kernelLine}}"

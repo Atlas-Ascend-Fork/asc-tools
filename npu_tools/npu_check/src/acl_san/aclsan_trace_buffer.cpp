@@ -119,28 +119,26 @@ bool SimtFifoBoundaries::Observe(
             return false;
         }
         if (invocation == invocations_.end()) {
-            constexpr size_t maxTrackedInvocations = 8192U;
-            if (invocations_.size() >= maxTrackedInvocations) {
+            const auto index = record.invocationId - 1U;
+            const auto word = completed_.find({core, record.blockId, index / callsPerWord});
+            if (word != completed_.end() && word->second.test(index % callsPerWord)) {
                 return false;
             }
-            invocation =
-                invocations_
-                    .emplace(
-                        key,
-                        Invocation{
-                            {}, {}, static_cast<uint32_t>(lanes), record.blockDimX, record.blockDimY, record.scalarPc})
-                    .first;
+            const auto count = static_cast<uint16_t>(lanes);
+            Invocation state{{}, {}, count, count, record.blockDimX, record.blockDimY};
+            invocation = invocations_.emplace(key, state).first;
         }
     }
     if (invocation == invocations_.end()) {
         if (missingBegin != nullptr) {
-            *missingBegin = kind == AclsanSimtRecordKind::Memory || kind == AclsanSimtRecordKind::End;
+            *missingBegin = kind == AclsanSimtRecordKind::Memory || kind == AclsanSimtRecordKind::Barrier ||
+                            kind == AclsanSimtRecordKind::End;
         }
         return false;
     }
     auto& state = invocation->second;
     if (state.lanes != lanes || state.dimX != record.blockDimX || state.dimY != record.blockDimY ||
-        state.scalarPc != record.scalarPc || state.ended.test(lane)) {
+        state.ended.test(lane)) {
         return false;
     }
     if (kind == AclsanSimtRecordKind::Begin) {
@@ -152,13 +150,23 @@ bool SimtFifoBoundaries::Observe(
     }
     if (!state.begun.test(lane)) {
         if (missingBegin != nullptr) {
-            *missingBegin = kind == AclsanSimtRecordKind::Memory || kind == AclsanSimtRecordKind::End;
+            *missingBegin = kind == AclsanSimtRecordKind::Memory || kind == AclsanSimtRecordKind::Barrier ||
+                            kind == AclsanSimtRecordKind::End;
         }
         return false;
     }
     if (kind == AclsanSimtRecordKind::End && record.instructionId == ASCSAN_SIMT_END_INSTRUCTION_ID) {
         state.ended.set(lane);
+        if (--state.remaining == 0U) {
+            // Different FIFO slots can drain out of order. Retire only this exact ID.
+            const auto index = record.invocationId - 1U;
+            completed_[{core, record.blockId, index / callsPerWord}].set(index % callsPerWord);
+            invocations_.erase(invocation);
+        }
         return true;
+    }
+    if (kind == AclsanSimtRecordKind::Barrier) {
+        return record.instructionId == ASCSAN_SIMT_BARRIER_INSTRUCTION_ID;
     }
     return kind == AclsanSimtRecordKind::Memory && record.instructionId != ASCSAN_SIMT_START_INSTRUCTION_ID &&
            record.instructionId != ASCSAN_SIMT_END_INSTRUCTION_ID;
@@ -166,13 +174,16 @@ bool SimtFifoBoundaries::Observe(
 
 bool SimtFifoBoundaries::Complete(uint32_t expectedBlocks) const
 {
+    if (!invocations_.empty()) {
+        return false;
+    }
+    if (expectedBlocks == 0U) {
+        return true;
+    }
     std::set<uint32_t> blocks;
-    for (const auto& [key, state] : invocations_) {
-        if (state.begun.count() != state.lanes || state.ended != state.begun) {
-            return false;
-        }
+    for (const auto& [key, calls] : completed_) {
         const uint32_t block = std::get<1>(key);
-        if (expectedBlocks != 0U && (block >= expectedBlocks || !blocks.insert(block).second)) {
+        if (calls.count() != 1U || block >= expectedBlocks || !blocks.insert(block).second) {
             return false;
         }
     }

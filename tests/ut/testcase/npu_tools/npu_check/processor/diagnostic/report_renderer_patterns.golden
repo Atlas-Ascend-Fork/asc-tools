@@ -151,6 +151,12 @@
 <kernelLine>=========     trigger point: <triggerOperation> by aicore (<triggerCoreId>) type (<triggerType>) block (<triggerBlock>) pipe (<triggerPipe>) at <triggerLocation><triggerLaunchContext>
 <relatedPointLine>=========     scope <scope>, active mask 0x<activeMask>, expected mask 0x<expectedMask>
 <objectLine>
+===== synccheck.simt_barrier_mismatch =====
+========= ERROR:[SYNCCHECK] Inconsistent thread block barrier execution <mismatch>
+=========     Kernel: <triggerKernelName>    Launch: <triggerLaunchId>    Core: <triggerCoreId>    Block: <triggerBlock>
+=========     SIMT invocation: <invocationId>    Call PC: <simtCallPc>    Barrier PC: 0x<triggerPc>
+=========     Block dimensions: (<dimensions>)<comparison>
+<threadLines>
 ===== soccheck.cross_core_state_inconsistent =====
 ========= ERROR:[SOCCHECK] SOC state error detected. Cross-core state is inconsistent.
 =========     consumer aicore (<consumerCoreId>) in launch (<consumerLaunchId>) observed 0x<observedValue>

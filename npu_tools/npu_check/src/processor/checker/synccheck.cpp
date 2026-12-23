@@ -9,6 +9,8 @@
  */
 
 #include "checker/sync_ledger.h"
+#include "npu_tool_log.h"
+#include "dbi/trace_buffer_abi.h"
 #include "diagnostic/pipeline_name.h"
 
 #include <algorithm>
@@ -75,16 +77,24 @@ const char* ExpectedOperation(const AclsanDeviceSyncData& data, uint32_t reason)
     return unmatched ? "GET_BUF" : "RLS_BUF";
 }
 
-NpuCheckReportExecContext ExecContext(const AclsanDeviceSyncData& data)
+NpuCheckReportExecContext ExecContext(const AclsanDeviceEventHeader& header)
 {
     NpuCheckReportExecContext exec{};
-    exec.launchId = data.header.launchId;
-    exec.instrExecId = data.header.instrExecId;
-    exec.pc = data.header.pc;
-    exec.deviceId = data.header.deviceId;
-    exec.phyCoreId = data.header.executor.phyCoreId;
-    exec.blockId = data.header.executor.blockId;
-    exec.blockType = data.header.executor.blockType;
+    exec.launchId = header.launchId;
+    exec.instrExecId = header.instrExecId;
+    exec.pc = header.pc;
+    exec.deviceId = header.deviceId;
+    exec.phyCoreId = header.executor.phyCoreId;
+    exec.blockId = header.executor.blockId;
+    exec.blockType = header.executor.blockType;
+    exec.pipeId = header.pipeline;
+    exec.pipeName = detail::DevicePipelineName(header.pipeline);
+    return exec;
+}
+
+NpuCheckReportExecContext ExecContext(const AclsanDeviceSyncData& data)
+{
+    auto exec = ExecContext(data.header);
     // Sync instructions execute on PIPE_S independently of their srcPipe/dstPipe pairing arguments.
     exec.pipeId = 0;
     exec.pipeName = detail::DevicePipelineName(ACLSAN_DEVICE_PIPE_SCALAR);
@@ -808,6 +818,146 @@ void SyncLedger::OnDeviceSync(const AclsanDeviceSyncData& data)
     ProcessSyncEvent(state->second, data);
 }
 
+void SyncLedger::SimtBlock::ObserveOrder(uint32_t tid, uint64_t pc)
+{
+    // Each lane FIFO preserves its own order. Keep one reference PC per round across all lanes.
+    const size_t round = nextRound[tid]++;
+    if (round == roundPcs.size() && divergentPcs.empty()) {
+        roundPcs.push_back(pc);
+    } else if (round < roundPcs.size() && roundPcs[round] != pc) {
+        // A slower lane may reveal an earlier divergence. All prior arrivals there agreed.
+        divergentPcs.assign(nextRound.size(), roundPcs[round]);
+        roundPcs.resize(round);
+        divergentPcs[tid] = pc;
+    } else if (!divergentPcs.empty() && round == roundPcs.size()) {
+        divergentPcs[tid] = pc;
+    }
+}
+
+bool SyncLedger::LaunchSyncState::RecordCall(const AclsanDeviceSimtSyncData& event)
+{
+    const auto core = event.header.executor.phyCoreId;
+    const auto invocation = event.simt.invocationId;
+    // The low word counts all scalar records on this core, including every SIMT_CALL.
+    const auto sequence = static_cast<uint32_t>(event.header.instrExecId);
+    if (core >= aclsan::ASCSAN_PHYSICAL_CORE_SLOT_COUNT || invocation == 0 || invocation > sequence) {
+        return false;
+    }
+    if (simtCalls.empty()) {
+        simtCalls.resize(aclsan::ASCSAN_PHYSICAL_CORE_SLOT_COUNT);
+    }
+    auto& calls = simtCalls[core];
+    if (calls.size() < invocation) {
+        calls.resize(invocation);
+    }
+    calls[invocation - 1] = {event.header.pc, event.header.instrExecId};
+    return true;
+}
+
+SyncLedger::SimtCallInfo SyncLedger::LaunchSyncState::FindCall(const AclsanDeviceSimtSyncData& event) const
+{
+    const auto core = event.header.executor.phyCoreId;
+    const auto invocation = event.simt.invocationId;
+    if (core >= simtCalls.size() || invocation == 0 || invocation > simtCalls[core].size()) {
+        return {};
+    }
+    return simtCalls[core][invocation - 1];
+}
+
+bool SyncLedger::OnSimtSync(const AclsanDeviceSimtSyncData& data)
+{
+    const auto launch = launchStates_.find(data.header.launchId);
+    if (launch == launchStates_.end()) {
+        observationComplete_ = false;
+        ++stats_.invalidArguments;
+        return false;
+    }
+    auto& state = launch->second;
+    if (data.syncKind == ACLSAN_SIMT_SYNC_CALL) {
+        if (!state.RecordCall(data)) {
+            ++stats_.invalidArguments;
+            return false;
+        }
+        return true;
+    }
+    const auto& simt = data.simt;
+    const auto& core = data.header.executor;
+    auto& block = state.simtBlocks[{core.phyCoreId, simt.invocationId, core.blockId}];
+    const auto& first = block.barriers.empty() ? simt : block.barriers.begin()->second.firstEvent.simt;
+    const uint64_t xy = static_cast<uint64_t>(simt.blockDimX) * simt.blockDimY;
+    if (simt.threadX >= simt.blockDimX || simt.threadY >= simt.blockDimY || simt.threadZ >= simt.blockDimZ ||
+        xy > aclsan::ASCSAN_SIMT_THREADS_PER_CORE / simt.blockDimZ || first.blockDimX != simt.blockDimX ||
+        first.blockDimY != simt.blockDimY || first.blockDimZ != simt.blockDimZ) {
+        state.simtIncomplete = true;
+        observationComplete_ = false;
+        ++stats_.invalidArguments;
+        return false;
+    }
+    if (block.nextRound.empty()) {
+        block.nextRound.resize(xy * simt.blockDimZ);
+    }
+    auto& barrier = block.barriers[data.header.pc];
+    if (barrier.counts.empty()) {
+        barrier.firstEvent = data;
+        barrier.counts.resize(xy * simt.blockDimZ);
+    }
+    const uint32_t tid = simt.threadX + simt.blockDimX * (simt.threadY + simt.blockDimY * simt.threadZ);
+    ++barrier.counts[tid];
+    block.ObserveOrder(tid, data.header.pc);
+    ++stats_.simtBarriers;
+    return true;
+}
+
+void SyncLedger::FinalizeSimtBarriers(LaunchSyncState& state, Reports& reports)
+{
+    const auto emit = [&](const AclsanDeviceSimtSyncData& event, NpuCheckSimtBarrierError detail) {
+        const auto& simt = event.simt;
+        NpuCheckSyncPoint trigger{};
+        trigger.operation = "thread block barrier";
+        trigger.hasExecContext = true;
+        trigger.exec = ExecContext(event.header);
+        trigger.exec.kernelName = state.kernelName;
+        Report report = BuildReportBase(
+            std::move(trigger), NpuCheckReportPattern::SYNCCHECK_SIMT_BARRIER_MISMATCH,
+            NpuCheckSyncPrimitiveKind::BARRIER, NpuCheckSyncDetailKind::SIMT_BARRIER);
+        report.hasRelatedPoint = true;
+        report.relatedPoint.operation = "SIMT_CALL";
+        report.relatedPoint.hasExecContext = true;
+        report.relatedPoint.exec = report.common.exec;
+        // Scalar and SIMT records drain independently. Resolve the site only when reporting.
+        const auto call = state.FindCall(event);
+        report.relatedPoint.exec.pc = call.pc;
+        report.relatedPoint.exec.instrExecId = call.instrExecId;
+        report.relatedPoint.exec.pipeId = ACLSAN_DEVICE_PIPE_SCALAR;
+        report.relatedPoint.exec.pipeName = detail::DevicePipelineName(ACLSAN_DEVICE_PIPE_SCALAR);
+        detail.invocationId = simt.invocationId;
+        detail.blockDimX = simt.blockDimX;
+        detail.blockDimY = simt.blockDimY;
+        detail.blockDimZ = simt.blockDimZ;
+        report.detail = std::move(detail);
+        reports.push_back(std::move(report));
+        ++stats_.simtBarrierMismatches;
+    };
+    for (auto& [key, block] : state.simtBlocks) {
+        const auto before = reports.size();
+        for (auto& [pc, barrier] : block.barriers) {
+            if (std::adjacent_find(barrier.counts.begin(), barrier.counts.end(), std::not_equal_to<>()) !=
+                barrier.counts.end()) {
+                NpuCheckSimtBarrierError detail;
+                detail.counts = std::move(barrier.counts);
+                emit(barrier.firstEvent, std::move(detail));
+            }
+        }
+        if (reports.size() == before && !block.divergentPcs.empty()) {
+            const auto& event = block.barriers.at(block.divergentPcs.front()).firstEvent;
+            NpuCheckSimtBarrierError detail;
+            detail.divergentRound = block.roundPcs.size() + 1;
+            detail.divergentPcs = std::move(block.divergentPcs);
+            emit(event, std::move(detail));
+        }
+    }
+}
+
 void SyncLedger::FinalizeCrossCore(LaunchSyncState& state, Reports& reports)
 {
     for (const auto& channelEntry : state.crossCore.pendingSetRounds) {
@@ -841,6 +991,30 @@ std::vector<SyncLedger::Report> SyncLedger::OnSynchronization(void* stream) { re
 
 void SyncLedger::FinalizeLaunch(LaunchSyncState& state, Reports& reports)
 {
+    // Both streams have finished. Count missing sites even for balanced barriers or an incomplete launch.
+    uint64_t missing = 0;
+    const AclsanDeviceSimtSyncData* firstMissing = nullptr;
+    for (const auto& entry : state.simtBlocks) {
+        const auto& barriers = entry.second.barriers;
+        if (barriers.empty()) {
+            continue;
+        }
+        const auto& event = barriers.begin()->second.firstEvent;
+        if ((event.header.flags & ACLSAN_DEVICE_EVENT_FLAG_SIMT_CALL_EXPECTED) != 0U &&
+            state.FindCall(event).pc == 0U) {
+            if (firstMissing == nullptr) {
+                firstMissing = &event;
+            }
+            ++missing;
+        }
+    }
+    if (firstMissing != nullptr) {
+        ASCTOOL_WARNING(
+            "SIMT Call PC unavailable: launch=%llu core=%u block=%u invocation=%llu missing_blocks=%llu",
+            static_cast<unsigned long long>(state.launchId), firstMissing->header.executor.phyCoreId,
+            firstMissing->header.executor.blockId, static_cast<unsigned long long>(firstMissing->simt.invocationId),
+            static_cast<unsigned long long>(missing));
+    }
     for (Report& report : state.reports)
         reports.push_back(std::move(report));
     const auto reportPending = [this, &reports](const auto& pending) {
@@ -858,7 +1032,7 @@ void SyncLedger::FinalizeLaunch(LaunchSyncState& state, Reports& reports)
     finalizedLaunches_.insert(state.launchId);
 }
 
-std::vector<SyncLedger::Report> SyncLedger::OnOperatorComplete(uint64_t launchId)
+std::vector<SyncLedger::Report> SyncLedger::OnOperatorComplete(uint64_t launchId, bool complete)
 {
     Reports reports;
     auto retained = orphanReports_.begin();
@@ -866,14 +1040,18 @@ std::vector<SyncLedger::Report> SyncLedger::OnOperatorComplete(uint64_t launchId
         if (item->common.exec.launchId == launchId) {
             reports.push_back(std::move(*item));
         } else {
-            if (retained != item)
+            if (retained != item) {
                 *retained = std::move(*item);
+            }
             ++retained;
         }
     }
     orphanReports_.erase(retained, orphanReports_.end());
     const auto state = launchStates_.find(launchId);
     if (state != launchStates_.end()) {
+        if (complete && !state->second.simtIncomplete) {
+            FinalizeSimtBarriers(state->second, reports);
+        }
         FinalizeLaunch(state->second, reports);
         launchStates_.erase(state);
     } else if (finalizedLaunches_.count(launchId) == 0) {
@@ -959,7 +1137,7 @@ NpuCheckSyncPoint SyncLedger::ExpectedPoint(const AclsanDeviceSyncData& data, ui
 }
 
 SyncLedger::Report SyncLedger::BuildReportBase(
-    const AclsanDeviceSyncData& trigger, NpuCheckReportPattern pattern, NpuCheckSyncPrimitiveKind primitiveKind,
+    NpuCheckSyncPoint trigger, NpuCheckReportPattern pattern, NpuCheckSyncPrimitiveKind primitiveKind,
     NpuCheckSyncDetailKind detailKind)
 {
     Report report{};
@@ -969,7 +1147,7 @@ SyncLedger::Report SyncLedger::BuildReportBase(
     report.common.flags = kNpuCheckReportCommonHasExecContext;
     report.primitiveKind = primitiveKind;
     report.detailKind = detailKind;
-    report.triggerPoint = ActualPoint(trigger);
+    report.triggerPoint = std::move(trigger);
     report.common.exec = report.triggerPoint.exec;
     return report;
 }
@@ -982,7 +1160,8 @@ SyncLedger::Report SyncLedger::BuildMismatchBase(
         IsCrossCoreSyncKind(trigger.syncKind)                     ? NpuCheckSyncPrimitiveKind::SYNC_OBJECT :
                                                                     NpuCheckSyncPrimitiveKind::GET_RLS_BUF;
     Report report = BuildReportBase(
-        trigger, NpuCheckReportPattern::SYNCCHECK_PAIRING_MISMATCH, primitiveKind, NpuCheckSyncDetailKind::PAIRING);
+        ActualPoint(trigger), NpuCheckReportPattern::SYNCCHECK_PAIRING_MISMATCH, primitiveKind,
+        NpuCheckSyncDetailKind::PAIRING);
     report.hasRelatedPoint = true;
     report.relatedPoint = related == nullptr ? ExpectedPoint(trigger, reason) : ActualPoint(*related);
     return report;
@@ -1023,7 +1202,8 @@ SyncLedger::Report SyncLedger::BuildInvalid(const AclsanDeviceSyncData& trigger,
                                                         NpuCheckSyncPrimitiveKind::BARRIER :
                                                         NpuCheckSyncPrimitiveKind::SYNC_OBJECT;
     Report report = BuildReportBase(
-        trigger, NpuCheckReportPattern::SYNCCHECK_INVALID_ARGUMENT, primitiveKind, NpuCheckSyncDetailKind::OBJECT);
+        ActualPoint(trigger), NpuCheckReportPattern::SYNCCHECK_INVALID_ARGUMENT, primitiveKind,
+        NpuCheckSyncDetailKind::OBJECT);
     NpuCheckSyncObjectError detail{};
     detail.reason = reason;
     detail.objectId = trigger.objectId;
@@ -1034,7 +1214,7 @@ SyncLedger::Report SyncLedger::BuildInvalid(const AclsanDeviceSyncData& trigger,
 SyncLedger::Report SyncLedger::BuildSequence(const AclsanDeviceSyncData& trigger, const std::string& reason)
 {
     Report report = BuildReportBase(
-        trigger, NpuCheckReportPattern::SYNCCHECK_INSTRUCTION_SEQUENCE_MISMATCH,
+        ActualPoint(trigger), NpuCheckReportPattern::SYNCCHECK_INSTRUCTION_SEQUENCE_MISMATCH,
         NpuCheckSyncPrimitiveKind::INSTRUCTION_SEQUENCE, NpuCheckSyncDetailKind::SEQUENCE);
     report.hasRelatedPoint = true;
     report.relatedPoint.operation = "CROSS_CORE_PEER";
@@ -1049,8 +1229,9 @@ SyncLedger::Report SyncLedger::BuildParticipantMismatch(
 {
     ParticipantSet missingSet;
     for (const ParticipantKey& participant : round.expectedSet) {
-        if (round.actualSet.count(participant) == 0)
+        if (round.actualSet.count(participant) == 0) {
             missingSet.insert(participant);
+        }
     }
     std::ostringstream reason;
     reason << "mode=" << key.mode << " flagId=" << key.flagId << " groupId=" << key.groupId << " roundId=" << roundId
@@ -1060,7 +1241,7 @@ SyncLedger::Report SyncLedger::BuildParticipantMismatch(
            << " actualSet=" << ParticipantSetText(round.actualSet) << " missingSet=" << ParticipantSetText(missingSet);
 
     Report report = BuildReportBase(
-        trigger, NpuCheckReportPattern::SYNCCHECK_PARTICIPANT_MISMATCH, NpuCheckSyncPrimitiveKind::BARRIER,
+        ActualPoint(trigger), NpuCheckReportPattern::SYNCCHECK_PARTICIPANT_MISMATCH, NpuCheckSyncPrimitiveKind::BARRIER,
         NpuCheckSyncDetailKind::BARRIER);
     NpuCheckSyncBarrierError detail{};
     detail.reason = reason.str();

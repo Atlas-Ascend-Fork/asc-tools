@@ -114,14 +114,19 @@ void MemoryAnalysis::ObserveSynchronization(AclsanCallbackDomain domain, AclsanC
 {
     if (domain != ACLSAN_CB_DOMAIN_LAUNCH && domain != ACLSAN_CB_DOMAIN_SYNCHRONIZE &&
         !(domain == ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION && id == ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE) &&
-        !(domain == ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION && id == ACLSAN_CBID_DEVICE_SYNC))
+        !(domain == ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION &&
+          (id == ACLSAN_CBID_DEVICE_SYNC || id == ACLSAN_CBID_DEVICE_SIMT_SYNC))) {
         return;
+    }
     CheckerReportList reports;
     if (!synchronization_->OnCallback(domain, id, data, reports))
         complete_ = false;
     for (auto& report : reports) {
         if (auto* sync = std::get_if<NpuCheckSynccheckReport>(&report)) {
-            invalidSynchronization_.insert(sync->common.exec.launchId);
+            // Thread block barriers are not ordering edges in the memory graph.
+            if (sync->detailKind != NpuCheckSyncDetailKind::SIMT_BARRIER) {
+                invalidSynchronization_.insert(sync->common.exec.launchId);
+            }
             synchronizationReports_.push_back(std::move(*sync));
         }
     }

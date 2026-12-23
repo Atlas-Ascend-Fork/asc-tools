@@ -37,11 +37,16 @@ std::vector<AclsanSimtUbMemoryAccessData> writes;
 std::vector<AclsanSimtUbMemoryAccessData> failures;
 size_t ordinaryWrites = 0;
 std::vector<AclsanDeviceMemoryAccessData> gmAccesses;
+std::vector<AclsanDeviceSimtSyncData> barriers;
 std::atomic<bool> failCopy{false};
 std::atomic<size_t> failedCopies{0};
 void Callback(void*, AclsanCallbackDomain, AclsanCallbackId cbid, const void* raw)
 {
     const auto& h = *static_cast<const AclsanDeviceEventHeader*>(raw);
+    if (cbid == ACLSAN_CBID_DEVICE_SIMT_SYNC) {
+        barriers.push_back(*static_cast<const AclsanDeviceSimtSyncData*>(raw));
+        return;
+    }
     if (cbid == ACLSAN_CBID_DEVICE_MEMORY_ACCESS)
         ++ordinaryWrites;
     if (cbid == ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS && h.size == sizeof(AclsanDeviceMemoryAccessData)) {
@@ -135,6 +140,7 @@ protected:
         failures.clear();
         ordinaryWrites = 0;
         gmAccesses.clear();
+        barriers.clear();
         failCopy = false;
         failedCopies = 0;
         ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtMemcpy", &Copy), ACL_SUCCESS);
@@ -455,6 +461,21 @@ protected:
         }
         return function;
     }
+    static void PublishKernelBoundaries(aclsan::PreparedTraceLaunch& prepared, uint8_t* bytes)
+    {
+        constexpr uint32_t vectorCore = aclsan::ASCSAN_AIC_CORES_PER_DIE;
+        // The ordinary scalar trace still marks kernel completion in a mixed launch.
+        prepared.kernelEndExpectation = aclsan::MakeTraceKernelCoreExpectation(aclsan::TraceKernelCoreType::Aiv, 1);
+        auto* control =
+            reinterpret_cast<aclsan::AclsanTraceControl*>(bytes + aclsan::TraceWriteControlOffset(vectorCore));
+        auto* begin = reinterpret_cast<aclsan::AclsanRawTraceRecord*>(bytes + aclsan::TraceRecordOffset(vectorCore, 0));
+        auto* end = reinterpret_cast<aclsan::AclsanRawTraceRecord*>(bytes + aclsan::TraceRecordOffset(vectorCore, 1));
+        begin->category = end->category = aclsan::DeviceInstructionCategory::Synchronization;
+        begin->instrId = static_cast<uint32_t>(InstrType::BEFORE_KERNEL_STACK_FRAME);
+        end->instrId = static_cast<uint32_t>(InstrType::BEFORE_KERNEL_END);
+        control->write.writeSequence = 2;
+    }
+
     void StartWrappedFifo(
         bool rejectWrappedCopy, uint32_t lossFlags = 0U, uint32_t vfType = ACLSAN_KERNEL_VF_TYPE_UNKNOWN)
     {
@@ -492,18 +513,7 @@ protected:
             EXPECT_EQ(
                 simtHeader.bytes, sizeof(simtHeader) + aclsan::ASCSAN_PHYSICAL_CORE_SLOT_COUNT * expectedCoreBytes);
             EXPECT_EQ(simtHeader.recordsPerThread, expectedRecordsPerLane);
-            // The ordinary scalar trace still marks kernel completion in a mixed launch.
-            prepared.kernelEndExpectation = aclsan::MakeTraceKernelCoreExpectation(aclsan::TraceKernelCoreType::Aiv, 1);
-            auto* control =
-                reinterpret_cast<aclsan::AclsanTraceControl*>(bytes + aclsan::TraceWriteControlOffset(vectorCore));
-            auto* begin =
-                reinterpret_cast<aclsan::AclsanRawTraceRecord*>(bytes + aclsan::TraceRecordOffset(vectorCore, 0));
-            auto* end =
-                reinterpret_cast<aclsan::AclsanRawTraceRecord*>(bytes + aclsan::TraceRecordOffset(vectorCore, 1));
-            begin->category = end->category = aclsan::DeviceInstructionCategory::Synchronization;
-            begin->instrId = static_cast<uint32_t>(InstrType::BEFORE_KERNEL_STACK_FRAME);
-            end->instrId = static_cast<uint32_t>(InstrType::BEFORE_KERNEL_END);
-            control->write.writeSequence = 2;
+            PublishKernelBoundaries(prepared, bytes);
         }
         ASSERT_TRUE(aclsan::BuildSimtUbLayout(aclsan::SocVersion::DAV_3510, prepared.ubMetadata, prepared.ubLayout));
         ASSERT_TRUE(PublishFifoRecords(bytes + coreOffset, coreBytes, 0U, false));
@@ -548,7 +558,93 @@ protected:
             EXPECT_EQ(addresses[lane], expected) << "lane " << lane;
         }
     }
+
+    void CheckSyncOnlyLaunch(uint32_t vfType);
 };
+
+TEST_F(SimtFifoRuntimeTest, SyncOnlyDispatchesBarrierWithoutMemoryOrUbLayout)
+{
+    CheckSyncOnlyLaunch(ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY);
+}
+
+TEST_F(SimtFifoRuntimeTest, SyncOnlyDispatchesBarriersWithoutMetadata)
+{
+    CheckSyncOnlyLaunch(ACLSAN_KERNEL_VF_TYPE_UNKNOWN);
+}
+
+TEST_F(SimtFifoRuntimeTest, SyncOnlySkipsFifoForKnownSimdLaunch)
+{
+    CheckSyncOnlyLaunch(ACLSAN_KERNEL_VF_TYPE_SIMD_VF_ONLY);
+}
+
+void SimtFifoRuntimeTest::CheckSyncOnlyLaunch(uint32_t vfType)
+{
+    const auto domain = ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION;
+    ASSERT_EQ(
+        aclsanEnableCallback(0, subscriber, domain, ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS), ACLSAN_STATUS_SUCCESS);
+    ASSERT_EQ(aclsanEnableCallback(0, subscriber, domain, ACLSAN_CBID_DEVICE_MEMORY_ACCESS), ACLSAN_STATUS_SUCCESS);
+    ASSERT_EQ(aclsanEnableCallback(1, subscriber, domain, ACLSAN_CBID_DEVICE_SIMT_SYNC), ACLSAN_STATUS_SUCCESS);
+    const auto function = RegisterFifoFunction(vfType);
+    ASSERT_NE(function, nullptr);
+    aclsan::PreparedTraceLaunch prepared{};
+    ASSERT_EQ(
+        aclsan::PrepareTraceLaunch(function, 1, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::HOST_ARGS, prepared),
+        ACL_SUCCESS);
+    PreparedTestLaunch launch(prepared, function);
+    ASSERT_FALSE(prepared.pureSimt);
+    ASSERT_EQ(prepared.ubMetadata.kernelVfType, vfType);
+    if (vfType == ACLSAN_KERNEL_VF_TYPE_UNKNOWN) {
+        ASSERT_NE(prepared.ubMetadata.flags & ACLSAN_UB_METADATA_UNAVAILABLE, 0U);
+    }
+    aclsan::AclsanTraceBufferHeader header{};
+    aclsan::AclsanSimtTraceHeader simtHeader{};
+    if (vfType == ACLSAN_KERNEL_VF_TYPE_SIMD_VF_ONLY) {
+        ASSERT_GE(prepared.hostBuffer.size(), sizeof(header));
+        ASSERT_EQ(memcpy_s(&header, sizeof(header), prepared.hostBuffer.data(), sizeof(header)), EOK);
+        EXPECT_EQ(header.simtSegmentOffset, 0U);
+        EXPECT_EQ(header.simtSegmentBytes, 0U);
+        return;
+    }
+    ASSERT_TRUE(ReadSimtHeader(prepared.hostBuffer, header, simtHeader));
+    ASSERT_EQ(simtHeader.version, aclsan::ASCSAN_SIMT_FIFO_VERSION);
+    prepared.ubLayout = {};
+    constexpr uint32_t core = aclsan::ASCSAN_AIC_CORES_PER_DIE;
+    auto* bytes = static_cast<uint8_t*>(prepared.deviceBuffer);
+    PublishKernelBoundaries(prepared, bytes);
+    auto* fifo = bytes + header.simtSegmentOffset + sizeof(simtHeader) + core * aclsan::ASCSAN_SIMT_CORE_BYTES;
+    auto* records = reinterpret_cast<aclsan::AclsanSimtRawTraceRecord*>(fifo + aclsan::SimtFifoRecordOffset(0, 0));
+    const auto publish = [records](uint32_t index, aclsan::AclsanSimtRecordKind kind, uint32_t instruction) {
+        auto& record = records[index];
+        record.invocationId = index / 3 + 1;
+        record.blockDimX = record.blockDimY = record.blockDimZ = 1;
+        record.instructionId = instruction;
+        record.reserved = static_cast<uint32_t>(kind);
+    };
+    for (uint32_t first : {0U, 3U}) {
+        publish(first, aclsan::AclsanSimtRecordKind::Begin, aclsan::ASCSAN_SIMT_START_INSTRUCTION_ID);
+        publish(first + 1, aclsan::AclsanSimtRecordKind::Barrier, aclsan::ASCSAN_SIMT_BARRIER_INSTRUCTION_ID);
+        records[first + 1].pc = 0x168;
+        publish(first + 2, aclsan::AclsanSimtRecordKind::End, aclsan::ASCSAN_SIMT_END_INSTRUCTION_ID);
+    }
+    reinterpret_cast<aclsan::AclsanSimtFifoWriteControl*>(fifo + aclsan::SimtFifoWriteOffset)->writeSequence = 6;
+    // A later memory subscription must not require a UB layout for this sync-only launch.
+    ASSERT_EQ(
+        aclsanEnableCallback(1, subscriber, domain, ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS), ACLSAN_STATUS_SUCCESS);
+    launch.Complete();
+    EXPECT_TRUE(aclsan::CollectTraceStream(nullptr).Complete());
+    ASSERT_EQ(barriers.size(), 2U);
+    for (const auto& barrier : barriers) {
+        EXPECT_EQ(barrier.header.size, sizeof(AclsanDeviceSimtSyncData));
+        EXPECT_NE(barrier.header.flags & ACLSAN_DEVICE_EVENT_FLAG_SIMT_CALL_EXPECTED, 0U);
+        EXPECT_EQ(barrier.syncKind, ACLSAN_SIMT_SYNC_THREAD_BLOCK_BARRIER);
+        EXPECT_EQ(barrier.reserved, 0U);
+    }
+    EXPECT_EQ(barriers.front().header.pc, 0x168U);
+    EXPECT_EQ(barriers.front().header.executor.phyCoreId, core);
+    EXPECT_EQ(barriers.front().simt.invocationId, 1U);
+    EXPECT_EQ(barriers.back().simt.invocationId, 2U);
+    EXPECT_EQ(barriers.front().simt.scalarPc, 0U);
+}
 
 TEST_F(SimtFifoRuntimeTest, SelectsOnlineFifoForSimtOnlyVf)
 {
@@ -605,6 +701,23 @@ TEST_F(SimtFifoRuntimeTest, SynchronizesPartialEnqueueBeforeRetryAndAck)
     };
     std::lock_guard<std::mutex> lock(fifoCopyMutex);
     EXPECT_EQ(fifoCopy.events, expected);
+}
+
+TEST(SimtTraceTest, TranslatesScalarCallWithInvocationAndExecutionId)
+{
+    aclsan::ParsedTraceRecord parsed{};
+    parsed.launchId = 7;
+    parsed.phyCoreId = 18;
+    parsed.instrExecId = (18ULL << 32U) | 512U;
+    parsed.record.pc = 0x180;
+    parsed.record.args[0] = 257;
+    const auto call = aclsan::TranslateSimtCall(parsed);
+    EXPECT_EQ(call.syncKind, ACLSAN_SIMT_SYNC_CALL);
+    EXPECT_EQ(call.header.launchId, 7U);
+    EXPECT_EQ(call.header.executor.phyCoreId, 18U);
+    EXPECT_EQ(call.header.pc, 0x180U);
+    EXPECT_EQ(call.header.instrExecId, parsed.instrExecId);
+    EXPECT_EQ(call.simt.invocationId, 257U);
 }
 
 TEST_F(SimtFifoRuntimeTest, CountsOneLostSlotWhenItReportsMultipleReasons)
@@ -714,6 +827,15 @@ TEST_F(SimtUbRuntimeTest, RepeatedUbWritesKeepBlockAndInvocationIdentityWithoutD
     EXPECT_EQ(writes.size(), 8U);
     EXPECT_TRUE(failures.empty());
 }
+TEST_F(SimtUbRuntimeTest, DisablingMemoryDoesNotHideMissingLayoutForPendingLaunch)
+{
+    Launch(1, UINT64_MAX);
+    ASSERT_EQ(
+        aclsanEnableCallback(0, subscriber, ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS),
+        ACLSAN_STATUS_SUCCESS);
+    EXPECT_FALSE(aclsan::CollectTraceStream(nullptr).Complete());
+}
+
 TEST_F(SimtUbRuntimeTest, InvalidDynamicSizeMarksOnlyItsOwnLaunchIncomplete)
 {
     Launch(1);

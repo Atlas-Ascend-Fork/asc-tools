@@ -61,7 +61,63 @@ uint32_t AccessMode(uint32_t instructionId)
     }
 }
 
+template <typename Event>
+void FillSimtContext(const ParsedSimtTraceRecord& parsed, Event& data)
+{
+    const auto& raw = parsed.record;
+    data.header.version = ACLSAN_API_VERSION;
+    data.header.size = sizeof(data);
+    data.header.launchId = parsed.launchId;
+    data.header.pc = raw.pc;
+    data.header.sourceKind = ACLSAN_DEVICE_SOURCE_VECTOR;
+    data.header.instrExecId = parsed.instrExecId;
+    data.header.deviceId = parsed.deviceId;
+    data.header.executor.phyCoreId = parsed.phyCoreId;
+    data.header.executor.blockId = raw.blockId;
+    data.header.executor.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR;
+    data.header.pipeline = ACLSAN_DEVICE_PIPE_VECTOR;
+    data.simt.invocationId = raw.invocationId;
+    data.simt.scalarPc = raw.scalarPc;
+    data.simt.threadX = raw.threadX;
+    data.simt.threadY = raw.threadY;
+    data.simt.threadZ = raw.threadZ;
+    data.simt.blockDimX = raw.blockDimX;
+    data.simt.blockDimY = raw.blockDimY;
+    data.simt.blockDimZ = raw.blockDimZ;
+}
+
 } // namespace
+
+AclsanDeviceSimtSyncData TranslateSimtCall(const ParsedTraceRecord& parsed) noexcept
+{
+    AclsanDeviceSimtSyncData data{};
+    data.syncKind = ACLSAN_SIMT_SYNC_CALL;
+    data.header.version = ACLSAN_API_VERSION;
+    data.header.size = sizeof(data);
+    data.header.launchId = parsed.launchId;
+    data.header.pc = parsed.record.pc;
+    data.header.sourceKind = ACLSAN_DEVICE_SOURCE_SCALAR;
+    data.header.instrExecId = parsed.instrExecId;
+    data.header.deviceId = parsed.deviceId;
+    data.header.executor.phyCoreId = parsed.phyCoreId;
+    data.header.executor.blockId = parsed.blockId;
+    data.header.executor.blockType = parsed.blockType;
+    data.header.pipeline = ACLSAN_DEVICE_PIPE_SCALAR;
+    data.header.flags = ACLSAN_DEVICE_EVENT_FLAG_EXACT;
+    data.simt.invocationId = parsed.record.args[0];
+    data.simt.validFlags = ACLSAN_SIMT_CONTEXT_INVOCATION;
+    return data;
+}
+
+AclsanDeviceSimtSyncData TranslateSimtBarrier(const ParsedSimtTraceRecord& parsed) noexcept
+{
+    AclsanDeviceSimtSyncData data{};
+    data.syncKind = ACLSAN_SIMT_SYNC_THREAD_BLOCK_BARRIER;
+    FillSimtContext(parsed, data);
+    data.header.flags = ACLSAN_DEVICE_EVENT_FLAG_EXACT;
+    data.simt.validFlags = ACLSAN_SIMT_CONTEXT_INVOCATION | ACLSAN_SIMT_CONTEXT_THREAD | ACLSAN_SIMT_CONTEXT_BLOCK_DIM;
+    return data;
+}
 
 std::optional<AclsanDeviceMemoryAccessData> TranslateSimtTraceRecord(const ParsedSimtTraceRecord& parsed) noexcept
 {
@@ -78,17 +134,7 @@ std::optional<AclsanDeviceMemoryAccessData> TranslateSimtTraceRecord(const Parse
     const auto range = npucheck::ResolveSimtAccessRange(address);
 
     AclsanDeviceMemoryAccessData data{};
-    data.header.version = ACLSAN_API_VERSION;
-    data.header.size = sizeof(data);
-    data.header.launchId = parsed.launchId;
-    data.header.pc = raw.pc;
-    data.header.sourceKind = ACLSAN_DEVICE_SOURCE_VECTOR;
-    data.header.instrExecId = parsed.instrExecId;
-    data.header.deviceId = parsed.deviceId;
-    data.header.executor.phyCoreId = parsed.phyCoreId;
-    data.header.executor.blockId = raw.blockId;
-    data.header.executor.blockType = ACLSAN_DEVICE_BLOCK_TYPE_AICORE_VECTOR;
-    data.header.pipeline = ACLSAN_DEVICE_PIPE_VECTOR;
+    FillSimtContext(parsed, data);
     constexpr uint32_t estimatedFlags = static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_ESTIMATED) |
                                         static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_TRUNCATED);
     data.header.flags = range.has_value() ? static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_EXACT) : estimatedFlags;
@@ -103,14 +149,7 @@ std::optional<AclsanDeviceMemoryAccessData> TranslateSimtTraceRecord(const Parse
     data.layoutKind = ACLSAN_MEM_LAYOUT_RANGE;
     data.layout.range.bytes = width;
     data.instructionId = raw.instructionId;
-    data.simt.invocationId = (static_cast<uint64_t>(parsed.phyCoreId) << 32U) | raw.invocationId;
-    data.simt.scalarPc = raw.scalarPc;
-    data.simt.threadX = raw.threadX;
-    data.simt.threadY = raw.threadY;
-    data.simt.threadZ = raw.threadZ;
-    data.simt.blockDimX = raw.blockDimX;
-    data.simt.blockDimY = raw.blockDimY;
-    data.simt.blockDimZ = raw.blockDimZ;
+    data.simt.invocationId |= static_cast<uint64_t>(parsed.phyCoreId) << 32U;
     data.simt.base = raw.base;
     data.simt.offset = raw.offset;
     data.simt.elementBytes = width;

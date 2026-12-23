@@ -28,11 +28,12 @@ std::vector<ProbeGroup> NormalizeProbeGroups(const std::vector<ProbeGroup>& grou
 std::vector<ProbeGroup> ProbeGroupsFromMask(uint32_t mask)
 {
     const std::pair<uint32_t, ProbeGroup> groups[] = {
-        {PROBE_GROUP_MTE1, ProbeGroup::Mte1},         {PROBE_GROUP_MTE2, ProbeGroup::Mte2},
-        {PROBE_GROUP_MTE3, ProbeGroup::Mte3},         {PROBE_GROUP_FIXPIPE, ProbeGroup::Fixpipe},
-        {PROBE_GROUP_SCALAR, ProbeGroup::Scalar},     {PROBE_GROUP_SYNC, ProbeGroup::Sync},
-        {PROBE_GROUP_MATRIX, ProbeGroup::Matrix},     {PROBE_GROUP_VECTOR, ProbeGroup::Vector},
-        {PROBE_GROUP_BOUNDARY, ProbeGroup::Boundary}, {PROBE_GROUP_SIMT, ProbeGroup::Simt},
+        {PROBE_GROUP_MTE1, ProbeGroup::Mte1},          {PROBE_GROUP_MTE2, ProbeGroup::Mte2},
+        {PROBE_GROUP_MTE3, ProbeGroup::Mte3},          {PROBE_GROUP_FIXPIPE, ProbeGroup::Fixpipe},
+        {PROBE_GROUP_SCALAR, ProbeGroup::Scalar},      {PROBE_GROUP_SYNC, ProbeGroup::Sync},
+        {PROBE_GROUP_MATRIX, ProbeGroup::Matrix},      {PROBE_GROUP_VECTOR, ProbeGroup::Vector},
+        {PROBE_GROUP_BOUNDARY, ProbeGroup::Boundary},  {PROBE_GROUP_SIMT, ProbeGroup::Simt},
+        {PROBE_GROUP_SIMT_SYNC, ProbeGroup::SimtSync},
     };
     std::vector<ProbeGroup> selected;
     for (const auto& group : groups) {
@@ -66,6 +67,8 @@ std::string ProbeGroupName(ProbeGroup group)
             return "boundary";
         case ProbeGroup::Simt:
             return "simt";
+        case ProbeGroup::SimtSync:
+            return "simt_sync";
     }
     return {};
 }

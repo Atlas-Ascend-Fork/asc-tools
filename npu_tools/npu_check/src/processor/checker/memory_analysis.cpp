@@ -268,6 +268,13 @@ void MemoryAnalysis::StoreDeviceMemory(Launch& launch, const AclsanDeviceMemoryA
 bool MemoryAnalysis::DeviceEvent(AclsanCallbackId id, const void* data)
 {
     const auto& h = *static_cast<const AclsanDeviceEventHeader*>(data);
+    if (id == ACLSAN_CBID_DEVICE_SIMT_SYNC) {
+        // event_budget limits records buffered for the launch dependency graph.
+        // SyncLedger tracks per-thread barrier counts and order without appending to launch.sync.
+        // At the limit, checking for one more record would incorrectly mark the launch
+        // incomplete even though a SIMT arrival adds no graph record.
+        return h.version == ACLSAN_API_VERSION && h.size >= sizeof(AclsanDeviceSimtSyncData) && h.launchId != 0;
+    }
     const size_t required = id == ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS ? sizeof(AclsanDeviceMemoryAccessData) :
                             id == ACLSAN_CBID_DEVICE_MEMORY_ACCESS      ? offsetof(AclsanDeviceMemoryAccessData, simt) :
                             id == ACLSAN_CBID_DEVICE_VF                 ? sizeof(AclsanDeviceVfData) :

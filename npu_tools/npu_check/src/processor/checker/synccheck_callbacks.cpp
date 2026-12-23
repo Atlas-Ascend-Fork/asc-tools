@@ -20,6 +20,7 @@ const std::vector<npucheck::CallbackSpec>& SyncLedger::GetSubscribedID() const
 {
     static const std::vector<npucheck::CallbackSpec> callbacks{
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SYNC},
+        {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_SYNC},
         {ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END},
         {ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE},
         {ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL}};
@@ -35,13 +36,13 @@ bool SyncLedger::HandleOperatorCompletion(const AclsanOperatorExecutionData& eve
         return false;
     }
     lastOperatorIncomplete_ = event.common.result != 0 || event.flags != ACLSAN_OPERATOR_EXECUTION_FLAG_NONE ||
-                              state == launchStates_.end() ||
+                              state == launchStates_.end() || state->second.simtIncomplete ||
                               std::any_of(orphanReports_.begin(), orphanReports_.end(), [&event](const auto& report) {
                                   return report.common.exec.launchId == event.launchId;
                               });
     if (event.common.result != 0 || event.flags != ACLSAN_OPERATOR_EXECUTION_FLAG_NONE)
         observationComplete_ = false;
-    auto completed = OnOperatorComplete(event.launchId);
+    auto completed = OnOperatorComplete(event.launchId, !lastOperatorIncomplete_);
     AppendCheckerReports(std::move(completed), reports);
     return true;
 }
@@ -68,12 +69,22 @@ bool SyncLedger::OnCallback(
         // by the corresponding operator-complete event.
     }
     if (domain == ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION) {
-        const auto* syncData = static_cast<const AclsanDeviceSyncData*>(data);
-        if (syncData->header.version != ACLSAN_API_VERSION || syncData->header.size < sizeof(*syncData)) {
+        const auto& header = *static_cast<const AclsanDeviceEventHeader*>(data);
+        const bool simt = cbid == ACLSAN_CBID_DEVICE_SIMT_SYNC;
+        const size_t required = simt ? sizeof(AclsanDeviceSimtSyncData) : sizeof(AclsanDeviceSyncData);
+        if (header.version != ACLSAN_API_VERSION || header.size < required ||
+            (!simt && cbid != ACLSAN_CBID_DEVICE_SYNC)) {
             observationComplete_ = false;
             return false;
         }
-        OnDeviceSync(*syncData);
+        if (simt) {
+            const auto& event = *static_cast<const AclsanDeviceSimtSyncData*>(data);
+            if (event.syncKind != ACLSAN_SIMT_SYNC_THREAD_BLOCK_BARRIER && event.syncKind != ACLSAN_SIMT_SYNC_CALL) {
+                return true;
+            }
+            return OnSimtSync(event);
+        }
+        OnDeviceSync(*static_cast<const AclsanDeviceSyncData*>(data));
     } else if (domain == ACLSAN_CB_DOMAIN_SYNCHRONIZE) {
         const auto* syncData = static_cast<const AclsanSynchronizeData*>(data);
         ++stats_.synchronizationEvents;
@@ -96,6 +107,7 @@ bool SyncLedger::OnCallback(
         OnKernelLaunch(launchData->launchId, topology, launchData->stream);
 
         const char* functionName = launchData->functionName == nullptr ? "<unknown>" : launchData->functionName;
+        launchStates_.at(launchData->launchId).kernelName = functionName;
         ASCTOOL_DEBUG(
             "kernel attributes launch=%llu function=%p function_name=%s num_blocks=%u "
             "kernel_type=%lld kernel_type_status=%d aic_ratio=%u aiv_ratio=%u kernel_ratio_status=%d "
@@ -125,9 +137,9 @@ bool SyncLedger::OnCallback(
 bool SyncLedger::HasErrors() const
 {
     const auto stats = Stats();
-    return stats.duplicateOpens != 0 || stats.unmatchedCloses != 0 || stats.unconsumedOpens != 0 ||
-           stats.participantMismatches != 0 || stats.sequenceMismatches != 0 || stats.invalidArguments != 0 ||
-           stats.unconsumedSyncTokens != 0 || stats.waitWithoutSyncTokens != 0;
+    return stats.simtBarrierMismatches != 0 || stats.duplicateOpens != 0 || stats.unmatchedCloses != 0 ||
+           stats.unconsumedOpens != 0 || stats.participantMismatches != 0 || stats.sequenceMismatches != 0 ||
+           stats.invalidArguments != 0 || stats.unconsumedSyncTokens != 0 || stats.waitWithoutSyncTokens != 0;
 }
 bool SyncLedger::AnalysisComplete() const
 {
@@ -136,9 +148,9 @@ bool SyncLedger::AnalysisComplete() const
 std::string SyncLedger::Summary() const
 {
     const auto stats = Stats();
-    const uint64_t errors = stats.duplicateOpens + stats.unmatchedCloses + stats.unconsumedOpens +
-                            stats.participantMismatches + stats.sequenceMismatches + stats.invalidArguments +
-                            stats.unconsumedSyncTokenReports + stats.waitWithoutSyncTokens;
+    const uint64_t errors = stats.simtBarrierMismatches + stats.duplicateOpens + stats.unmatchedCloses +
+                            stats.unconsumedOpens + stats.participantMismatches + stats.sequenceMismatches +
+                            stats.invalidArguments + stats.unconsumedSyncTokenReports + stats.waitWithoutSyncTokens;
     std::ostringstream output;
     output << "tool=synccheck errors=" << errors << " warnings=0"
            << " analysis_complete=" << (AnalysisComplete() ? "true" : "false")
@@ -151,6 +163,9 @@ std::string SyncLedger::Summary() const
            << " wait_without_sync_tokens=" << stats.waitWithoutSyncTokens
            << " participant_mismatches=" << stats.participantMismatches
            << " sequence_mismatches=" << stats.sequenceMismatches << " invalid_arguments=" << stats.invalidArguments;
+    if (stats.simtBarriers != 0) {
+        output << " simt_barriers=" << stats.simtBarriers << " simt_barrier_mismatches=" << stats.simtBarrierMismatches;
+    }
     return output.str();
 }
 } // namespace npucheck

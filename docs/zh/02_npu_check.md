@@ -13,7 +13,7 @@ npu-check是面向昇腾NPU的运行时正确性检查工具，帮助客户在�
 | 功能 | 主要用途 | 适合检查的问题 |
 | --- | --- | --- |
 | `memcheck` | 检查越界访问问题 | 算子是否存在越界访问，例如访问未分配的GM，或访问超出AI Core内Buffer大小的地址 |
-| `synccheck` | 检查设备同步操作是否正确配对 | 重复设置事件、等待未设置的事件、设置事件后未等待，事件设置和等待不配对问题 |
+| `synccheck` | 检查设备同步操作是否使用正确 | 重复设置事件、等待未设置的事件、设置事件后未等待、事件设置和等待不配对，以及块内线程执行屏障的次数或顺序不一致 |
 | `initcheck` | 检查持久化寄存器和内存是否在使用前完成初始化 | 搬运或计算指令依赖的持久化寄存器尚未设置，或者读取尚未初始化的内存 |
 | `racecheck` | 检查缺少必要同步的冲突内存访问 | 写后读、读后写、写后写竞争及原子写语义竞争 |
 
@@ -137,5 +137,8 @@ npu-check --deadlock-timeout 5 ./my_app
   | 核间模式2：同一group内AIC与全部AIV同步 | `CrossCoreSetFlag<2, pipe>/CrossCoreWaitFlag<2, pipe>` | `asc_sync_block_arrive/asc_sync_block_wait` |
   | 核间模式4：同一group内AIC与单个AIV同步 | `CrossCoreSetFlag<4, pipe>/CrossCoreWaitFlag<4, pipe>` | `asc_sync_intra_arrive/asc_sync_intra_wait` |
   | 全核硬同步 | 无workspace参数的`SyncAll<isAIVOnly>()`、`SyncAll<isAIVOnly, config>()` | 无 |
+  | SIMT 线程块内同步 | `AscendC::Simt::ThreadBarrier()`、`cooperative_groups::thread_block::sync()`、`cooperative_groups::thread_block_tile<2048>::sync()` | `asc_syncthreads()` |
 
   若诊断信息显示高阶API内部存在同步不配对、初始化问题或竞争问题，则本次检出的诊断结果不可靠。
+
+- 对于 SIMT 线程同步，`synccheck`不支持检测内存栅栏（`asc_threadfence()`、`asc_threadfence_block()`、`AscendC::Simt::ThreadFence()`）、Warp内同步及软件实现的跨Warp同步。

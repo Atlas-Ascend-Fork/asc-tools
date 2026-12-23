@@ -643,7 +643,7 @@ bool GetOrBuildGroupArtifact(
     }
     const auto devkit = AscendcDevkitRoot(tools.bisheng);
     const auto compilerFlags =
-        ProbeCompileFlags(request.arch, devkit, group == ProbeGroup::Simt ? ProbeCoreType::Aiv : request.coreType);
+        ProbeCompileFlags(request.arch, devkit, IsSimtProbeGroup(group) ? ProbeCoreType::Aiv : request.coreType);
     const std::string compilerIdentity = FileIdentity(tools.bisheng) + ":" + TextIdentity(compilerFlags) + ":" +
                                          std::string(EmbeddedProbeResourceIdentity());
     const std::string cacheKey = MakeCacheKey(
@@ -772,15 +772,17 @@ ProbeCoreType DetectProbeCoreType(const std::string& kernelSymbols, const std::s
 std::vector<ProbeGroup> ResolveProbeGroups(
     const std::vector<ProbeGroup>& requestedGroups, ProbeCoreType coreType, bool useCompleteProbeSet)
 {
-    // ACLNN Mix kernels contain both the Cube and Vector halves.  MS builds
-    // the control table from the complete probe catalog for this path; using
-    // only the active memory groups leaves scalar/control callsites absent
-    // from the selected tiling-key variant.
-    auto groups = useCompleteProbeSet && (coreType == ProbeCoreType::Aic || coreType == ProbeCoreType::Mix) ?
-                      AllProbeGroups() :
-                      NormalizeProbeGroups(requestedGroups);
+    const bool completeBase = useCompleteProbeSet && (coreType == ProbeCoreType::Aic || coreType == ProbeCoreType::Mix);
+    auto groups = completeBase ? BaseProbeGroups() : NormalizeProbeGroups(requestedGroups);
     if (coreType == ProbeCoreType::Aic) {
-        groups.erase(std::remove(groups.begin(), groups.end(), ProbeGroup::Simt), groups.end());
+        groups.erase(std::remove_if(groups.begin(), groups.end(), IsSimtProbeGroup), groups.end());
+    } else if (completeBase) {
+        // Mix needs all scalar/control probes for tiling selection. SIMT groups follow subscriptions.
+        for (auto group : NormalizeProbeGroups(requestedGroups)) {
+            if (IsSimtProbeGroup(group)) {
+                groups.push_back(group);
+            }
+        }
     }
     return groups;
 }
@@ -1240,7 +1242,8 @@ DbiResult RunDbiPipeline(const DbiRequest& request)
         "kernel-selection", "selection",
         "kernel=" + selection.selectedKernelSymbol + " ordering_anchor=" + selection.orderingKernelSymbol +
             " tiling_key=" + tilingKeyText + " core_type=" + ProbeCoreTypeName(resolvedRequest.coreType) +
-            " complete_probe_set=" + (groups == AllProbeGroups() ? "1" : "0"));
+            " complete_probe_set_requested=" + (resolvedRequest.useCompleteProbeSet ? "1" : "0") +
+            " all_probe_groups_selected=" + (groups == AllProbeGroups() ? "1" : "0"));
 
     // 准备本次流水线使用的工作目录和跨请求复用的缓存目录。
     boost::system::error_code error;

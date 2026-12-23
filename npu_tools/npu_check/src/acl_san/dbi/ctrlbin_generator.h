@@ -18,6 +18,7 @@
 
 namespace aclsan {
 
+std::vector<ProbeGroup> BaseProbeGroups();
 std::vector<ProbeGroup> AllProbeGroups();
 std::vector<std::string> BindingSymbols(const std::vector<ProbeGroup>& groups);
 std::string CtrlBinGeneratorIdentity();

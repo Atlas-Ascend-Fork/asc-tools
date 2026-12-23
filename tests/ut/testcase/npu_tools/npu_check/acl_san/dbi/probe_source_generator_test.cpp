@@ -48,7 +48,7 @@ bool GeneratesCompleteDeterministicGroupSources()
         for (const auto& symbol : first.symbols) {
             const auto definition = FindProbeDefinition(first.source, symbol + "(");
             CHECK(!definition.empty());
-            const bool simtCallee = group == ProbeGroup::Simt && symbol != "__npu_check_probe_simt_call";
+            const bool simtCallee = IsSimtProbeGroup(group) && symbol != "__npu_check_probe_simt_call";
             CHECK(
                 definition.find(
                     "extern __attribute__((noinline)) __attribute__((weak)) " +
@@ -111,7 +111,7 @@ bool RendersNewPipelineDefinitions()
     CHECK(simt.source.find("__npu_check_probe_simt_stg_b128") != std::string::npos);
     CHECK(simt.source.find("aclsan::WriteSimtTraceRecord") != std::string::npos);
     const auto call = FindProbeDefinition(simt.source, "__npu_check_probe_simt_call");
-    CHECK(call.find("aclsan::WriteSimtCallContext(memInfo, pc)") != std::string_view::npos);
+    CHECK(call.find("invocation = aclsan::WriteSimtCallContext(memInfo, pc)") != std::string_view::npos);
     const std::string_view genericLoad = FindProbeDefinition(simt.source, "__npu_check_probe_simt_ld_u8");
     CHECK(genericLoad.find("uint64_t base, int64_t offset") != std::string_view::npos);
     CHECK(genericLoad.find("WriteSimtTraceRecord(memInfo, pc, bid, 95, base, offset, 1U)") != std::string_view::npos);
@@ -122,6 +122,27 @@ bool RendersNewPipelineDefinitions()
     CHECK(reduce.find("uint64_t base)") != std::string_view::npos);
     CHECK(reduce.find("WriteSimtTraceRecord(memInfo, pc, bid, 356, base, 0, 4U)") != std::string_view::npos);
     return true;
+}
+
+TEST(ProbeSourceGeneratorSimt, SyncOnlyRecordsBarriersAndSharesContextWithMemory)
+{
+    const auto generated = GenerateProbeSource("dav-3510", ProbeGroup::SimtSync);
+    ASSERT_TRUE(generated.success) << generated.diagnostic;
+    const auto bindings = BindingSymbols({ProbeGroup::SimtSync});
+    const auto mixed = BindingSymbols({ProbeGroup::Vector, ProbeGroup::Simt, ProbeGroup::SimtSync});
+    ASSERT_EQ(bindings.size(), 4U);
+    ASSERT_EQ(generated.symbols.size(), 4U);
+    for (const auto* symbol :
+         {"__npu_check_probe_simt_call", "__npu_check_probe_simt_start", "__npu_check_probe_simt_barrier",
+          "__npu_check_probe_simt_end"}) {
+        EXPECT_EQ(std::count(bindings.begin(), bindings.end(), symbol), 1) << symbol;
+        EXPECT_EQ(std::count(generated.symbols.begin(), generated.symbols.end(), symbol), 1) << symbol;
+        EXPECT_EQ(std::count(mixed.begin(), mixed.end(), symbol), 1) << symbol;
+    }
+    const auto barrier = FindProbeDefinition(generated.source, "__npu_check_probe_simt_barrier");
+    EXPECT_NE(barrier.find("WriteSimtTraceRecord(memInfo, pc, bid, 436, 0UL, 0LL, 0U)"), std::string_view::npos);
+    const auto memory = BindingSymbols({ProbeGroup::Simt, ProbeGroup::Sync});
+    EXPECT_EQ(std::count(memory.begin(), memory.end(), "__npu_check_probe_simt_barrier"), 0);
 }
 
 TEST(ProbeSourceGeneratorSimt, EmitsLaneEntryAndExitMarkers)
@@ -287,7 +308,8 @@ TEST(ProbeSourceGenerator, VectorGroupIncludesUbufTransfer)
     EXPECT_NE(generated.source.find("__npu_check_probe_ldva"), std::string::npos);
     EXPECT_NE(generated.source.find("__npu_check_probe_simt_call"), std::string::npos);
     const auto call = aclsan::FindProbeDefinition(generated.source, "__npu_check_probe_simt_call");
-    EXPECT_NE(call.find("aclsan::WriteSimtCallContext(memInfo, pc)"), std::string_view::npos);
+    EXPECT_NE(call.find("invocation = aclsan::WriteSimtCallContext(memInfo, pc)"), std::string_view::npos);
+    EXPECT_NE(call.find("invocation, 0UL, 0UL, 0UL, 0UL"), std::string_view::npos);
     EXPECT_NE(call.find("aclsan::WriteTraceRecord"), std::string_view::npos);
     const auto simt = aclsan::GenerateProbeSource("dav-3510", aclsan::ProbeGroup::Simt);
     ASSERT_TRUE(simt.success) << simt.diagnostic;

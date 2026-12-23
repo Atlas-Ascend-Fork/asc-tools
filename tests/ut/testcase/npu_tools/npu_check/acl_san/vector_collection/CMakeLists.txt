@@ -26,6 +26,7 @@ endif()
 add_executable(vector_collection_test integration_test.cpp
   "${CMAKE_CURRENT_LIST_DIR}/../hibit/mock.cpp" "${SAN}/aclsan_vf.cpp"
   "${SAN}/aclsan_trace_runtime.cpp" "${SAN}/aclsan_trace_buffer.cpp"
+  "${SAN}/aclsan_simt_trace.cpp"
   "${SAN}/device_instr/arch/dav_3510/decoder.cpp"
   "${SAN}/device_instr/arch/dav_3510/register_state_manager.cpp"
   "${SAN}/aclsan_memory_cbdata.cpp" "${SAN}/aclsan_register_dependency.cpp"

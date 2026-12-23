@@ -115,6 +115,7 @@ struct SimtFifo {
     uint64_t writes = 0;
     uint64_t copied = 0;
     uint64_t dropped = 0;
+    uint64_t barriers = 0;
     uint64_t deviceLossSlots = 0;
     std::array<uint64_t, SIMT_FIFO_LOSS_FLAG_COUNT> lossSlotsByReason{};
     uint64_t missingBegin = 0;
@@ -156,6 +157,7 @@ struct PendingTrace {
     uint64_t parameterBytes = 0;
     uint32_t parameterPrefixBytes = 0;
     bool pureSimt = false;
+    bool simtMemoryEnabled = false;
     std::vector<InternalMemoryRange> readOnlyBinaryRanges;
     AclsanUbLaunchMetadata ubMetadata{};
     AclsanUbLayout ubLayout{};
@@ -1876,7 +1878,8 @@ void DispatchSimtFifoBatch(PendingTrace& pending, const SimtFifoBatch& batch)
     auto& fifo = *pending.simtFifo;
     uint64_t malformed = 0;
     uint64_t missingBegin = 0;
-    size_t delivered = 0;
+    size_t memoryRecords = 0;
+    size_t barriers = 0;
     const uint64_t previousGmDrops = pending.translatedSimtDroppedRecords;
     const uint64_t previousUbDrops = pending.translatedUbDroppedRecords;
     for (size_t index = 0; index < batch.records.size(); ++index) {
@@ -1890,20 +1893,30 @@ void DispatchSimtFifoBatch(PendingTrace& pending, const SimtFifoBatch& batch)
             }
             continue;
         }
-        if (record.reserved == static_cast<uint32_t>(AclsanSimtRecordKind::Begin)) {
+        const auto kind = static_cast<AclsanSimtRecordKind>(record.reserved);
+        if (kind == AclsanSimtRecordKind::Begin) {
             fifo.cores[batch.core].parameterBases[batch.slot] = pending.pureSimt ? record.base : 0U;
+            continue;
         }
-        if (record.reserved != static_cast<uint32_t>(AclsanSimtRecordKind::Memory)) {
+        if (kind == AclsanSimtRecordKind::End) {
             continue;
         }
         constexpr uint32_t sequenceBits = 32U;
         const uint64_t producer = TRACE_SLOTS + batch.core * ASCSAN_SIMT_THREADS_PER_CORE + batch.slot;
-        DispatchSimtRecord(
-            pending,
-            {record, (producer << sequenceBits) + batch.first + index + 1U, pending.launchId, batch.core,
-             pending.deviceId},
-            fifo.cores[batch.core].parameterBases[batch.slot]);
-        ++delivered;
+        const ParsedSimtTraceRecord parsed{
+            record, (producer << sequenceBits) + batch.first + index + 1U, pending.launchId, batch.core,
+            pending.deviceId};
+        if (kind == AclsanSimtRecordKind::Barrier) {
+            auto barrier = TranslateSimtBarrier(parsed);
+            if (!pending.pureSimt) {
+                barrier.header.flags |= ACLSAN_DEVICE_EVENT_FLAG_SIMT_CALL_EXPECTED;
+            }
+            AclsanCallbackDispatcher::DispatchSimtSync(barrier);
+            ++barriers;
+        } else {
+            DispatchSimtRecord(pending, parsed, fifo.cores[batch.core].parameterBases[batch.slot]);
+            ++memoryRecords;
+        }
     }
     const uint64_t gmDrops = pending.translatedSimtDroppedRecords - previousGmDrops;
     const uint64_t ubDrops = pending.translatedUbDroppedRecords - previousUbDrops;
@@ -1915,10 +1928,11 @@ void DispatchSimtFifoBatch(PendingTrace& pending, const SimtFifoBatch& batch)
     fifo.gmTranslationLoss += gmDrops;
     fifo.ubTranslationLoss += ubDrops;
     fifo.cores[batch.core].dispatched[batch.slot] += static_cast<uint32_t>(batch.records.size());
-    fifo.sawMemory = fifo.sawMemory || delivered != 0U;
+    fifo.barriers += barriers;
+    fifo.sawMemory = fifo.sawMemory || memoryRecords != 0U;
     fifo.sawGmLoss = fifo.sawGmLoss || gmDrops != 0U || boundaryLoss != 0U;
     fifo.sawUbLoss = fifo.sawUbLoss || ubDrops != 0U || boundaryLoss != 0U;
-    pending.delivered += delivered;
+    pending.delivered += memoryRecords + barriers;
     pending.dropped += dropped;
     if (dropped != 0U) {
         fifo.dropped += dropped;
@@ -1933,7 +1947,7 @@ void AccountSimtTraceSnapshot(PendingTrace& pending, const SimtTraceParseResult&
     const bool unknownVf = (pending.ubMetadata.flags & static_cast<uint32_t>(ACLSAN_UB_METADATA_UNAVAILABLE)) != 0U &&
                            !simt.records.empty();
     const bool missingUbLayout = executionComplete && pending.ubLayout.valid == ACLSAN_UB_LAYOUT_INVALID &&
-                                 (simtVf || unknownVf) && (SnapshotActiveProbePlan() & PROBE_GROUP_SIMT) != 0U;
+                                 (simtVf || unknownVf) && pending.simtMemoryEnabled;
     const uint64_t ubDropped = pending.translatedUbDroppedRecords + (missingUbLayout ? 1U : 0U);
     if (ubDropped > pending.reportedUbDroppedRecords) {
         DispatchSimtDroppedMarker(pending, true);
@@ -2063,7 +2077,7 @@ void FinishSimtFifo(PendingTrace& pending)
     const bool simtVf = pending.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY ||
                         pending.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF;
     const bool unknownVf = (pending.ubMetadata.flags & ACLSAN_UB_METADATA_UNAVAILABLE) != 0U && fifo.sawMemory;
-    if (pending.ubLayout.valid == ACLSAN_UB_LAYOUT_INVALID && (simtVf || unknownVf)) {
+    if (pending.ubLayout.valid == ACLSAN_UB_LAYOUT_INVALID && (simtVf || unknownVf) && pending.simtMemoryEnabled) {
         fifo.missingUbLayout = true;
         ++pending.dropped;
         ++fifo.dropped;
@@ -2869,6 +2883,9 @@ void DispatchTraceRecords(
         }
         if (parsed.record.instrId == static_cast<uint32_t>(InstructionId::SimtCall)) {
             LogRawRecord(parsed);
+            if (parsed.record.args[0] != 0U) {
+                AclsanCallbackDispatcher::DispatchSimtSync(TranslateSimtCall(parsed));
+            }
             // Both VF kinds consume a PB batch; only SIMD VF needs UB address expansion.
             pbState.Consume(parsed);
             continue;
@@ -3008,11 +3025,19 @@ static std::optional<aclError> PrepareTraceBuffer(
     PreparedTraceLaunch& prepared, TraceArgumentMode argumentMode, bool pureSimt, uint32_t blockCount)
 {
     std::string error;
-    const bool onlineSimt = pureSimt || prepared.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY ||
-                            prepared.ubMetadata.kernelVfType == ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF;
+    const auto plan = SnapshotActiveProbePlan();
+    const bool syncEnabled = (plan & PROBE_GROUP_SIMT_SYNC) != 0U;
+    const auto vfType = prepared.ubMetadata.kernelVfType;
+    // Missing metadata cannot rule out barriers. Keep the memory-only snapshot path unchanged.
+    const bool onlineSimt = pureSimt || vfType == ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY ||
+                            vfType == ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF ||
+                            (syncEnabled && vfType == ACLSAN_KERNEL_VF_TYPE_UNKNOWN);
+    // Use the same launch plan for buffer allocation and asynchronous UB layout checks.
+    prepared.simtMemoryEnabled = (plan & PROBE_GROUP_SIMT) != 0U;
+    const bool enableSimt = prepared.simtMemoryEnabled || (onlineSimt && syncEnabled);
     if (!InitializeTraceBuffer(
-            prepared.hostBuffer, prepared.physicalCoreSlotCount, blockCount, prepared.launchId, error,
-            (SnapshotActiveProbePlan() & static_cast<uint32_t>(PROBE_GROUP_SIMT)) != 0U, onlineSimt, true)) {
+            prepared.hostBuffer, prepared.physicalCoreSlotCount, blockCount, prepared.launchId, error, enableSimt,
+            onlineSimt, true)) {
         ASCTOOL_ERROR("acl_san trace: cannot initialize launch buffer: %s", error.c_str());
         StoreHiddenPointer(prepared, argumentMode);
         return StrictModeEnabled() ? ACL_ERROR_FAILURE : ACL_SUCCESS;
@@ -3062,6 +3087,7 @@ static aclError ReservePendingTrace(PreparedTraceLaunch& prepared, TraceArgument
     StoreHiddenPointer(prepared, argumentMode);
     auto pending = std::make_shared<PendingTrace>();
     pending->launchId = prepared.launchId;
+    pending->simtMemoryEnabled = prepared.simtMemoryEnabled;
     pending->context = prepared.context;
     pending->deviceBuffer = prepared.deviceBuffer;
     pending->blockCount = prepared.blockCount;
@@ -3726,11 +3752,14 @@ void LogTraceQueueStats(const PendingTrace& pending) noexcept
 
 void LogSimtFifoLoss(PendingTrace& pending, bool canReadDevice) noexcept
 {
-    if (!pending.simtFifo || pending.simtFifo->dropped == 0U || pending.simtFifo->lossLogged) {
+    if (!pending.simtFifo || pending.simtFifo->lossLogged) {
         return;
     }
     auto& fifo = *pending.simtFifo;
     fifo.lossLogged = true;
+    if (fifo.dropped == 0U) {
+        return;
+    }
     SimtFifoFirstLoss first{};
     if (canReadDevice && fifo.deviceLossSlots != 0U) {
         const auto copy = reinterpret_cast<aclrtMemcpyFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtMemcpy));
@@ -3743,7 +3772,8 @@ void LogSimtFifoLoss(PendingTrace& pending, bool canReadDevice) noexcept
         }
     }
     constexpr std::array<const char*, SIMT_FIFO_LOSS_FLAG_COUNT> reasons{
-        "begin_timeout", "memory_timeout", "end_timeout", "owner_conflict", "invalid_context", "invalid_cursor"};
+        "begin_timeout",   "memory_timeout", "end_timeout",    "owner_conflict",
+        "invalid_context", "invalid_cursor", "barrier_timeout"};
     const char* firstReason = "unavailable";
     if (first.state == SIMT_FIFO_FIRST_LOSS_READY) {
         for (uint32_t bit = 0; bit < reasons.size(); ++bit) {
@@ -3760,10 +3790,12 @@ void LogSimtFifoLoss(PendingTrace& pending, bool canReadDevice) noexcept
     constexpr size_t ownerConflictIndex = 3U;
     constexpr size_t invalidContextIndex = 4U;
     constexpr size_t invalidCursorIndex = 5U;
+    constexpr size_t barrierTimeoutIndex = 6U;
     ASCTOOL_WARNING(
         "acl_san SIMT FIFO loss: launch=%llu written=%llu copied=%llu dropped=%llu device_loss_slots=%llu "
         "begin_timeout_slots=%llu memory_timeout_slots=%llu end_timeout_slots=%llu owner_conflict_slots=%llu "
-        "invalid_context_slots=%llu invalid_cursor_slots=%llu host_missing_begin=%llu host_malformed=%llu "
+        "invalid_context_slots=%llu invalid_cursor_slots=%llu barrier_timeout_slots=%llu "
+        "host_missing_begin=%llu host_malformed=%llu "
         "host_gm_translation_loss=%llu host_ub_translation_loss=%llu incomplete_boundaries=%u missing_ub_layout=%u "
         "first_device_reason=%s first_core=%u first_slot=%u first_write=%u first_ack=%u",
         static_cast<unsigned long long>(pending.launchId), static_cast<unsigned long long>(fifo.writes),
@@ -3774,7 +3806,8 @@ void LogSimtFifoLoss(PendingTrace& pending, bool canReadDevice) noexcept
         static_cast<unsigned long long>(slots[endTimeoutIndex]),
         static_cast<unsigned long long>(slots[ownerConflictIndex]),
         static_cast<unsigned long long>(slots[invalidContextIndex]),
-        static_cast<unsigned long long>(slots[invalidCursorIndex]), static_cast<unsigned long long>(fifo.missingBegin),
+        static_cast<unsigned long long>(slots[invalidCursorIndex]),
+        static_cast<unsigned long long>(slots[barrierTimeoutIndex]), static_cast<unsigned long long>(fifo.missingBegin),
         static_cast<unsigned long long>(fifo.malformed), static_cast<unsigned long long>(fifo.gmTranslationLoss),
         static_cast<unsigned long long>(fifo.ubTranslationLoss), static_cast<unsigned>(fifo.incompleteBoundaries),
         static_cast<unsigned>(fifo.missingUbLayout), firstReason, first.core, first.slot, first.writeSequence,
@@ -3834,11 +3867,12 @@ bool FinalizeCollectedTrace(PendingTrace& pending, TraceCollectionResult& collec
         const auto& fifo = *pending.simtFifo;
         ASCTOOL_INFO(
             "acl_san SIMT FIFO: launch=%llu written=%llu copied=%llu queue_high_water_bytes=%zu "
-            "global_queue_high_water_bytes=%zu budget_backpressure=%llu dropped=%llu",
+            "global_queue_high_water_bytes=%zu budget_backpressure=%llu dropped=%llu barriers=%llu",
             static_cast<unsigned long long>(pending.launchId), static_cast<unsigned long long>(fifo.writes),
             static_cast<unsigned long long>(fifo.copied), fifo.queueHighWaterBytes,
             State().simtQueueHighWaterBytes.load(std::memory_order_relaxed),
-            static_cast<unsigned long long>(fifo.budgetBackpressure), static_cast<unsigned long long>(fifo.dropped));
+            static_cast<unsigned long long>(fifo.budgetBackpressure), static_cast<unsigned long long>(fifo.dropped),
+            static_cast<unsigned long long>(fifo.barriers));
     }
     ClearTraceBatches(pending);
     return true;

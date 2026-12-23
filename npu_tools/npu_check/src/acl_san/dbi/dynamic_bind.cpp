@@ -50,6 +50,7 @@ struct BindingSpec {
 
 static const BindingSpec ALL_BINDINGS[] = {
     {InstrType::SIMT_CALL, "__npu_check_probe_simt_call", {}},
+    {InstrType::THREAD_BLOCK_BARRIER, "__npu_check_probe_simt_barrier", {}},
     {InstrType::SIMT_START, "__npu_check_probe_simt_start", {}},
     {InstrType::SIMT_END, "__npu_check_probe_simt_end", {}},
     {InstrType::SIMT_LDG_U8, "__npu_check_probe_simt_ldg_u8", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
@@ -542,6 +543,7 @@ struct BindingGroupSpec {
 };
 
 static constexpr BindingGroupSpec BINDING_GROUPS[] = {
+    {ProbeGroup::SimtSync, {InstrType::THREAD_BLOCK_BARRIER}},
     {ProbeGroup::Simt,
      {InstrType::SIMT_CALL,      InstrType::SIMT_START,     InstrType::SIMT_LDG_U8,     InstrType::SIMT_LDG_S8,
       InstrType::SIMT_LDG_U16,   InstrType::SIMT_LDG_S16,   InstrType::SIMT_LDG_B32,    InstrType::SIMT_LDG_B64,
@@ -814,8 +816,9 @@ aclsan::ProbeGroup BindingGroup(const BindingSpec& binding)
 
 bool IsSelected(const BindingSpec& binding, const std::vector<aclsan::ProbeGroup>& groups)
 {
-    // SIMT_CALL is shared by SIMD VF PB tracking and SIMT invocation tracking.
+    const bool simtContext = IsSimtContextInstruction(binding.instrType);
     return std::find(groups.begin(), groups.end(), BindingGroup(binding)) != groups.end() ||
+           (simtContext && std::find(groups.begin(), groups.end(), ProbeGroup::SimtSync) != groups.end()) ||
            (binding.instrType == InstrType::SIMT_CALL &&
             std::find(groups.begin(), groups.end(), ProbeGroup::Vector) != groups.end());
 }
@@ -854,10 +857,17 @@ extern "C" void RegisterCtrlbinBindings()
 
 namespace aclsan {
 
+std::vector<ProbeGroup> BaseProbeGroups()
+{
+    return {ProbeGroup::Mte1, ProbeGroup::Mte2,   ProbeGroup::Mte3,   ProbeGroup::Fixpipe, ProbeGroup::Scalar,
+            ProbeGroup::Sync, ProbeGroup::Matrix, ProbeGroup::Vector, ProbeGroup::Boundary};
+}
+
 std::vector<ProbeGroup> AllProbeGroups()
 {
-    return {ProbeGroup::Mte1, ProbeGroup::Mte2,   ProbeGroup::Mte3,   ProbeGroup::Fixpipe,  ProbeGroup::Scalar,
-            ProbeGroup::Sync, ProbeGroup::Matrix, ProbeGroup::Vector, ProbeGroup::Boundary, ProbeGroup::Simt};
+    auto groups = BaseProbeGroups();
+    groups.insert(groups.end(), {ProbeGroup::Simt, ProbeGroup::SimtSync});
+    return groups;
 }
 
 std::vector<std::string> BindingSymbols(const std::vector<ProbeGroup>& groups)

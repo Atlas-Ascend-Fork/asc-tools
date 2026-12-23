@@ -500,6 +500,12 @@ enum class InstrType {
     MAX
 };
 
+constexpr bool IsSimtContextInstruction(InstrType instruction)
+{
+    return instruction == InstrType::SIMT_CALL || instruction == InstrType::SIMT_START ||
+           instruction == InstrType::SIMT_END;
+}
+
 #if !defined(__CCE_IS_AICORE__)
 void RegisterCtrlbinBinding(
     InstrType instrType, const std::string& injectedFuncName, const std::vector<int16_t>& paraMask);
