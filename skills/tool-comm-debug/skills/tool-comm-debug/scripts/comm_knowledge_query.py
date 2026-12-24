@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
-# -*- coding: UTF-8 -*-
-# ----------------------------------------------------------------------------------------------------------
 # Copyright (c) 2026 Huawei Technologies Co., Ltd.
 # This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 # CANN Open Software License Agreement Version 2.0 (the "License").
 # Please refer to the License for details. You may not use this file except in compliance with the License.
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
-# ----------------------------------------------------------------------------------------------------------
 
 from __future__ import annotations
 
@@ -178,6 +175,45 @@ def _strip_comment(value):
     return value.strip()
 
 
+def _split_inline_list(text):
+    items = []
+    start = 0
+    quote = ""
+    seen_nonspace = False
+    index = 0
+    end = len(text)
+    while index < end:
+        ch = text[index]
+        if quote == '"':
+            if ch == "\\":
+                index += 2
+                continue
+            if ch == '"':
+                quote = ""
+        elif quote == "'":
+            if ch == "'":
+                if index + 1 < end and text[index + 1] == "'":
+                    index += 2
+                    continue
+                quote = ""
+        elif ch in ("'", '"') and not seen_nonspace:
+            quote = ch
+            seen_nonspace = True
+        elif ch == ",":
+            item = text[start:index].strip()
+            if item:
+                items.append(scalar(item))
+            start = index + 1
+            seen_nonspace = False
+        elif not ch.isspace():
+            seen_nonspace = True
+        index += 1
+    tail = text[start:].strip()
+    if tail:
+        items.append(scalar(tail))
+    return items
+
+
 def frontmatter(text):
     match = re.match(
         r"\A---[ \t]*\r?\n(.*?)^---[ \t]*\r?$(?:\r?\n)?", text, re.M | re.S
@@ -208,18 +244,14 @@ def frontmatter(text):
                     fields[key][-1][name.strip()] = scalar(_strip_comment(value))
             elif key not in LISTS:
                 prev = fields.get(key, "")
-                fields[key] = f"{prev} {item}".strip() if prev else item
+                fields[key] = f"{prev}\n{item}".strip() if prev else item
         elif ":" in line:
             key, raw_value = line.split(":", 1)
             key = key.strip()
             value = _strip_comment(raw_value)
             if key in LISTS:
                 if value.startswith("[") and value.endswith("]"):
-                    items = re.findall(
-                        r"""\s*("(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,]+?)\s*(?:,|$)""",
-                        value[1:-1],
-                    )
-                    fields[key] = [scalar(v) for v in items if v.strip()]
+                    fields[key] = _split_inline_list(value[1:-1])
                 else:
                     fields[key] = [scalar(value)] if value else []
             elif value in (">", ">-", "|", "|-"):
@@ -279,7 +311,7 @@ def _term_pattern(term):
 def _phrase_pattern(words):
     if len(words) == 1:
         return _term_pattern(words[0])
-    body = r"[\s_-]*".join(re.escape(word) for word in words)
+    body = r"[ \t_-]*".join(re.escape(word) for word in words)
     left = _LEFT_BOUNDARY if words[0][0].isascii() and words[0][0].isalnum() else ""
     right = (
         _RIGHT_BOUNDARY if words[-1][-1].isascii() and words[-1][-1].isalnum() else ""
@@ -289,7 +321,23 @@ def _phrase_pattern(words):
     return re.compile(body, re.IGNORECASE)
 
 
+def _compact_query_token(query):
+    raw = query.strip()
+    if (
+        raw.isascii()
+        and raw.isalnum()
+        and len(raw) >= 5
+        and (raw == raw.lower() or raw == raw.upper())
+    ):
+        return raw.lower()
+    return None
+
+
 def query_terms(query):
+    compact = _compact_query_token(query)
+    if compact:
+        term_pat = _term_pattern(compact)
+        return [compact], {compact}, {compact}, [term_pat], [term_pat]
     split = re.sub(r"([A-Z])([A-Z][a-z])", r"\1_\2", query)
     split = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", split)
     split = re.sub(r"(?i)(?<![a-z])allto(?=_?all(?![a-z]))", "all_to", split)
@@ -313,15 +361,234 @@ def query_terms(query):
     return unique_words, phrases, tokens, word_patterns, phrase_patterns
 
 
-def tier(path, tokens, phrases):
-    stem = path.rsplit("/", 1)[-1][:-3]
-    if stem in phrases:
+_ASCII_LOWER_TABLE = bytes.maketrans(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    b"abcdefghijklmnopqrstuvwxyz",
+)
+_STR_IDENT_TABLE = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+    "_-",
+)
+_STR_SPACE_TABLE = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+    "_- \t",
+)
+_RAW_SPACE_CAP = re.compile(rb"[ \t]+[A-Z]")
+_STR_SPACE_CAP = re.compile(r"[ \t]+[A-Z]")
+_IDENT_BYTES = frozenset(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+)
+_CAMEL_UPPER = re.compile(r"([A-Z])([A-Z][a-z])")
+_CAMEL_LOWER = re.compile(r"([a-z0-9])([A-Z])")
+_LETTER_DIGIT = re.compile(r"([A-Za-z])([0-9])")
+_ALNUM_TOKEN = re.compile(r"[a-z0-9]+")
+_INLINE_CODE = re.compile(r"`([^`\r\n]+)`")
+_CODE_COMPOUND = re.compile(r"[A-Za-z0-9]+(?:[ \t_-]+[A-Za-z0-9]+)+")
+_IDENT_RUN = re.compile(r"[A-Za-z0-9_-]+")
+_HAS_ASCII_ALNUM = re.compile(r"[A-Za-z0-9]")
+_HAS_ASCII_UPPER = re.compile(r"[A-Z]")
+_HSPACE_ONLY = re.compile(r"[ \t]+")
+
+
+def _is_ident_char(ch):
+    return ch.isascii() and (ch.isalnum() or ch in "_-")
+
+
+def _raw_has_cap_pair(raw_line):
+    for match in _RAW_SPACE_CAP.finditer(raw_line):
+        i = match.start() - 1
+        while i >= 0 and raw_line[i] in _IDENT_BYTES:
+            if 65 <= raw_line[i] <= 90:
+                return True
+            i -= 1
+    return False
+
+
+def _str_has_cap_pair(text):
+    for match in _STR_SPACE_CAP.finditer(text):
+        i = match.start() - 1
+        while i >= 0 and _is_ident_char(text[i]):
+            if "A" <= text[i] <= "Z":
+                return True
+            i -= 1
+    return False
+
+
+def _phrase_match_kind(text, phrase_patterns):
+    best = 0
+    for pattern in phrase_patterns:
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            left_attached = start > 0 and _is_ident_char(text[start - 1])
+            right_attached = end < len(text) and _is_ident_char(text[end])
+            if not left_attached and not right_attached:
+                return 2
+            best = 1
+    return best
+
+
+def _compact_tokens(text):
+    split = _CAMEL_UPPER.sub(r"\1_\2", text)
+    split = _CAMEL_LOWER.sub(r"\1_\2", split)
+    split = _LETTER_DIGIT.sub(r"\1_\2", split)
+    return _ALNUM_TOKEN.findall(split.lower())
+
+
+def _compact_text_candidate(compact, text):
+    if not compact:
+        return False
+    if compact in text.translate(_STR_IDENT_TABLE):
+        return True
+    if compact not in text.translate(_STR_SPACE_TABLE):
+        return False
+    return "`" in text or _str_has_cap_pair(text)
+
+
+def _compact_line_candidate(compact, line):
+    if not compact:
+        return False
+    if compact in line.translate(_STR_IDENT_TABLE):
+        return True
+    if compact not in line.translate(_STR_SPACE_TABLE):
+        return False
+    return line.count("`") >= 2 or _str_has_cap_pair(line)
+
+
+def _compact_tokens_kind(compact, tokens):
+    if not compact or not tokens:
+        return 0
+    target_len = len(compact)
+    best = 0
+    for i, token in enumerate(tokens):
+        if not compact.startswith(token):
+            continue
+        acc = token
+        j = i + 1
+        while len(acc) < target_len and j < len(tokens):
+            nxt = acc + tokens[j]
+            if not compact.startswith(nxt):
+                break
+            acc = nxt
+            j += 1
+        if acc == compact:
+            if i == 0 and j == len(tokens):
+                return 2
+            best = 1
+    return best
+
+
+def _compact_span_entries(line):
+    entries = []
+    if "`" in line:
+        for code_match in _INLINE_CODE.finditer(line):
+            inner = code_match.group(1).strip()
+            if "|" not in inner and _CODE_COMPOUND.fullmatch(inner):
+                entries.append((_compact_tokens(inner), True))
+    for cell in line.split("|"):
+        run_parts = []
+        prev_end = -1
+        for match in _IDENT_RUN.finditer(cell):
+            token = match.group(0)
+            start, end = match.span()
+            if not _HAS_ASCII_ALNUM.search(token):
+                if len(run_parts) >= 2:
+                    entries.append((_compact_tokens(" ".join(run_parts)), False))
+                run_parts = []
+                prev_end = -1
+                continue
+            entries.append((_compact_tokens(token), False))
+            if (
+                prev_end >= 0
+                and _HSPACE_ONLY.fullmatch(cell, prev_end, start)
+                and "A" <= token[0] <= "Z"
+            ):
+                run_parts.append(token)
+            else:
+                if len(run_parts) >= 2:
+                    entries.append((_compact_tokens(" ".join(run_parts)), False))
+                run_parts = [token] if _HAS_ASCII_UPPER.search(token) else []
+            prev_end = end
+        if len(run_parts) >= 2:
+            entries.append((_compact_tokens(" ".join(run_parts)), False))
+    return entries
+
+
+def _compact_entries_kind(compact, entries):
+    best = 0
+    for tokens, full_only in entries:
+        kind = _compact_tokens_kind(compact, tokens)
+        if kind == 2:
+            return 2
+        if kind == 1 and not full_only:
+            best = 1
+    return best
+
+
+def _compact_match_kind(compact, text, *, entries=None):
+    if not compact:
+        return 0
+    if entries is not None:
+        return _compact_entries_kind(compact, entries)
+    if not _compact_text_candidate(compact, text):
+        return 0
+    best = 0
+    for line in text.splitlines():
+        if _compact_line_candidate(compact, line):
+            kind = _compact_entries_kind(compact, _compact_span_entries(line))
+            if kind == 2:
+                return 2
+            if kind > best:
+                best = kind
+    return best
+
+
+def _field_match_kind(text, phrase_patterns, compact_query):
+    kind = _phrase_match_kind(text, phrase_patterns)
+    if kind == 2 or not compact_query:
+        return kind
+    return max(kind, _compact_match_kind(compact_query, text))
+
+
+def _raw_line_has_compound_cue(raw_line):
+    return raw_line.count(b"`") >= 2 or _raw_has_cap_pair(raw_line)
+
+
+def _raw_compact_candidate(raw, raw_path_bytes, compact_bytes):
+    if compact_bytes in raw_path_bytes.translate(_ASCII_LOWER_TABLE, b"_-"):
+        return True
+    if compact_bytes in raw_path_bytes.translate(
+        _ASCII_LOWER_TABLE, b"_- \t"
+    ) and _raw_line_has_compound_cue(raw_path_bytes):
+        return True
+    if compact_bytes in raw.translate(_ASCII_LOWER_TABLE, b"_-"):
+        return True
+    if compact_bytes not in raw.translate(_ASCII_LOWER_TABLE, b"_- \t"):
+        return False
+    for raw_line in raw.splitlines():
+        if compact_bytes in raw_line.translate(
+            _ASCII_LOWER_TABLE, b"_- \t"
+        ) and _raw_line_has_compound_cue(raw_line):
+            return True
+    return False
+
+
+def tier(path, tokens, phrases, compact_query=None):
+    lower_path = path.lower()
+    raw_stem = path.rsplit("/", 1)[-1][:-3]
+    stem = raw_stem.lower()
+    if stem in phrases or (
+        compact_query and _compact_match_kind(compact_query, raw_stem) == 2
+    ):
         return (
-            2 if path.startswith(("ops/ascendc/operators/", "ops/ascendc/apis/")) else 1
+            2
+            if lower_path.startswith(("ops/ascendc/operators/", "ops/ascendc/apis/"))
+            else 1
         )
-    if path.startswith(CORE) or (
-        MODEL.search(path)
-        and path.startswith(
+    if lower_path.startswith(CORE) or (
+        MODEL.search(lower_path)
+        and lower_path.startswith(
             (
                 "model/inference/",
                 "model/training/",
@@ -332,8 +599,12 @@ def tier(path, tokens, phrases):
         )
     ):
         return 1
-    if path.startswith(("ops/ascendc/operators/", "ops/ascendc/apis/")):
-        if API.search(path) or any(t in path for t in tokens):
+    if lower_path.startswith(("ops/ascendc/operators/", "ops/ascendc/apis/")):
+        if (
+            API.search(lower_path)
+            or (compact_query and _compact_match_kind(compact_query, path) > 0)
+            or any(t in lower_path for t in tokens)
+        ):
             return 2
     return 3
 
@@ -348,6 +619,8 @@ def rank_card(
     phrase_patterns,
     needles,
     *,
+    compact_query=None,
+    compact_bytes=None,
     require_phrase=False,
     is_fallback=False,
     skipped=None,
@@ -360,10 +633,14 @@ def rank_card(
             skipped.append(path)
         return None
     if needles:
-        folded = raw.lower()
-        path_bytes = path.lower().encode()
-        if not all(n in folded or n in path_bytes for n in needles):
-            return None
+        if compact_bytes is not None:
+            if not _raw_compact_candidate(raw, path.encode(), compact_bytes):
+                return None
+        else:
+            path_bytes = path.lower().encode()
+            folded = raw.translate(_ASCII_LOWER_TABLE)
+            if not all(n in folded or n in path_bytes for n in needles):
+                return None
     try:
         decoded = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -371,18 +648,50 @@ def rank_card(
             skipped.append(path)
         return None
     meta, body, first = frontmatter(decoded)
-    stem = path.rsplit("/", 1)[-1][:-3]
-    title = meta.get("title", stem)
+    raw_stem = path.rsplit("/", 1)[-1][:-3]
+    stem = raw_stem.lower()
+    title = meta.get("title", raw_stem)
     description = meta.get("description", "")
     header_fields = [title, description, *meta.get("tags", [])]
-    header = " ".join(header_fields)
-    stem_match = any(p.search(stem) for p in phrase_patterns)
-    title_match = any(p.search(title) for p in phrase_patterns)
-    header_phrase = any(
-        p.search(field) for field in header_fields for p in phrase_patterns
+    header = "\n".join(header_fields)
+    stem_kind = _field_match_kind(raw_stem, phrase_patterns, compact_query)
+    title_kind = _field_match_kind(title, phrase_patterns, compact_query)
+    header_kind = max(
+        title_kind,
+        *(
+            _field_match_kind(field, phrase_patterns, compact_query)
+            for field in header_fields[1:]
+        ),
     )
-    body_phrase = any(p.search(body) for p in phrase_patterns)
-    phrase_hit = stem_match or header_phrase or body_phrase
+    body_lines = None
+    body_line_spans = None
+
+    def _ensure_body_compact_spans():
+        nonlocal body_lines, body_line_spans
+        if body_line_spans is None:
+            if _compact_text_candidate(compact_query, body):
+                body_lines = body.splitlines()
+                body_line_spans = [
+                    _compact_span_entries(line)
+                    if _compact_line_candidate(compact_query, line)
+                    else []
+                    for line in body_lines
+                ]
+            else:
+                body_line_spans = []
+        return body_line_spans
+
+    body_kind = _phrase_match_kind(body, phrase_patterns)
+    if body_kind < 2 and compact_query:
+        cached_spans = _ensure_body_compact_spans()
+        for line_spans in cached_spans:
+            if line_spans:
+                body_kind = max(
+                    body_kind, _compact_entries_kind(compact_query, line_spans)
+                )
+                if body_kind == 2:
+                    break
+    phrase_hit = (stem_kind or header_kind or body_kind) > 0
     header_hits = sum(bool(p.search(header)) for p in word_patterns)
     body_hits = sum(bool(p.search(body)) for p in word_patterns)
     all_words_hit = (
@@ -395,12 +704,22 @@ def rank_card(
     )
     if not (phrase_hit or all_words_hit):
         return None
-    coverage = header_hits / len(words)
-    text_score = 12 * (int(stem_match) + int(title_match)) + 6 * coverage
-    if body_hits or body_phrase:
-        text_score += 4 if body_phrase else 1 + 2 * body_hits / len(words)
+    if len(words) == 1 and header_kind in (1, 2):
+        coverage = 1.0 if header_kind == 2 else 0.5
+    else:
+        coverage = header_hits / len(words)
+    stem_credit = 12 if stem_kind == 2 else (3 if stem_kind == 1 else 0)
+    title_credit = 12 if title_kind == 2 else (3 if title_kind == 1 else 0)
+    text_score = stem_credit + title_credit + 6 * coverage
+    if body_kind == 2:
+        text_score += 4
+    elif body_kind == 1:
+        text_score += 2
+    elif body_hits:
+        text_score += 1 + 2 * body_hits / len(words)
     score = text_score
     platforms = meta.get("platforms", [])
+    platform_compatible = True
     if platform:
         norm = [chip(p) for p in platforms]
         if platform in norm:
@@ -409,42 +728,61 @@ def rank_card(
             score += 1.5
         else:
             score -= 6.0
+            platform_compatible = False
+    effective_fallback = is_fallback or not platform_compatible
+    lower_path = path.lower()
+    exact_anchor = (stem_kind == 2 or title_kind == 2) and not lower_path.startswith(
+        NOISE
+    )
     status = meta.get("status", "")
     updated = meta.get("updated_at", "")
     # ISO date digits preserve chronological order within the fractional bonus.
     digits = "".join(re.findall(r"\d", updated))[:14]
     score += float("0." + (digits or "0"))
-    score += 4 * (level == 1) - 2 * int(is_fallback) + 1.5 * (status == "stable")
-    if path.lower().startswith(NOISE) and score > 0:
+    score += 4 * (level == 1) - 2 * int(effective_fallback) + 1.5 * (status == "stable")
+    if lower_path.startswith(NOISE) and score > 0:
         score *= 0.15
     snippets = []
     snippet_patterns = [*phrase_patterns, *word_patterns]
-    for number, line in enumerate(body.splitlines(), first):
-        if any(p.search(line) for p in snippet_patterns):
+    if body_lines is None:
+        body_lines = body.splitlines()
+    for idx, line in enumerate(body_lines):
+        number = first + idx
+        line_hit = any(p.search(line) for p in snippet_patterns)
+        if not line_hit and compact_query and body_line_spans != []:
+            if body_line_spans is not None:
+                line_hit = (
+                    _compact_entries_kind(compact_query, body_line_spans[idx]) > 0
+                )
+            else:
+                line_hit = _compact_match_kind(compact_query, line) > 0
+        if line_hit:
             snippets.append(f"L{number}: {line.strip()[:200]}")
             if len(snippets) == 2:
                 break
-    return (
-        dict(
-            path=path,
-            title=title,
-            description=description,
-            type=meta.get("type", ""),
-            status=status,
-            updated_at=updated,
-            platforms=platforms,
-            snippets=snippets,
-            score=score,
-            fallback=is_fallback,
-        ),
-        text_score,
+    return dict(
+        path=path,
+        title=" ".join(title.splitlines()),
+        description=" ".join(description.splitlines()),
+        type=meta.get("type", ""),
+        status=status,
+        updated_at=updated,
+        platforms=platforms,
+        platform_compatible=platform_compatible,
+        exact_anchor=exact_anchor,
+        snippets=snippets,
+        score=score,
+        fallback=effective_fallback,
     )
 
 
 def search(root, query, platform, k, scope, *, skipped=None):
     words, phrases, tokens, word_patterns, phrase_patterns = query_terms(query)
     require_phrase = not re.search(r"\s", query.strip())
+    compact_query = _compact_query_token(query)
+    compact_bytes = compact_query.encode() if compact_query else None
     needles = [w.encode() for w in words] if all(w.isascii() for w in words) else []
+    max_fallback_score = (26.0 if compact_query else 35.0) + (3.5 if platform else 0.0)
     hits = []
     strong_primary = 0
     fallback = []
@@ -454,11 +792,11 @@ def search(root, query, platform, k, scope, *, skipped=None):
             continue
         if scope == "comm" and lower_path.startswith(NOISE):
             continue
-        level = tier(lower_path, tokens, phrases)
+        level = tier(path, tokens, phrases, compact_query=compact_query)
         if level == 3 and scope == "comm":
             fallback.append(path)
         else:
-            ranked = rank_card(
+            hit = rank_card(
                 root,
                 path,
                 level,
@@ -467,17 +805,22 @@ def search(root, query, platform, k, scope, *, skipped=None):
                 word_patterns,
                 phrase_patterns,
                 needles,
+                compact_query=compact_query,
+                compact_bytes=compact_bytes,
                 require_phrase=require_phrase,
                 skipped=skipped,
             )
-            if ranked:
-                hit, text_score = ranked
+            if hit:
                 hits.append(hit)
-                if text_score >= 6 and hit["score"] >= 6:
+                if (
+                    hit["platform_compatible"]
+                    and hit["exact_anchor"]
+                    and hit["score"] >= max_fallback_score
+                ):
                     strong_primary += 1
     if scope == "comm" and strong_primary < k:
         for path in fallback:
-            ranked = rank_card(
+            hit = rank_card(
                 root,
                 path,
                 3,
@@ -486,15 +829,24 @@ def search(root, query, platform, k, scope, *, skipped=None):
                 word_patterns,
                 phrase_patterns,
                 needles,
+                compact_query=compact_query,
+                compact_bytes=compact_bytes,
                 require_phrase=require_phrase,
                 is_fallback=True,
                 skipped=skipped,
             )
-            if ranked:
-                hits.append(ranked[0])
-    return sorted(hits, key=lambda hit: (-hit["score"], hit["fallback"], hit["path"]))[
-        :k
-    ]
+            if hit:
+                hits.append(hit)
+    return sorted(
+        hits,
+        key=lambda hit: (
+            not hit["platform_compatible"],
+            not hit.get("exact_anchor", False),
+            -hit["score"],
+            hit["fallback"],
+            hit["path"],
+        ),
+    )[:k]
 
 
 def positive(value):
@@ -508,13 +860,15 @@ def main():
     parser = argparse.ArgumentParser(
         description="Query an external CANN knowledge bundle."
     )
+    parser.add_argument("--knowledge-root", default=None)
+    parser.add_argument("--json", action="store_true", default=False)
     commands = parser.add_subparsers(dest="command", required=True)
     discover = commands.add_parser("discover")
     find = commands.add_parser("search")
     read = commands.add_parser("read")
     for command in (discover, find, read):
-        command.add_argument("--knowledge-root")
-        command.add_argument("--json", action="store_true")
+        command.add_argument("--knowledge-root", default=argparse.SUPPRESS)
+        command.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     find.add_argument("--query", required=True)
     find.add_argument("--platform")
     find.add_argument("-k", type=positive, default=4)
@@ -555,7 +909,9 @@ def main():
                 f"type={hit['type']}  status={hit['status']}"
                 f"  platforms={hit['platforms']}  updated_at={hit['updated_at']}"
             )
-            if hit.get("fallback"):
+            if not hit.get("platform_compatible", True):
+                meta_line += "  match=platform-fallback"
+            elif hit.get("fallback"):
                 meta_line += "  match=fallback"
             lines.extend(
                 [

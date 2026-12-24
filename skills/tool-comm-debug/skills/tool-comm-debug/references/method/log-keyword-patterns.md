@@ -34,6 +34,9 @@
 | `error cqe` / `ROCE CQE ERROR` (EI0013) | plog | 链路异常 → 触发 hccn-tool |
 | `HeartbeatAbnormal` / `Cluster Exception Location` | plog (TaskExecStage) | 集群心跳异常（CQE/STUCK/LOST） |
 | `Execution_Error_SDMA` / `EI0012` | plog | SDMA 任务异常（链路/内存） |
+| `Execution_Error_UB_CQE` / `EI0018` | plog | UB 传输 CQE 异常（Ascend 950）→ 核对链路与 [hcomm-engine-contracts.md](hcomm-engine-contracts.md) |
+| `HcommChannelGetStatus` 返回非 0 `HcommResult` 或 `statusList` 含 `FAILED_*` / 未达 `READY` | plog/driver | **communication-timeout** / **comm-operator-anomaly** → 先判 API 返回码再查 `statusList`，对照 [hcomm-engine-contracts.md](hcomm-engine-contracts.md) 建链状态机、端口冲突与引擎-协议真值表 |
+| `CCU_E_UNAVAIL` (7) / `CCU_E_DRV_BUSY` (4098) / `CCU_E_INTERNAL` (4) | plog/driver | **comm-operator-anomaly**（Ascend 950 CCU 片上连续资源碎片 / 单卡多进程竞争 / `RegisterEnd` 或 `LoadArg`/`argNum` 延迟校验失败）→ 查 [ccu-communication-debug.md](ccu-communication-debug.md) |
 | `Resource_Error_Insufficient_Device_Memory` / `EI0011` | plog | OOM |
 
 ## 2. 模块前缀过滤正则模板
@@ -88,7 +91,10 @@ grep -iE "HCCL_ENV|HCCL_IF_IP|HCCL_SOCKET_IFNAME|comm config of|group\[|deviceLo
 | EI0011 | QP 内存申请失败（OOM） | Resource_Error_Insufficient_Device_Memory | 资源问题 |
 | EI0012 | SDMA 任务异常 | Execution_Error_SDMA | 链路/内存 |
 | EI0013 | ROCE CQE ERROR | error cqe status | 链路异常 → hccn-tool |
+| EI0018 | UB 传输 CQE 异常 | Execution_Error_UB_CQE | Ascend 950 UB 链路/协议异常 → 查 [hcomm-engine-contracts.md](hcomm-engine-contracts.md) |
 | EI0019 | 端口绑定失败 | socket type | rank-group-mismatch / 多进程端口冲突 |
+
+> Ascend 950 原生 CCU `CcuResult` 完整码表（`1/2/4/5/6/7/15/4097/4098`）见 [ccu-communication-debug.md](ccu-communication-debug.md#1-ccuresult-故障码速查)；HCOMM 引擎-协议矩阵与 `HcommChannelGetStatus` / `HcommAicpuTsTaskCache` 契约见 [hcomm-engine-contracts.md](hcomm-engine-contracts.md)。
 
 ## 5. 层级判别口诀
 

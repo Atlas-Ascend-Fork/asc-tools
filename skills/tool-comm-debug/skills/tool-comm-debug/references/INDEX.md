@@ -48,6 +48,8 @@
 | C-Adapter 放行非法协议或消费端拒绝 POD 快照 ABI | [comm-operator-anomaly](symptoms/comm-operator-anomaly.md)，核对协议白名单、生产消费布局及首个初始化错误。[CCU 方法](method/ccu-communication-debug.md) |
 | One-Shot 确定性归约末位不一致，或 OmniPipe 非零根的二维切片错误 | [comm-operator-anomaly](symptoms/comm-operator-anomaly.md)，分别核对操作数槽序和转发区间。[CCU 方法](method/ccu-communication-debug.md) |
 | `EI0005` / CCU fallback | 两端同序号参数分歧时查 [collective-param-mismatch](symptoms/collective-param-mismatch.md)，记录 `CompareCcuParam` 差异及实际回退分支。[CCU 方法](method/ccu-communication-debug.md) |
+| `CcuResult` / `CCU_E_UNAVAIL`(7) / `CCU_E_DRV_BUSY`(4098) / `CCU_E_INTERNAL`(4) / 跨 IO Die 报错 / `Loop` 不循环 | [comm-operator-anomaly](symptoms/comm-operator-anomaly.md)（Ascend 950 CCU 片上连续资源碎片、单卡多进程竞争、`RegisterStart/End` 或 `LoadArg`/`argNum` 延迟校验失败、DSL 同步与循环禁忌）。[CCU 方法](method/ccu-communication-debug.md) |
+| `HcommChannelGetStatus` 非 `READY` / `HcommAicpuTsTaskCache` 报错 / `EI0018` / 引擎-协议组合不合法（如 A2 配 `CCU`、950 CCU 配 `UB_RTP`） | [comm-operator-anomaly](symptoms/comm-operator-anomaly.md) / [communication-timeout](symptoms/communication-timeout.md)，核对官方 `CommEngine × Product × CommProtocol` 真值表、建链状态机、有序屏障三元组与 Task Cache 契约。[HCOMM 引擎契约](method/hcomm-engine-contracts.md) |
 | 多根因 / 单一根因修复后异常仍存 | [composite](symptoms/composite.md) |
 
 命中「依边界规则 **B1/B2** 判主型」或出现多候选歧义时，读取[边界判定规则](boundaries.md)，按其中的判定次序区分。
@@ -63,7 +65,7 @@
 | hccl_test | [tools/hccl-test.md](tools/hccl-test.md) | HCCL 通信带宽/正确性基准测试 | 在选定集合、规模、设备与时间窗口内做基准校验；失败需先核对 MPI、环境变量与设备映射，再缩小到链路与硬件范围 |
 | msaicerr | [tools/msaicerr.md](tools/msaicerr.md) | AI Core 错误采集与硬件自检 | plog 含 TS_ERROR/aicore error，排查偶发计算错误是否硬件 ECC 时 |
 
-**device id 约定**（关键易错点）：hccn_tool/hccl_test 用物理 chip id（示例 4,6）；msnpureport/msprof/msaicerr 用用户可见逻辑 device id（示例 0,1）；plog `deviceLogicId` 为驱动逻辑 device id，跨工具使用时须按 `npu-smi info` 与现场 `--help` 显式映射，见 [applicability.md](applicability.md) 与 [rank-localization.md](method/rank-localization.md)。
+**device id 约定**（关键易错点）：hccn_tool/hccl_test 用物理 chip id（示例 4,6）；msprof/msaicerr 用用户可见逻辑 device id（示例 0,1）；msnpureport（`-d`）与 plog `deviceLogicId` 用驱动逻辑 device id（示例 4,6，非 `ASCEND_RT_VISIBLE_DEVICES` 重映射后的进程内 `aclrtSetDevice` 逻辑号），跨工具使用时须按 `npu-smi info` 与现场 `--help` 显式映射，见 [applicability.md](applicability.md) 与 [rank-localization.md](method/rank-localization.md)。
 
 ## 三、方法索引
 
@@ -72,7 +74,9 @@
 | 日志关键词→异常类型映射 | [method/log-keyword-patterns.md](method/log-keyword-patterns.md) | plog/应用日志关键词正则模板、HcclResult/EI 错误码速查、层级判别口诀 |
 | Rank 定位 | [method/rank-localization.md](method/rank-localization.md) | pid/localRankId/comm config 定位异常 rank、chip↔逻辑 id 映射、建链根节点定位、心跳定位 |
 | 诊断决策树 | [method/decision-trees.md](method/decision-trees.md) | 从症状到根因的文本决策树（7 类异常分支判定）、层级判别速查表、排除规则 |
-| CCU 通信 | [method/ccu-communication-debug.md](method/ccu-communication-debug.md) | 通道 ABI、句柄与回退、事件批等待、模板与微码、图模式与采集 |
+| CCU 通信 | [method/ccu-communication-debug.md](method/ccu-communication-debug.md) | 通道 ABI、句柄与回退、事件批等待、模板与微码、图模式及 CANN 9.2.0 CCU API/DSL 契约 |
+| HCOMM 引擎与协议契约 | [method/hcomm-engine-contracts.md](method/hcomm-engine-contracts.md) | CANN 9.2.0 `CommEngine × Product × CommProtocol` 真值表、控制面建链/内存导出导入、有序屏障三元组、AICPU Task Cache、AIV 软同步与部署门禁 |
+| 生产不变量与边界清单 | [method/production-invariants.md](method/production-invariants.md) | 子通信域重建、退化规模、通知保序与身份、加速回退、快恢快照、错误码及进程内并发 |
 
 ## 四、修复索引
 
@@ -108,7 +112,7 @@
 - L1 边界层（1）：`boundaries.md`（B1/B2 共存边界判定全文，按需读取）
 - L1 症状层（9）：`symptoms/{collective-param-mismatch,comm-engine-protocol-fault,comm-operator-anomaly,communication-timeout,composite,rank-group-mismatch,single-rank-block,stream-event-cycle,sync-imbalance}.md`
 - L1 工具层（6）：`tools/{hccl-test,hccn-tool,msaicerr,msnpureport,msprof,plog}.md`
-- L2 方法层（7）：`method/{aiv-transfer-alignment,ccu-communication-debug,decision-trees,log-keyword-patterns,native-fused-operators,protocol-data-flow,rank-localization}.md`
+- L2 方法层（9）：`method/{aiv-transfer-alignment,ccu-communication-debug,decision-trees,hcomm-engine-contracts,log-keyword-patterns,native-fused-operators,production-invariants,protocol-data-flow,rank-localization}.md`
 - L2 修复层（2）：`fix/{INDEX,common-constraints}.md`
 
 ## 数据正确性方法入口

@@ -27,22 +27,22 @@ flowchart TB
 | 修复与回放 | 修改受影响的实现，用原输入重跑，逐 rank、逐轮核对本次运行生成的最终产物。 |
 | 交付 | 给出问题位置、触发条件、证据和实际验证结果。仅定位任务可直接交付分析。 |
 
-完整流程见 [SKILL.md](skills/tool-comm-debug/SKILL.md)。
+完整流程与当前版本（`v3.1.0`）规范见 [SKILL.md](skills/tool-comm-debug/SKILL.md)。
 
 ## 知识与工具
 
-`references/` 共收录 28 篇参考文档，可从[症状索引](skills/tool-comm-debug/references/INDEX.md)按现场现象查阅。
+`skills/tool-comm-debug/references/` 共收录 30 篇参考文档，可从[症状索引](skills/tool-comm-debug/references/INDEX.md)按现场现象查阅。
 
 | 资源 | 数量 | 内容 |
 | --- | ---: | --- |
 | 症状卡 | 9 篇 | 通信超时、集合通信参数或通信组不匹配、单 rank 阻塞、流与事件等待、同步失衡、算子异常、通信引擎协议故障和复合异常。 |
 | 现场工具卡 | 6 篇 | plog、msprof、msnpureport、hccn_tool、hccl_test 和 msaicerr 的适用场景与取证方法。 |
-| 方法指南 | 7 篇 | 日志关键字、rank 定位、诊断决策树、协议与数据流、原生融合链路、AIV 搬运对齐与 CCU 多卡通信排查。 |
-| 修复指南 | 2 篇 | 修复通用约束，以及按异常类型组织的修复与验证方法。 |
-| 入口、边界与知识文档 | 4 篇 | 症状索引、适用范围、相近症状的区分依据和外部知识访问方式。 |
+| 方法指南 | 9 篇 | 日志关键字、rank 定位、诊断决策树、协议与数据流、原生融合与 MC2/MoE tiling 多调用方联查、AIV 搬运对齐、CCU 通信与 9.2.0 API/DSL 排查、[HCOMM 引擎与协议契约](skills/tool-comm-debug/references/method/hcomm-engine-contracts.md)，及[生产不变量与 AIV/SIMT 队列清单](skills/tool-comm-debug/references/method/production-invariants.md)。 |
+| 修复指南 | 2 篇 | 修复通用约束（含四环调用链伴生核查、单阶段增量闭环与生产端权威契约兜底），以及按异常类型组织的修复与验证方法。 |
+| 入口、边界与知识文档 | 4 篇 | 症状索引、适用范围与可选跨域转诊边界、相近症状的区分依据和外部知识访问方式。 |
 | 知识查询脚本 | 1 个 | `scripts/comm_knowledge_query.py` 离线定向检索并按需读取 `cannbot-knowledge` 卡片。 |
 
-[evals/evals.json](skills/tool-comm-debug/evals/evals.json) 收录 14 条评测用例。Skill 可独立使用，也可配合 `cannbot-knowledge` 的 `knowledge-query` 查询芯片架构与示例，用 `ascendc-api-knowledge-query` 查询 Ascend C API 约束。使用查询结果时核对卡片引用的版本、平台和当前工程的 SDK。详见[知识访问说明](skills/tool-comm-debug/references/knowledge-access.md)。
+[evals/evals.json](skills/tool-comm-debug/evals/evals.json) 收录 27 条评测用例。Skill 可独立使用，也可作为 `multi_card` 域接入上层编排代理并配合 `cannbot-knowledge` 的 `knowledge-query` 查询芯片架构与示例、用 `ascendc-api-knowledge-query` 查询 Ascend C API 约束。使用查询结果时核对卡片引用的版本、平台和当前工程的 SDK。详见[知识访问说明](skills/tool-comm-debug/references/knowledge-access.md)。
 
 ## 使用指南
 
@@ -68,10 +68,10 @@ curl -fsSL https://raw.gitcode.com/cann/asc-tools/raw/master/skills/tool-comm-de
 curl -fsSL https://raw.gitcode.com/cann/asc-tools/raw/master/skills/tool-comm-debug/scripts/install.sh | bash -s -- opencode .
 ```
 
-本地已有仓库时，在本 README 所在目录执行以下命令。安装入口直接链接到仓库中的纯 Skill 目录，移动仓库后需重新配置入口。
+本地已有仓库时，在本 README 所在目录执行以下命令并将末尾路径替换为目标项目目录。安装入口直接链接到仓库中的纯 Skill 目录，移动仓库后需重新配置入口。
 
 ```bash
-bash scripts/install.sh codex .
+bash scripts/install.sh codex /path/to/your/project
 ```
 
 ### 全局安装

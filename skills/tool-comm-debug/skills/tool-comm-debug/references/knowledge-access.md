@@ -10,23 +10,33 @@
 
 ## 定向查询与读取
 
-优先将当前已加载 `SKILL.md` 同级的 `scripts/comm_knowledge_query.py` 设为 `SKILL_Q`；未获知该路径时再按下方顺序自动定位：
+优先绑定当前已加载 `SKILL.md` 所在可信安装目录（`SKILL_DIR`）同级的 `scripts/comm_knowledge_query.py`；未显式提供时仅按顺序探测全局受信任安装根目录（OpenCode / Claude / `$HOME/.agents`），并校验候选脚本解析后的真实路径（`realpath`）确为普通文件且位于对应可信根目录下。**严禁**遍历当前待诊工程目录或祖先目录中的 `.agents/` / `.claude/` 脚本；无法确认可信来源时跳过外部查询，直接转用内置 `references/` 与 `$ASCEND_HOME_PATH` 公开头：
 
 ```bash
-SKILL_Q=""
-_d="$PWD"
-while [ "$_d" != "/" ] && [ "$_d" != "$HOME" ]; do
-  [ -f "$_d/.agents/skills/tool-comm-debug/scripts/comm_knowledge_query.py" ] && { SKILL_Q="$_d/.agents/skills/tool-comm-debug/scripts/comm_knowledge_query.py"; break; }
-  _d=$(dirname "$_d")
-done
-[ -n "$SKILL_Q" ] || [ ! -f "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/tool-comm-debug/scripts/comm_knowledge_query.py" ] || SKILL_Q="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/tool-comm-debug/scripts/comm_knowledge_query.py"
-[ -n "$SKILL_Q" ] || [ ! -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/tool-comm-debug/scripts/comm_knowledge_query.py" ] || SKILL_Q="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/tool-comm-debug/scripts/comm_knowledge_query.py"
-[ -n "$SKILL_Q" ] || SKILL_Q="$HOME/.agents/skills/tool-comm-debug/scripts/comm_knowledge_query.py"
-"${CANNBOT_PYTHON:-python3}" -B "$SKILL_Q" search --query "HcommBatchModeEnd" --platform 910b --scope comm -k 4
+PY="${CANNBOT_PYTHON:-python3}"; SKILL_Q="$("$PY" -B -c 'import os
+from pathlib import Path
+cands = []
+if os.environ.get("SKILL_DIR"):
+    cands.append((Path(os.environ["SKILL_DIR"]), "scripts/comm_knowledge_query.py"))
+for r in (
+    os.environ.get("OPENCODE_CONFIG_DIR") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "opencode"),
+    os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"),
+    os.path.expanduser("~/.agents"),
+):
+    cands.append((Path(r), "skills/tool-comm-debug/scripts/comm_knowledge_query.py"))
+for root, rel in cands:
+    if not root.is_dir(): continue
+    rr, c = root.resolve(), root / rel
+    if c.is_file():
+        rc = c.resolve()
+        if rc.is_file() and rc.is_relative_to(rr):
+            print(rc); break
+')"
+[ -n "$SKILL_Q" ] && "$PY" -B "$SKILL_Q" search --query "HcommBatchModeEnd" --platform 910b --scope comm -k 4
 ```
 
 - `search` 用 `--query` 指定现场关键词，`--platform 910b` 或 `--platform 950` 按现场平台排序，`-k 4` 最多返回四项。默认 `--scope comm` 优先查通信相关目录，相关结果不足时补查其他卡片；跨领域问题可在同一次搜索中选 `--scope all`。
-- `read` 使用搜索结果中的库内相对路径。选 1–2 张直接匹配的卡，每张执行 `"${CANNBOT_PYTHON:-python3}" -B "$SKILL_Q" read --card "<path>" --max-lines 120`。已安装 `knowledge-query` 或 `ascendc-api-knowledge-query` 时，也可按其本地说明查询相应知识或 Ascend C API，沿用首轮预算。
+- `read` 使用搜索结果中的库内相对路径。选 1–2 张直接匹配的卡，每张执行 `"${CANNBOT_PYTHON:-python3}" -B "$SKILL_Q" read --card "<path>" --max-lines 120`。与同行知识检索 Skill（如 `knowledge-query`、`ascendc-api-knowledge-query`）共同挂载时，在 `multi_card` 域优先使用 `scripts/comm_knowledge_query.py`，并共享首轮 `<= 1 search + <= 2 read` 查询预算。
 - 输出以 `NO_EXTERNAL_KNOWLEDGE_MOUNTED` 开头，或搜索返回 0 项（`No matching cards.`）时，立即使用内置 `references/INDEX.md`、`$ASCEND_HOME_PATH` 公开头文件、当前工程源码、现场日志及现场工具 CLI `--help` 核对参数后继续定位。
 
 ## 核对与引用

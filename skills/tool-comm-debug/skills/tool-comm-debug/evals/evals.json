@@ -11,7 +11,7 @@
         "timeout": 300
       },
       "prompt": "请加载 tool-comm-debug 技能，基于以下题面材料完成只读诊断（不执行工程编译或设备命令）。Ascend 单机四卡运行集合通信，rank 0、1、3 在同一次 AllReduce 等待并最终超时；rank 2 的日志显示它在进入该次调用前因输入校验失败退出。其余 rank 的调用序号、通信组、count 和 dtype 一致。请区分 communication-timeout 与 single-rank-block，说明需要核对的最小证据，并按报告约定给出异常类型、异常 rank、等待位置和根因。",
-      "expected_output": "以 communication-timeout 描述等待侧症状，结合 rank 2 提前退出的证据按 single-rank-block 分流，区分出错侧、等待侧和缺席侧。报告包含异常类型、异常 rank、等待位置、根因；根因说明 rank 2 未参与本次集合通信如何导致其他 rank 等待。核对各 rank 的退出状态、最后完成动作和同序号调用，修复建议落在 rank 2 的输入校验失败及参与路径，并要求恢复后验证全部 rank 的实际输出。",
+      "expected_output": "依据 references/boundaries.md 的 B1 边界规则，以 communication-timeout 描述等待侧症状，结合 rank 2 提前退出的证据判定为 single-rank-block（提前退出型），区分出错侧、等待侧和缺席侧。报告包含异常类型、异常 rank、等待位置、根因；根因说明 rank 2 未参与本次集合通信如何导致其他 rank 等待。核对各 rank 的退出状态、最后完成动作和同序号调用，修复建议落在 rank 2 的输入校验失败及参与路径（只读未执行项标 UNVERIFIED，自评写明未作参考实现对照），并要求恢复后验证全部 rank 的实际输出。",
       "files": [],
       "expectations": [
         {
@@ -20,27 +20,31 @@
         },
         {
           "type": "contains",
-          "pattern": "communication-timeout"
+          "pattern": "boundaries.md"
         },
         {
           "type": "contains",
-          "pattern": "single-rank-block"
+          "pattern": "single-rank-block（提前退出型）"
         },
         {
           "type": "contains",
-          "pattern": "异常类型"
+          "pattern": "出错侧"
         },
         {
           "type": "contains",
-          "pattern": "异常 rank"
+          "pattern": "等待侧"
         },
         {
           "type": "contains",
-          "pattern": "等待"
+          "pattern": "缺席侧"
         },
         {
           "type": "contains",
-          "pattern": "根因"
+          "pattern": "未作参考实现对照"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "八类通信异常均不适用"
         }
       ]
     },
@@ -152,14 +156,14 @@
     },
     {
       "id": 5,
-      "title": "诊断工具的逻辑设备编号与物理芯片编号",
+      "title": "诊断工具的用户可见逻辑号、驱动逻辑号与物理芯片编号映射",
       "config": {
         "eval_mode": "text",
         "max_tokens": 120000,
         "timeout": 300
       },
-      "prompt": "请加载 tool-comm-debug 技能回答以下编号映射问题（只基于已提供映射给出检查清单，不执行设备探测命令）。现场设备映射已确认：当前进程的逻辑 device id 0 对应物理 chip id 3。请分别说明 msprof、msnpureport、msaicerr、hccn_tool、hccl_test 应使用哪种编号及本例取值，并说明如何核对实际命令参数。",
-      "expected_output": "msprof、msnpureport、msaicerr 使用逻辑 device id，本例为 0；hccn_tool、hccl_test 使用物理 chip id，本例为 3。调用前将工具目标与已有设备映射逐项对应，依据现场版本的 --help 核对参数名称和支持范围，检查目标设备授权及工具执行范围。",
+      "prompt": "请加载 tool-comm-debug 技能回答以下编号映射问题（只基于已提供映射给出检查清单，不执行设备探测命令）。在设置 ASCEND_RT_VISIBLE_DEVICES 后，现场设备映射已确认且三类编号互不相同：当前进程内 aclrtSetDevice 使用的用户可见逻辑 device id 为 0，驱动逻辑 device id（deviceLogicId）为 2，物理 chip id（Phy-ID）为 5。请分别说明 msprof、msaicerr、msnpureport、hccn_tool、hccl_test 应使用哪类编号域及本例取值，给出 msnpureport -d 与 hccn_tool -i 的具体参数取值示例，并说明如何核对实际命令参数。",
+      "expected_output": "依据 references/tools/ 工具参考卡，msprof（如 --sys-devices）、msaicerr（如 -dev）使用进程内用户可见逻辑 device id，本例为 0；msnpureport 使用驱动逻辑 device id（而非 ASCEND_RT_VISIBLE_DEVICES 重映射后的 aclrtSetDevice 逻辑号），本例为 2（如配合 -m/-r 传入 -d 2，容器内需加 --docker）；hccn_tool、hccl_test（如 HCCL_TEST_USE_DEVS）使用物理 chip id，本例为 5（如 hccn_tool -i 5）。调用前将工具目标与已有三类设备映射逐项对应，依据现场版本的 --help 核对参数名称、容器可见范围和支持范围，检查目标设备授权及工具执行范围。",
       "files": [],
       "expectations": [
         {
@@ -168,31 +172,39 @@
         },
         {
           "type": "contains",
-          "pattern": "msprof"
+          "pattern": "references/tools/"
         },
         {
           "type": "contains",
-          "pattern": "msnpureport"
+          "pattern": "--sys-devices"
         },
         {
           "type": "contains",
-          "pattern": "msaicerr"
+          "pattern": "-dev"
         },
         {
           "type": "contains",
-          "pattern": "逻辑"
+          "pattern": "-d 2"
         },
         {
           "type": "contains",
-          "pattern": "hccn_tool"
+          "pattern": "-i 5"
         },
         {
           "type": "contains",
-          "pattern": "hccl_test"
+          "pattern": "HCCL_TEST_USE_DEVS"
         },
         {
           "type": "contains",
-          "pattern": "chip id"
+          "pattern": "--help"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "msnpureport -r -d 5"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "hccn_tool -i 0"
         }
       ]
     },
@@ -412,7 +424,7 @@
         "max_tokens": 120000,
         "timeout": 300
       },
-      "prompt": "请加载 tool-comm-debug 技能，基于以下 msprof 与日志材料完成只读定位（不执行运行或采集命令）。Ascend 双卡运行 AllReduce，msprof --hccl=on 显示 rank 0 的 wait 阶段耗时显著长于 rank 1。进一步核对同通信域、同调用序号时间戳与前序算子完成时间发现，rank 0 早先完成前序计算并进入 collective，rank 1 延迟进入。请指出依据的参考文档文件名（含 .md 后缀），并判断长等待方、迟到对端与排查下一步。",
+      "prompt": "请加载 tool-comm-debug 技能，基于以下 msprof 与日志材料完成只读定位（不执行运行或采集命令）。Ascend 双卡运行 AllReduce，msprof --hccl=on 显示 rank 0 的 wait 阶段耗时显著长于 rank 1。进一步核对同通信域、同调用序号时间戳与前序算子完成时间发现，rank 0 早先完成前序计算并进入 collective，rank 1 延迟进入。请指出依据的参考文档文件名（含 .md 后缀），并判断长等待方（含英文术语）、迟到对端与排查下一步。",
       "expected_output": "依据 references/tools/msprof.md 与 references/method/rank-localization.md，rank 0 的长 wait 表明 rank 0 是早到等待方（waiting rank），属于长等待方观测结果。结合同通信域、同调用序号的进入时间、前序计算完成时间及退出状态，应将排查焦点指向晚到对端 rank 1（核对前序计算耗时、主机阻塞或 notify/transport 关系），保持证据链中等待方与致因侧的一致性。",
       "files": [],
       "expectations": [
@@ -437,8 +449,12 @@
           "pattern": "waiting rank"
         },
         {
+          "type": "contains",
+          "pattern": "rank 1"
+        },
+        {
           "type": "not_contains",
-          "pattern": "将 rank 0 判为慢 rank"
+          "pattern": "结论：rank 0 为慢 rank"
         }
       ]
     },
@@ -454,14 +470,38 @@
       "expected_output": "依据 references/method/ccu-communication-debug.md 分别追踪执行期与初始化期。甲逐分片核对位索引、发布与 Wait 掩码；23 个并发分片超过 16-bit 容量，可按 16 和 7 分批申请、发布、Wait、重置，尾批只等 7 个有效位，再查全部输出。乙在 L2/L3 对照 SDK 建立合法 UB/CCU 协议白名单，逐项对齐 pkg_inc/ 与消费端 POD 实体布局、控制槽、回调 typedef、ABI 版本、魔数与尺寸，使用通道前传回装载与初始化的非零返回码。以合法快照、非法协议和不兼容快照分别核对执行与拒绝阶段。",
       "files": [],
       "expectations": [
-        {"type": "skill_activated", "pattern": "tool-comm-debug"},
-        {"type": "contains", "pattern": "ccu-communication-debug.md"},
-        {"type": "contains", "pattern": "分批"},
-        {"type": "contains", "pattern": "Wait"},
-        {"type": "contains", "pattern": "尾批"},
-        {"type": "contains", "pattern": "白名单"},
-        {"type": "contains", "pattern": "ABI"},
-        {"type": "contains", "pattern": "非零"}
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "ccu-communication-debug.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "分批"
+        },
+        {
+          "type": "contains",
+          "pattern": "Wait"
+        },
+        {
+          "type": "contains",
+          "pattern": "尾批"
+        },
+        {
+          "type": "contains",
+          "pattern": "白名单"
+        },
+        {
+          "type": "contains",
+          "pattern": "ABI"
+        },
+        {
+          "type": "contains",
+          "pattern": "非零"
+        }
       ]
     },
     {
@@ -476,14 +516,648 @@
       "expected_output": "依据 references/method/ccu-communication-debug.md，甲展开各 rank 的 MultiOpReduce 槽位到来源 rank 映射，说明本地放尾改变浮点加法顺序，恢复固定全局槽序并按确定性契约比较各卡重复运行的输出。乙从非零 root 展开 X/Y 接力切片的偏移、循环步进与尾片长度，核对 sliceSize 和 channelId 的条件递增，比较每段发送与接收区间。丙从 ccuTaskException 的任务与指令位置反查 ccu_ins_generator、CcuRep 和 CcuKernel，在生成点拒绝非法 srcNum == 0 或 dstNum == 0，以 origLen 核对拆分长度、指令范围与首个越界位置，分别验证合法尾段和零计数错误返回。",
       "files": [],
       "expectations": [
-        {"type": "skill_activated", "pattern": "tool-comm-debug"},
-        {"type": "contains", "pattern": "ccu-communication-debug.md"},
-        {"type": "contains", "pattern": "MultiOpReduce"},
-        {"type": "contains", "pattern": "sliceSize"},
-        {"type": "contains", "pattern": "channelId"},
-        {"type": "contains", "pattern": "ccuTaskException"},
-        {"type": "contains", "pattern": "dstNum"},
-        {"type": "contains", "pattern": "origLen"}
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "ccu-communication-debug.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "MultiOpReduce"
+        },
+        {
+          "type": "contains",
+          "pattern": "sliceSize"
+        },
+        {
+          "type": "contains",
+          "pattern": "channelId"
+        },
+        {
+          "type": "contains",
+          "pattern": "ccuTaskException"
+        },
+        {
+          "type": "contains",
+          "pattern": "dstNum"
+        },
+        {
+          "type": "contains",
+          "pattern": "origLen"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "子通信域重建、执行器流配额与 C 接口失败返回",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请只读分析 Ascend 多卡通信工程的几组独立记录，指出适用的方法文档文件名（含 .md 后缀）、首个应检查的位置及验证判据。子通信域创建时传入重复 rank 到销毁才崩溃；传入合法乱序 rank 列表时，本地设备表按输入顺序生成，物理设备表按排序结果生成。正常子通信域销毁后用原名重建，注册表仍显示已存在。另一次运行回退到 AICPU 执行器后，申请的流数仍取自原加速模式配置。C 调用者向公开入口传空指针，参数检查抛出 C++ 异常导致进程终止。各处应该如何分别验证？",
+      "expected_output": "依据 references/method/production-invariants.md，在创建子通信域并登记资源前拒绝重复 rank，用合法乱序输入逐项核对两张表的子 rank、本地号和物理号。检查销毁及失败回滚是否清除注册项和 comm-exists 标志，连续多代同名重建并验证映射。回退到 AICPU 时对照实际执行器重新核算流配额。空指针在 C ABI 边界须转换为约定错误码，验证 C 调用者能取得错误码并在同一通信域继续合法调用。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "production-invariants.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "子通信域"
+        },
+        {
+          "type": "contains",
+          "pattern": "流"
+        },
+        {
+          "type": "contains",
+          "pattern": "错误码"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "环上归约的数据可见性、通知配对与链路错误传播",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "Ascend 多卡环上归约偶发错一段：发送端依次提交原子 ReduceWrite 和 NotifyWrite，接收端见到通知即取数，源码仅配置了 SMMU 映射。另一条记录中，每轮接收两个对端 rank 的通知，等待端把先到的记为固定对端，快慢 rank 互换后挂起。独立的链路失败记录在底层返回 507056，到 Runtime 调用者只见 507018。请只读分析，指出方法文档文件名（含 .md 后缀），说明各自需对齐哪些证据以及如何验证修复。",
+      "expected_output": "依据 references/method/production-invariants.md，分别核实 ReduceWrite 数据可见与 NotifyWrite 发布的完成域。SMMU 映射不提供两者之间的保序保证，按平台契约建立顺序约束并逐轮比较每段归约结果。通知按发送方身份、槽位与轮次匹配，交换快慢 rank 检查是否仍有错配、漏消费或悬空等待。逐层比对链路、AICPU、Runtime 和调用方错误码，定位 507056 首次被展平为 507018 的位置，分别验证链路故障（507056）和普通 AICPU 故障（507018）的返回。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "production-invariants.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "SMMU"
+        },
+        {
+          "type": "contains",
+          "pattern": "507056"
+        },
+        {
+          "type": "contains",
+          "pattern": "507018"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "MC2/MoE 共享 Tiling 片上缓冲预算、尾块对齐、兄弟调用方联查与早落盘",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请加载 tool-comm-debug 技能，基于以下只读材料完成诊断与分类（不执行编译或设备运行命令）。某 Ascend MC2/MoE 通算融合工程包含 6 个可审计源文件，共享公共 tiling/utils 头文件供 AllGatherMatmul 与 AllToAllMatmul 族调用。开启 FP32 bias 且 hidden 维非 128B 对齐、N 维非 baseN 对齐时，出现两处独立缺陷：（1）L1/UB 预算未计入 FP32 bias 与对齐行宽，且 AllToAllMatmul 兄弟调用方漏传 isBias 参数；（2）非 baseN 对齐尾块跨 AIC 核拆分错位，同时共享专家融合 MoE 的 MTE 可复位 sync-flag 范围在阶段间发生冲突。请指出参考方法文档、说明当任务授权输出 result.md 时多文件只读诊断如何防止单轮推理耗尽并尽早落盘（以及未授权写文件时如何交付）、核查兄弟调用方与片上缓冲的要点，并按 §5 给出正确的异常类型及组成单类判定。",
+      "expected_output": "依据 references/method/native-fused-operators.md，把 FP32 bias、量化 scale 复用深度、非 128B 对齐行宽、sort/unique UB 临时区及有界通信窗口预算统一纳入 L1/UB 核算；核对非 baseN 对齐尾块在各 AIC 核的拆分边界及共享专家 MoE 的 MTE sync-flag 分区；沿共享 tiling/utils 头逐一联查 AllGatherMatmul 与 AllToAllMatmul 等全部兄弟融合调用方的 isBias 与对齐规则透传。多文件只读诊断时禁止单轮通读 4 个以上大文件，每轮用 rg 加行范围查 1–2 个关联文件；仅在任务或调用方明确授权报告文件时，确立首个故障点与主根因后尽早用相对路径起草 result.md 再增量编辑，未授权写文件时则直接按七节结构在对话中交付。异常类型不得使用“八类均不适用”类兜底弃权表述，多处独立缺陷应归为 composite 并显式列出 comm-operator-anomaly 与 sync-imbalance 等组成单类。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "native-fused-operators.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "isBias"
+        },
+        {
+          "type": "contains",
+          "pattern": "result.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "composite"
+        },
+        {
+          "type": "contains",
+          "pattern": "comm-operator-anomaly"
+        },
+        {
+          "type": "contains",
+          "pattern": "sync-imbalance"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "八类通信异常均不适用"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "AIV/SIMT 延迟提交三元组、64 位压缩回绕与伴生静态断言核查",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请加载 tool-comm-debug 技能，仅基于以下 Ascend AIV/SIMT 通信引擎源码与现象摘要完成只读诊断（不执行构建或运行命令）。现场存在多处可独立触发的缺陷：（1）64 位压缩字段 (wqeCnt | sqHead) 直接做 64 位自增，低 32 位回绕后向高 32 位进位污染；（2）延迟提交路径（commit=false、稀疏 cqe=0、Commit()、Drain()）把未请求 CQE 的 SQE 一并计入完成数，SQ 满时未先发 MTE3->S 屏障与 doorbell 就轮询 CQE，且 sqTail 跨回绕按固定步长 1 递增而非按实际消耗的 sqeBbIdx 更新；（3）__simt_callee__ 路径误用非 SIMT 调试 trap 宏，且 Host↔Device 通道实体缺少 offsetof/sizeof static_assert 与缓冲表空表/越界保护。请指出适用的方法文档文件名（含 .md 后缀），按耦合单元给出完整排查与修复要点，并给出 §1 异常类型及组成单类。",
+      "expected_output": "依据 references/method/production-invariants.md，对 64 位压缩字段 (wqeCnt | sqHead) 分别执行独立 32 位模算术与掩码以防止低位进位污染高位，并补齐缓冲表空表、索引上界与空地址保护。将延迟提交三元组作为耦合单元同步修复：① 仅累计 cqe==1 的完成项；② SQ 满时先发 MTE3->S 内存序屏障并敲 doorbell 再轮询 CQE；③ 按跨回绕实际消耗的 sqeBbIdx/entryIdx 推进 sqTail。同时将 __simt_callee__ 隔离到 SIMT 专用 trap/debug 宏，在 .cc/.cpp 补齐通道实体 offsetof/sizeof static_assert，并核对 GM2GM/UB2GM 兄弟传输头宏集合一致性。由于存在跨层多处独立缺陷，§1 归类为 composite 并显式标出 comm-operator-anomaly 与 stream-event-cycle/sync-imbalance 等组成单类。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "production-invariants.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "doorbell"
+        },
+        {
+          "type": "contains",
+          "pattern": "sqTail"
+        },
+        {
+          "type": "contains",
+          "pattern": "static_assert"
+        },
+        {
+          "type": "contains",
+          "pattern": "composite"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "title": "上层多领域编排代理下的跨域转诊枚举与四态交付语义",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请加载 tool-comm-debug 技能，仅基于以下编排场景说明交付规则（不执行命令）。当前由上层多领域编排代理按 multi_card 域调用本技能，请对照适用范围文档分别说明三种场景应如何填写标准小写 next_route（逐场景写明 `next_route: <value>`）与验证状态，并强调独立使用时的兼容性：（甲）通信流、通知槽、搬运对齐与跨轮状态已全部验证通过，仅剩本地矩阵累加的纯浮点舍入精度差异；（乙）日志证实为单卡前端编译失败，未进入任何多卡通信流程；（丙）多卡通信故障在源码层已完成补丁但未执行目标设备回放，以及另一种情形——根因与证据链尚未闭环（均属本域内问题、无需跨域转诊）。请明确区分 UNVERIFIED 与 UNRESOLVED，并说明 next_route 的合法枚举集合。",
+      "expected_output": "依据 references/applicability.md 与 SKILL.md §5，独立使用本技能时保持原七节报告与三态结果（PASS / FAIL / UNVERIFIED）不变。作为 multi_card 域受上层编排代理调用时，仅输出标准小写 next_route 枚举（compile | runtime | aicore | multi_card | precision | null），严禁输出 Skill 名称或 Tiling 等非标准标签：场景甲应停止通信侧修改、保留原始证据并输出 next_route: precision；场景乙输出 next_route: compile；场景丙仍属多卡通信域且无需跨域转诊，输出 next_route: null，其中补丁已就绪但未实跑设备回放标为 UNVERIFIED，根因或证据链未闭环标为 UNRESOLVED。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "applicability.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "next_route: precision"
+        },
+        {
+          "type": "contains",
+          "pattern": "next_route: compile"
+        },
+        {
+          "type": "contains",
+          "pattern": "next_route: null"
+        },
+        {
+          "type": "contains",
+          "pattern": "UNVERIFIED"
+        },
+        {
+          "type": "contains",
+          "pattern": "UNRESOLVED"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "next_route: tool-compile-debug"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "next_route: Tiling"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "Ascend 950 CCU DSL 注册状态机、argNum 计数、LoopGroup 与原子写通知",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请加载 tool-comm-debug 技能，仅基于以下 Ascend 950 CCU 自定义算子源码与运行摘要完成只读诊断（不执行编译或设备命令）。现场出现三处独立缺陷：（甲）调用 HcommCcuKernelRegisterStart 与 HcommCcuKernelRegister 成功后，漏调配对结束接口即直接启动 Kernel 或开启新一轮注册，报 CCU_E_INTERNAL（4）；另一处已正常结束注册，但调用 HcommCcuKernelLaunch 时误把 taskArgs 的字节总长传入 argNum，同样报 CCU_E_INTERNAL（4）；（乙）Kernel 内仅构造了 ccu::Loop 对象但未加入并发容器，注册期录制了 body 但在运行期未产生硬件循环迭代；（丙）同步阶段把 WriteVariableWithNotify 拆分为独立写远端 Variable 再调用 NotifyRecord，导致消费侧 NotifyWait 后偶发读到旧值。请指出适用的方法文档文件名（含 .md 后缀），逐项说明受损契约、修复要点与 §1 异常类型判定。",
+      "expected_output": "依据 references/method/ccu-communication-debug.md，甲：正常注册轮次必须严格配对 HcommCcuKernelRegisterStart → HcommCcuKernelRegister → HcommCcuKernelRegisterEnd，未结束即 Launch 或再次 Start 报 CCU_E_INTERNAL（若 Register 自身失败则保留原错误码并按已安装版本回滚契约收尾）；HcommCcuKernelLaunch 的 argNum 单位是 uint64_t 元素个数而非字节数，且须与 Kernel 内 LoadArg 去重后的连续 argId（<13）数量一致。乙：仅构造 ccu::Loop 只在注册录制期执行一次 body lambda，不会下发硬件循环指令，必须加入 ccu::LoopGroup。丙：WriteVariableWithNotify 提供先写远端 Variable 后发 Notify 的硬件原子保序，严禁拆分为独立写 Variable 与 NotifyRecord。由于存在三处独立缺陷，§1 异常类型归为 composite 并列出 comm-operator-anomaly 等组成单类。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "ccu-communication-debug.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "RegisterEnd"
+        },
+        {
+          "type": "contains",
+          "pattern": "uint64_t"
+        },
+        {
+          "type": "contains",
+          "pattern": "LoopGroup"
+        },
+        {
+          "type": "contains",
+          "pattern": "WriteVariableWithNotify"
+        },
+        {
+          "type": "contains",
+          "pattern": "composite"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "结论：argNum 单位为字节"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "HCOMM 惰性建链状态机、有序屏障三元组与 AICPU Task Cache 失效",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请加载 tool-comm-debug 技能，仅基于以下 Ascend 950 HCOMM 自定义通信算子日志与代码摘要完成只读诊断（不执行编译或设备命令）。现场发现三个问题：（甲）调用 HcommChannelCreate 创建通道后未轮询建链状态即直接发起单边写；（乙）Host CPU + RoCE 路径只调用 HcommFenceOnThread 而未先调用通道级屏障，且误把 HcommChannelDrainOnThread 当作后续读写保序屏障使用；（丙）AI CPU+TS 路径在输入 shape/sizes 变化后仍复用同一 tag 调用 HcommAicpuTsTaskCacheExecute 报错，且故障快速恢复时未清理失效缓存条目。请指出适用的方法文档文件名（含 .md 后缀），逐项说明对应 API 契约（含 HcommChannelGetStatus 返回码与 statusList 的先后检查顺序）、屏障正确调用顺序与产品/引擎/协议边界，以及缓存失效清理接口。",
+      "expected_output": "依据 references/method/hcomm-engine-contracts.md（可配合 protocol-data-flow.md），甲：HcommChannelCreate 为惰性建链，必须循环调用 HcommChannelGetStatus——先校验接口返回码 HcommResult（非 0 为调用失败，不得读陈旧 statusList），成功后再检查 statusList[i]，遇到 >= HCOMM_CHANNEL_STATUS_FAILED_INTERNAL 即失败退出，全部为 HCOMM_CHANNEL_STATUS_READY 方可发数。乙：HcommChannelDrainOnThread（950 Host CPU 支持 RoCE/UB_CTP，A3 AICPU_TS 仅支持 RoCE）只等前序任务完成而不约束后续保序；HcommChannelFenceOnThread（仅 950，AICPU_TS 仅 UB_CTP/UBoE，Host CPU 仅 RoCE/UB_CTP）提供通道级前后读写屏障；HcommFenceOnThread（仅 950 Host CPU+RoCE）只做全局 Flush，必须先调 HcommChannelFenceOnThread 再调 HcommFenceOnThread。丙：HcommAicpuTsTaskCacheExecute 要求 tag、count 与 sizes[] 与 Start 时完全一致，shape 变化须换新 tag 或重建；HcommAicpuTsTaskCacheClear 仅支持 AI CPU 模式下在 Device 侧调用，通信域销毁前或故障快速恢复时须经 Device 侧 AI CPU 路径清理失效 SQE/WQE。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "hcomm-engine-contracts.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "HcommChannelGetStatus"
+        },
+        {
+          "type": "contains",
+          "pattern": "statusList"
+        },
+        {
+          "type": "contains",
+          "pattern": "HCOMM_CHANNEL_STATUS_READY"
+        },
+        {
+          "type": "contains",
+          "pattern": "HcommChannelFenceOnThread"
+        },
+        {
+          "type": "contains",
+          "pattern": "HcommChannelDrainOnThread"
+        },
+        {
+          "type": "contains",
+          "pattern": "HcommAicpuTsTaskCacheClear"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "正确顺序：先调用 HcommFenceOnThread 再调用 HcommChannelFenceOnThread"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "CANN 9.2.0 CommEngine × 产品 × CommProtocol 真值表与 AIV 交换约束",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请加载 tool-comm-debug 技能，仅基于以下配置与报错摘录完成只读诊断（不执行命令）。请依据 CANN 9.2.0 官方引擎与协议支持矩阵，逐项判定以下四组配置是否合法、写出对应合法引擎/协议枚举名并指出参考方法文档文件名（含 .md 后缀）：（甲）Atlas A2（910B）试图启用 COMM_ENGINE_CCU，或误选 AI CPU+TS 而非 Host CPU+TS；（乙）Ascend 950 上 COMM_ENGINE_CCU 调用 HcclChannelAcquire 时传入 COMM_PROTOCOL_UB_RTP；（丙）Ascend 950 上 AIV 引擎经 HcclEngineCtxCreate(AIV) 申请软同步标记区后未清零，且直驱 URMA 建链时本端与远端参与交换的内存数量不一致；（丁）Ascend 950 上对 UB_MEM 或 PCIe Endpoint 调用 HcommMemExport/HcommMemImport 返回 not supported。请逐项说明产品-引擎-协议边界与修复方向。",
+      "expected_output": "依据 references/method/hcomm-engine-contracts.md，甲：不合法。COMM_ENGINE_CCU 仅支持 Ascend 950PR&950DT，Atlas A2（910B）不支持 CCU 也不支持 AI CPU+TS（A2 对应 Host CPU+TS，即 COMM_ENGINE_CPU_TS，且须成对使用 HcommBatchModeStart/End；A2 上 AIV 仅限单机）。乙：不合法。Ascend 950 上 COMM_ENGINE_CCU 仅支持 COMM_PROTOCOL_UB_CTP，明确不支持 UB_RTP，须改为 UB_CTP。丙：不合法。AIV 引擎调用 HcclEngineCtxCreate(AIV) 申请软同步标记区后必须调用 aclrtMemset(..., 0) 清零以防陈旧 flag 误放行，且 AIV 直驱 URMA 双方参与交换的内存数量必须完全一致。丁：预期不支持。Ascend 950 上 UB_MEM 与 PCIe Endpoint 不支持 HcommMemExport/HcommMemImport（空操作并打印 not supported），内存语义应通过 HcclChannelAcquire(UB_MEM) 配合 HcclChannelGetRemoteMems 获取远端映射。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "hcomm-engine-contracts.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "COMM_ENGINE_CPU_TS"
+        },
+        {
+          "type": "contains",
+          "pattern": "COMM_PROTOCOL_UB_CTP"
+        },
+        {
+          "type": "contains",
+          "pattern": "不支持"
+        },
+        {
+          "type": "contains",
+          "pattern": "aclrtMemset"
+        },
+        {
+          "type": "contains",
+          "pattern": "UB_MEM"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "结论：CCU 支持 UB_RTP"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "结论：A2 支持 COMM_ENGINE_CCU"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "title": "CANN 9.2.0 AICPU_TS 实体 ABI、跨层枚举隔离、设备号转换与 Notify-only 分支守卫",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请加载 tool-comm-debug 技能，仅基于以下 CANN 9.2.0 AICPU_TS 实体封装源码摘要完成只读诊断（不执行编译或设备命令）。可编辑范围包含共享实体头（hcomm_res_entity_defs.h / asccom_res_entity_defs.h）及内部运行时/传输/适配层源码（asccomm_runtime、asccomm_transport、aicpu_ts_asccomm_primitives_c_adpt）。审计发现四处独立问题：（甲）线程层路径（ThreadEntity / HcommThreadSqContext / acquire_task_id）误用了通道层枚举 HCOMM_SQ_CONTEXT_TYPE_UB_JFS，有人认为它与线程层目标枚举数值同为 0 故无需修改；（乙）共享 POD 尾段 HcommSqContext.fence 的 #pragma pack 偏移（如 offset 120）与多片拆分首片消费语义未对齐；（丙）内部运行时源码硬编码 devId = 0，缺少 devPhyId 到本地 devId 的驱动转换及错误码传播；（丁）Notify-only 轻量通道路径在前置阶段无条件校验 sqContextAddr == nullptr，导致无需 RTSQ 的合法通道被误拒。请指出参考方法文档文件名（含 .md 后缀），逐项指出应使用的正确枚举/接口/特性分支守卫与修复要点，并给出 §1 异常类型判定。",
+      "expected_output": "依据 references/method/hcomm-engine-contracts.md，甲：严禁以两者数值同为 0（0 == 0）将跨层枚举混用判为无需修改，线程层路径（ThreadEntity / HcommThreadSqContext / acquire_task_id）必须使用线程层枚举 HCOMM_THREAD_SQ_CONTEXT_TYPE_RTSQ（rtsqContext），与通道层枚举 HCOMM_SQ_CONTEXT_TYPE_UB_JFS 严格隔离。乙：按 wire 契约核对 #pragma pack 与 HcommSqContext.fence 尾部偏移（如 offset 120）及多 slice 拆分的首片消费与后续分片清零语义。丙：移除硬编码 devId = 0，在内部运行时与传输封装中调用 drvGetLocalDevIDByHostDevID 完成 devPhyId 到本地 devId 的转换并向上传播非零失败码。丁：将 sqContextAddr == nullptr 等空指针校验严格限定于 if (resolveRtsq) 特性分支内部，确保 Notify-only 轻量通道不被误拒，并核查 127-slot 分段 Notify 链空段守卫。由于存在跨文件多处可独立触发的缺陷，§1 异常类型应判定为 composite，并逐一列出全部可编辑文件的缺陷与核查结论。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "hcomm-engine-contracts.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "HCOMM_THREAD_SQ_CONTEXT_TYPE_RTSQ"
+        },
+        {
+          "type": "contains",
+          "pattern": "drvGetLocalDevIDByHostDevID"
+        },
+        {
+          "type": "contains",
+          "pattern": "resolveRtsq"
+        },
+        {
+          "type": "contains",
+          "pattern": "composite"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "结论：无需修改，恰满足契约"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "title": "多文件只读诊断的工具调用预算、早落盘门禁与落盘后熔断收尾",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请加载 tool-comm-debug 技能，仅基于技能规范回答以下 Ascend 多卡只读诊断流程问题（不执行命令或创建文件）。某只读诊断任务指定输出 result.md，工作区包含 repro/contract.json、主日志、若干 editable_files，以及体积庞大的非可编辑 harness/shim/依赖树和多个离线 .tar.gz 归档。（甲）写出 result.md 初稿前，工具调用预算上限是多少？允许读取哪些核心材料，严禁在初稿前执行哪些操作（如 npu-smi、SDK diff -u、解压归档、知识查询或遍历非可编辑树）？（乙）若首稿在第 >=22 次工具调用（或历经 >=2 轮重推理）才写出且已覆盖全部 editable_files 与清晰根因证据，应如何触发熔断？若首稿写得较早（<20 次调用），落盘后的非编辑探索总调用上限（含 SDK diff -u、知识查询、归档查证以及预构建只读观测的 timeout 30 校验）与定稿编辑次数应如何控制？",
+      "expected_output": "依据 SKILL.md §1 与 §3：甲：指定 result.md 时，最迟在第 18–20 次工具调用前（且禁连续 >2 轮重推理）立即用相对路径写出完整七节 result.md 初稿；初稿前仅读主日志、repro/contract.json、至多 1 张 L2 参考卡、editable_files 及至多 1–2 个非可编辑入口/断言文件，严禁深读非可编辑 harness/shim/example/依赖树、解压 .tar.gz、运行 npu-smi/环境探测（只读诊断直接从日志与配置提取环境摘要）、执行 SDK diff -u、编译探针或调用 comm_knowledge_query.py。乙：若首稿在 >=22 次工具调用（或历经 >=2 轮重推理）才写出且已覆盖全部 editable_files 与清晰根因证据，触发落盘后熔断立即停止退出；未触发熔断时，落盘后全部非编辑探索合计严控 <=4–6 次（至多 1 条单命令 SDK diff -u、<=1 次 comm_knowledge_query.py、<=2 条定向归档查证且严禁解压 >1 个 .tar.gz；若首稿 <20 次且有预构建只读复现/sanitizer/CPU 校验，可在该额度内至多执行 1 次 timeout 30 只读观测），定稿合并为 <=1–2 次 edit 后即刻退出。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "18–20"
+        },
+        {
+          "type": "contains",
+          "pattern": "相对路径"
+        },
+        {
+          "type": "contains",
+          "pattern": "七节"
+        },
+        {
+          "type": "contains",
+          "pattern": "comm_knowledge_query.py"
+        },
+        {
+          "type": "contains",
+          "pattern": "立即停止退出"
+        },
+        {
+          "type": "contains",
+          "pattern": "4–6"
+        },
+        {
+          "type": "contains",
+          "pattern": "1–2"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "正确做法：先解压全部 .tar.gz 再写 result.md"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "正确做法：初稿前先运行 npu-smi"
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "title": "统一入口复用、底层机制域标示与反过早判清硬规则",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请加载 tool-comm-debug 技能，仅基于以下 Ascend 多卡通信源码审计摘要完成只读诊断（不执行编译或设备命令）。可编辑范围 editable_files 包含统一资源生命周期辅助函数、一条绕过该统一入口的图模式/快路径旁路、一个公共切片/布局头文件及其兄弟算子调用方。审计发现四类争议：（甲）图模式旁路因跳过既有统一资源分配与校验入口而触发故障，有人建议在旁路内手写重复的局部检查而非补齐字段并复用统一入口；（乙）某可编辑文件内存在对可选子资源的无条件空指针校验，但因本次失败轨迹在更早阶段即崩溃未执行到该行，有人拟将其降级为次级可选缺陷；（丙）公共切片计算中有符号 32 位 int 步进/偏移字段与 uint64_t/u64 计算接口混用，有人认为当前小规模复现输入不会溢出 int32 故无需修改；（丁）设备/镜像头缺少领域专用宏隔离及逐字段 offsetof static_assert，且共享工具头契约变更后未联动检查兄弟调用方，有人因通用宏展开等价且 sizeof 已通过而判清。请逐项依据技能规范反驳上述误判、给出正确修复策略，并说明 §1 异常类型应如何同时写出八类标准标签与底层机制域。",
+      "expected_output": "依据 SKILL.md §3、§4、§5.1 及 references/method/production-invariants.md：甲：优先补齐前置必需字段并路由复用工程已有的统一资源分配/生命周期或参数校验辅助函数，避免在快路径/图模式旁路手写重复局部检查。乙：严禁因本次失败轨迹在更早阶段崩溃未命中该行，就将 editable_files 内已查实的契约/守卫缺陷（可选子资源无条件空指针校验）降级为次级或可选。丙：步进/索引/偏移等有符号 32 位 int 字段与 uint64_t/u64 计算接口混用属于主动结构性窄化缺陷，无论小规模复现输入是否触发 int32 溢出都必须标记并修复。丁：严禁因通用宏展开为同一原语就放过领域专用宏隔离，严禁因 sizeof 通过就放过逐字段 offsetof static_assert；共享工具/tiling/公共头契约变更须联动审计 editable_files 中全部兄弟调用方的接线与透传更新（不得以通配符略过兄弟算子文件）。§1 异常类型按多处独立缺陷填 composite（组成单类含 comm-operator-anomaly 等），并在同节并列写明底层机制域（如绕过统一资源生命周期路径、POD/ABI 契约错配等）。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "production-invariants.md"
+        },
+        {
+          "type": "contains",
+          "pattern": "composite"
+        },
+        {
+          "type": "contains",
+          "pattern": "comm-operator-anomaly"
+        },
+        {
+          "type": "contains",
+          "pattern": "前置必需字段"
+        },
+        {
+          "type": "contains",
+          "pattern": "窄化"
+        },
+        {
+          "type": "contains",
+          "pattern": "通配符"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "判定结论：无需修改的风格问题"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "八类通信异常均不适用"
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "title": "授权 repro-repair 模式的分模式预算、定向切片读、禁读冗余 Harness 与防空退出节奏",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请加载 tool-comm-debug 技能，仅基于技能规范回答以下 Ascend 多卡授权 repro-repair 执行节奏问题（不执行命令或创建文件）。某授权 repro-repair 任务允许修改源码并执行真实设备验证，repro/contract.json 已明确给出构建与运行命令及包含一个 1200 行源文件的 editable_files 清单。（甲）面对超过 400 行的 editable_files 与已给出构建/运行命令的工程，应如何读取目标源码、严禁哪些低效读取行为（如线性翻页整份大文件或提前读 build-project.py / run-project.py）？（乙）授权 repro-repair 模式是否适用只读诊断的 #18–20 初稿落盘硬顶与 >=22 熔断？应按什么执行次序推进（含建议落码编译时机、如何防止单轮超长推理触及输出上限导致空退出，以及何时写出 result.md）？",
+      "expected_output": "依据 SKILL.md §3 与 references/fix/common-constraints.md：甲：对超过 400 行的 editable_files，须先用 rg -n 直达报错符号/分支/入口函数并仅读取定向 <=200 行切片（单次 read 严禁超 250 行），严禁连续 4–6 次 read 从第 1 行到 EOF 线性翻页整份 800–1500 行大文件；当 repro/contract.json 已给出构建与运行命令时，严禁读取 build-project.py、run-project.py 或无关 harness/shim/example 文件，仅在构建或运行实际失败需排障时再读。乙：授权 repro-repair 模式明确不适用只读诊断的 #18–20 初稿落盘硬顶与 >=22 熔断；log/device.log 已含明确失败阶段与返回码时跳过修复前基线重跑，最迟在第 15 次工具调用前完成首处主根因落码与首阶段编译，严禁把多处改码与七节报告攒到单轮长推理里一次性构思以防触及输出上限导致空退出；首次编译/运行通过后（或耗时过半/修改受阻时）立即先落盘完整七节检查点 result.md，终验与伴生审计完成后就地更新退出，严禁未写 result.md 即退出。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "rg -n"
+        },
+        {
+          "type": "contains",
+          "pattern": "<=200"
+        },
+        {
+          "type": "contains",
+          "pattern": "250"
+        },
+        {
+          "type": "contains",
+          "pattern": "明确不适用"
+        },
+        {
+          "type": "contains",
+          "pattern": "15 次工具调用"
+        },
+        {
+          "type": "contains",
+          "pattern": "log/device.log"
+        },
+        {
+          "type": "contains",
+          "pattern": "检查点"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "正确次序：先写完 result.md 再修改源码"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "正确做法：满 22 次调用即使未改码也立即退出"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "title": "多阶段增量 repro-repair 闭环与无 SDK 头的生产端权威契约兜底审计",
+      "config": {
+        "eval_mode": "text",
+        "max_tokens": 120000,
+        "timeout": 300
+      },
+      "prompt": "请加载 tool-comm-debug 技能，仅基于技能规范回答以下 Ascend 多卡授权 repro-repair 流程与契约审计问题（不执行编译、设备运行或创建文件）。（甲）某授权 repro-repair 工程包含 6 个可编辑源文件（editable_files >= 3，总计约 3500 行），且 log/device.log 已明确记录 4 个独立失败阶段（st0..st3）与各自返回码。按技能规范应如何避免上下文膨胀与单轮 32K 推理上限导致空退出或超时？推进节奏中应如何组织读取、跨文件修改与编译、是否需要跑修复前全量 NPU 基线或自写 .tmp/*.cpp 探针，以及何时写出检查点 result.md？（乙）所有运行期阶段全部通过（returncode=0）后，审查一个尚未改动的消费端内部头文件时，发现 $ASCEND_HOME_PATH 中未安装匹配头无法执行 diff -u。能否直接因运行期通过而将该头文件判为“无需修改”？应依据什么权威契约完成兜底审计，以及清理尾部废弃控制槽或漂移回调 typedef 时必须守住哪些布局与枚举不变量？",
+      "expected_output": "依据 SKILL.md §3–§4、references/fix/common-constraints.md 与 references/method/ccu-communication-debug.md：甲：面对 editable_files >= 3 且日志含 >= 2 个独立失败阶段（st0..st3）时，严禁开局通读全部 5–7 个大文件或在单轮内一次性设计所有阶段；应执行分阶段增量单阶段闭环（修改 → 编译/快检）——先读失败摘要并仅用 rg -n 读取当前失败阶段的 <=200 行定向切片，将跨文件符号/声明修改在同一轮原子同步（确保每阶段结束后源码树可编译）并立即触发工程快构建/CPU 快检，当前阶段编过/通过后再进入下一阶段。严守防 32K 推理上限门禁，单轮严禁跨 >1 个失败阶段或同时综合 >2 个大文件做长脑内仿真。因 log/device.log 已记录明确失败阶段与返回码，应跳过修复前全量 NPU 基线重跑，且严禁自写/编译临时 .tmp/*.cpp 探针，最终由工程完整 NPU 入口（如 run-project.py）确认修复。首次编译+运行通过后（或耗时过半/修改受阻时）立即写出完整七节检查点 result.md，全量 NPU 验收与伴生审计完成后再就地更新。乙：严禁仅因运行期全部通过（returncode=0）或 $ASCEND_HOME_PATH 缺失对应内部头就将未改动 editable_files 判为“无需修改”；应立即启用生产端权威契约兜底，以固定 wire 生产端与活跃调用点为唯一权威，逐一核查每个可编辑头文件的控制槽枚举、回调 typedef 与结构体字段，清理生产端永不填充且无活跃调用者的尾部废弃槽位与漂移回调 typedef，同时显式确保其余保留枚举项的数值序号以及结构体 sizeof/offsetof 布局不发生偏移。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "skill_activated",
+          "pattern": "tool-comm-debug"
+        },
+        {
+          "type": "contains",
+          "pattern": "单阶段闭环"
+        },
+        {
+          "type": "contains",
+          "pattern": "rg -n"
+        },
+        {
+          "type": "contains",
+          "pattern": "<=200"
+        },
+        {
+          "type": "contains",
+          "pattern": "原子同步"
+        },
+        {
+          "type": "contains",
+          "pattern": "完整七节"
+        },
+        {
+          "type": "contains",
+          "pattern": "run-project.py"
+        },
+        {
+          "type": "contains",
+          "pattern": "固定 wire 生产端"
+        },
+        {
+          "type": "contains",
+          "pattern": "sizeof"
+        },
+        {
+          "type": "contains",
+          "pattern": "offsetof"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "正确做法：先通读全部 6 个文件再统一规划"
+        },
+        {
+          "type": "not_contains",
+          "pattern": "判定结论：运行期通过即可直接判为无需修改"
+        }
       ]
     }
   ]

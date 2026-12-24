@@ -67,8 +67,8 @@
 
 ## 报告归档映射（当前接口固定为 8 类）
 
-- 停滞配方（通知链路断，含 kernel 载体各形态与假成功变体）→ 按 **stream-event-cycle**（次序错配型，语义最近：never-satisfied wait）归档 §1；§2 如实记录滞留 rank 与（非对称/假成功形态下）缺陷引入 rank；§3 记录引擎通知等待/host 完成等待级等待点（AI CPU+TS 载体 = 完成回发等待；AIV 载体 = kernel 下发后流同步，kernel 内软同步轮询为实际停滞点）；§4 如实记录"用户算子引擎协议层"根因。
-- 损坏配方（消息语义坏，含读长/分段/归属/时序形态）→ 按 **comm-operator-anomaly**（自研算子内部实现缺陷，语义最近）归档 §1；§4 记录协议寻址/口径根因。
+- 停滞配方（通知链路断，含 kernel 载体各形态与假成功变体）→ 按 **stream-event-cycle**（次序错配型，语义最近：never-satisfied wait）归档 §1；§2 如实记录滞留 rank 与（非对称/假成功形态下）缺陷引入 rank；§3 记录引擎通知等待/host 完成等待级等待点（AI CPU+TS 载体 = 完成回发等待；AIV 载体 = kernel 下发后流同步，kernel 内软同步轮询为实际停滞点）；§4 如实记录“用户引擎协议层（comm-engine-protocol-fault）”根因。
+- 损坏配方（消息语义坏，含读长/分段/归属/时序形态）→ 按 **comm-operator-anomaly**（自研算子内部实现缺陷，语义最近）归档 §1；§4 如实记录“用户引擎协议层（comm-engine-protocol-fault）”的协议寻址/口径根因。
 - 内部第九类 `comm-engine-protocol-fault` 继续用于知识导航与根因描述；当前解析器仅接收上述八类，不能在 §1 自行新增枚举。将来接口升级须同步修改解析器、题面与 Skill 后再启用新枚举。
 
 ## 修复方向

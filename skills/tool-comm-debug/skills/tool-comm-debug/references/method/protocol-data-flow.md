@@ -30,13 +30,16 @@ AIV搬运长度/尾部证据明确时，按需读[GM/UB对齐核查与官方接�
 
 ## Hcomm 的提交边界与实际实现
 
-遇到 Hcomm 的 `OnThread` 调用，先确认当前产品、通信引擎和已安装版本的提交规则。CANN 9.1 文档及 Hcomm 9.2.0-beta.2 源码随附文档要求 A2/A3 使用批模式：在同一个主机线程中成对调用 `HcommBatchModeStart/End`，批量操作到 End 才提交。不要把 A5 支持的立即执行模式套给 A2，也不要因一次裸调用跑通就推断接口合同允许它。此规则针对这些 Hcomm 数据面接口，不是要求给任意 ACLNN/AIV 算子外加批模式。迁移其他版本时重新核对对应文档。
+遇到 Hcomm 的 `OnThread` 调用，先确认当前产品、通信引擎和已安装版本的提交规则。CANN 9.1/9.2 文档要求 A2/A3 使用批模式：在同一执行线程中成对调用 `HcommBatchModeStart/End`（Host CPU+TS 在同一主机线程，A3 AI CPU+TS 在 Device 侧 AI CPU kernel 执行线程），批量操作到 End 才提交。不要把 950 支持的立即执行模式套给 A2，也不要因一次裸调用跑通就推断接口合同允许它。此规则针对这些 Hcomm 数据面接口，不是要求给任意 ACLNN/AIV 算子外加批模式。迁移其他版本时重新核对对应文档。
 
 如果等待方已提交却等不到发布方，除了检查通知编号，还要确认生产、搬运和等待所在的实际 stream 都进入了本次提交。主机函数返回成功只说明相应调用成功，不等于整条设备依赖链已经提交或完成；把实际调用、提交日志和设备侧等待对应起来，再判断丢任务、缺同步还是上游失败。
 
 修改底层库时，先核对进程实际加载的库及目标 API 的符号来源，再沿现场产品分支找实现。同名类或 API 可以分流到不同后端，源码里存在某个方法不等于当前设备执行它。修复后确认修改的源文件重新编译并链接进运行库；旧对象、另一份已装库或错误的搜索路径都可能使“补丁编译通过”与实际行为脱节。
 
-参考：[官方批模式接口与产品约束](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/commlib/commopdev/docs/en/api_ref/comm_opdev/data_plan_api/cpu-cpu_ts-aicpu_ts/others/HcommBatchModeStart.md)。任务标签的缓存语义仍需看当前版本，不由标签名字推断，也不把数值错误自动归因于缓存。
+参考：[官方批模式接口与产品约束](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/commlib/commopdev/docs/en/api_ref/comm_opdev/data_plan_api/cpu-cpu_ts-aicpu_ts/others/HcommBatchModeStart.md)（该外链为 9.1 文档；CANN 9.2.0 行为及产品矩阵见 [HCOMM 引擎契约](hcomm-engine-contracts.md)）。任务标签的缓存语义仍需看当前版本，不由标签名字推断，也不把数值错误自动归因于缓存。
+
+- **有序屏障与排空边界**：排查 950/A2/A3 完成域错配时，对照 [HCOMM 引擎契约](hcomm-engine-contracts.md#3-数据面屏障并发与-aicpu-task-cache) 核对各原语的产品×引擎×协议限制——`HcommChannelDrainOnThread`（950 `Host CPU` 仅 `ROCE`/`UB_CTP`；A3 `AICPU_TS` 仅 `ROCE`，Atlas A2 引擎选型仍遵循 `CommEngine` 矩阵的 `CPU_TS` 并以现场 `$ASCEND_HOME_PATH` SDK 为准）只等前序完成不约束后续保序；`HcommChannelFenceOnThread`（仅 950：`AICPU_TS` 仅 `UB_CTP`/`UBoE`，`Host CPU` 仅 `ROCE`/`UB_CTP`）提供通道级前后读写屏障；`HcommFenceOnThread`（仅 950 `Host CPU`+`ROCE`）只做全局 Flush，需保证通道写完成时须先调 `ChannelFence` 再调 `Fence`。
+- **AICPU Task Cache（仅 950）**：`HcommAicpuTsTaskCacheExecute` 要求 `tag`、`count` 与 `sizes[]` 与 `Start` 时完全一致；`HcommAicpuTsTaskCacheClear(tag)` 仅支持 AI CPU 模式下在 Device 侧调用，通信域销毁前或故障快恢时须经 Device 侧 AI CPU 路径清理失效 SQE/WQE。
 
 ## 通知与实际资源
 
