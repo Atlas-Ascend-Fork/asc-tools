@@ -24,6 +24,29 @@ ConfigureRequest SampleConfigure()
     return request;
 }
 
+TEST(WireProtocolTest, FilterCoexistsWithTimeoutAndRejectsMalformedFields)
+{
+    auto request = SampleConfigure();
+    request.opExecuteTimeoutSec = 5;
+    request.filter = {"regex:^vector", 0, UINT64_MAX};
+    auto bytes = EncodeConfigure(request);
+    ConfigureRequest decoded;
+    std::string error;
+    ASSERT_TRUE(DecodeConfigure(bytes, decoded, error)) << error;
+    EXPECT_EQ(decoded.filter.name, request.filter.name);
+    EXPECT_EQ(decoded.filter.skip, 0U);
+    EXPECT_EQ(decoded.filter.count, UINT64_MAX);
+    EXPECT_EQ(decoded.opExecuteTimeoutSec, 5U);
+    bytes.pop_back();
+    EXPECT_FALSE(DecodeConfigure(bytes, decoded, error));
+    request.filter = {{}, 0, {}};
+    bytes = EncodeConfigure(request);
+    bytes[bytes.size() - sizeof(uint64_t) - 1] |= 0x80;
+    EXPECT_FALSE(DecodeConfigure(bytes, decoded, error));
+    ASSERT_TRUE(DecodeConfigure(EncodeConfigure(SampleConfigure()), decoded, error));
+    EXPECT_FALSE(decoded.filter.Enabled());
+}
+
 TEST(WireProtocolTest, RoundTripsHelloAndToolConfiguration)
 {
     HelloPayload hello{};

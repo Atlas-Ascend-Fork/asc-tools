@@ -2,6 +2,8 @@ ACLSAN_1.0 {
     global:
         aclsanSubscribe;
         aclsanUnsubscribe;
+        aclsanSetLaunchFilter;
+        aclsanUnsubscribeWithLaunchFilterStats;
         aclsanEnableCallback;
         aclsanEnableDomain;
         aclsanGetCallbackState;

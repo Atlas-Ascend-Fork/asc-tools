@@ -133,4 +133,36 @@ inline std::vector<uint8_t> MakeKernelArgumentSizeElf(
     return image;
 }
 
+inline void AddEntrySymbols(
+    std::vector<uint8_t>& image, std::vector<Elf64_Shdr>& sections, size_t table, const std::vector<std::string>& names)
+{
+    auto& symbols = sections[table];
+    auto& strings = sections[symbols.sh_link];
+    auto& code = sections[table + 1];
+    std::string pool(1, '\0');
+    std::vector<Elf64_Sym> records(1);
+    const std::vector<uint8_t> instruction(
+        image.begin() + code.sh_offset, image.begin() + code.sh_offset + code.sh_size);
+    code.sh_offset = image.size();
+    for (const auto& name : names) {
+        Elf64_Sym symbol{};
+        symbol.st_name = pool.size();
+        symbol.st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+        symbol.st_shndx = table + 1;
+        symbol.st_value = image.size() - code.sh_offset;
+        symbol.st_size = instruction.size();
+        image.insert(image.end(), instruction.begin(), instruction.end());
+        pool += name + '\0';
+        records.push_back(symbol);
+    }
+    code.sh_size = image.size() - code.sh_offset;
+    strings.sh_offset = image.size();
+    strings.sh_size = pool.size();
+    image.insert(image.end(), pool.begin(), pool.end());
+    symbols.sh_offset = image.size();
+    symbols.sh_size = records.size() * sizeof(Elf64_Sym);
+    const auto* bytes = reinterpret_cast<const uint8_t*>(records.data());
+    image.insert(image.end(), bytes, bytes + symbols.sh_size);
+}
+
 } // namespace aclsan::test

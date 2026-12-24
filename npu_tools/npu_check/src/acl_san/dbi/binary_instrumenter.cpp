@@ -388,17 +388,27 @@ RuntimeBinaryInstrumentationResult InstrumentRuntimeBinary(
 RuntimeBinaryInstrumentationResult InstrumentRuntimeBinaryForEntry(
     const void* data, size_t length, uint32_t probeGroupMask, const char* socName, const char* runtimeLibrary,
     InstrumentedBinaryConsumer consumer, void* consumerData, const uint64_t* entry, uint32_t traceOffset,
-    bool appendParamInfo, bool useCompleteProbeSet) noexcept
+    bool appendParamInfo, bool useCompleteProbeSet, const char* symbol, bool singleSide) noexcept
 {
+    struct Selection {
+        const uint64_t* entry;
+        const char* symbol;
+        bool singleSide;
+    } selection{entry, symbol, singleSide};
     const DbiPipelineRunner selectedRunner = [](const DbiRequest& input, const void* opaque) {
         DbiRequest request = input;
-        if (opaque != nullptr) {
-            request.tilingKey = *static_cast<const uint64_t*>(opaque);
+        const auto& selected = *static_cast<const Selection*>(opaque);
+        if (selected.entry) {
+            request.tilingKey = *selected.entry;
+        }
+        if (selected.symbol) {
+            request.exactSymbol = selected.symbol;
+            request.singleSide = selected.singleSide;
         }
         return RunDbiPipeline(request);
     };
     return InstrumentRuntimeBinary(
-        data, length, probeGroupMask, socName, runtimeLibrary, consumer, consumerData, selectedRunner, entry,
+        data, length, probeGroupMask, socName, runtimeLibrary, consumer, consumerData, selectedRunner, &selection,
         traceOffset, appendParamInfo, useCompleteProbeSet);
 }
 

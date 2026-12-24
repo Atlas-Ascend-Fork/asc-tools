@@ -68,6 +68,8 @@ struct DbiRequest {
     std::optional<uint64_t> tilingKey = std::nullopt;
     ProbeCoreType coreType = ProbeCoreType::Unknown;
     bool useCompleteProbeSet = false;
+    std::string exactSymbol;
+    bool singleSide = false;
 };
 
 struct DbiResult {

@@ -23,6 +23,11 @@ constexpr uint32_t HAS_LAUNCH_REASONS = 0x8000U;
 constexpr size_t MAX_LAUNCH_REASONS = 256;
 constexpr size_t MAX_REASON_BYTES = 1024;
 constexpr unsigned BITS_PER_WIRE_BYTE = 8;
+constexpr uint8_t TIMEOUT_PRESENT = 1;
+constexpr uint8_t FILTER_PRESENT = 2;
+constexpr uint8_t NAME_PRESENT = 1;
+constexpr uint8_t SKIP_PRESENT = 2;
+constexpr uint8_t COUNT_PRESENT = 4;
 
 class Encoder {
 public:
@@ -158,6 +163,8 @@ bool IsKnownMustUnderstandType(uint16_t type)
             return true;
         case MessageType::DIAGNOSTIC_STREAM:
         case MessageType::LAUNCH_REPORT:
+        case MessageType::SESSION_STATS:
+        case MessageType::KERNEL_MATCHES:
             // 归 must-ignore 区间管，走不到这里。
             return false;
     }
@@ -280,7 +287,6 @@ bool DecodeHello(const std::vector<uint8_t>& payload, HelloPayload& hello, std::
 std::vector<uint8_t> EncodeConfigure(const ConfigureRequest& request)
 {
     // 布局：global_flags u16 / tool_count u16 / tool_ids u16[tool_count]
-    //       可选尾部：timeout_present u8 / timeout_seconds u32
     if (request.tools.size() > std::numeric_limits<uint16_t>::max()) {
         return {};
     }
@@ -290,9 +296,25 @@ std::vector<uint8_t> EncodeConfigure(const ConfigureRequest& request)
     for (const auto toolId : request.tools) {
         encoder.PutU16(static_cast<uint16_t>(toolId));
     }
-    if (request.opExecuteTimeoutSec.has_value()) {
-        encoder.PutU8(1);
+    const auto& filter = request.filter;
+    if (request.opExecuteTimeoutSec || filter.Enabled()) {
+        encoder.PutU8((request.opExecuteTimeoutSec ? TIMEOUT_PRESENT : 0) | (filter.Enabled() ? FILTER_PRESENT : 0));
+    }
+    if (request.opExecuteTimeoutSec) {
         encoder.PutU32(*request.opExecuteTimeoutSec);
+    }
+    if (filter.Enabled()) {
+        encoder.PutU8(
+            (filter.name ? NAME_PRESENT : 0) | (filter.skip ? SKIP_PRESENT : 0) | (filter.count ? COUNT_PRESENT : 0));
+        if (filter.name && !encoder.PutString(*filter.name)) {
+            return {};
+        }
+        if (filter.skip) {
+            encoder.PutU64(*filter.skip);
+        }
+        if (filter.count) {
+            encoder.PutU64(*filter.count);
+        }
     }
     auto payload = encoder.Take();
     return payload.size() <= MAX_PAYLOAD_SIZE ? payload : std::vector<uint8_t>{};
@@ -310,6 +332,7 @@ bool DecodeConfigure(const std::vector<uint8_t>& payload, ConfigureRequest& requ
     }
     request.tools.clear();
     request.opExecuteTimeoutSec.reset();
+    request.filter = {};
     request.tools.reserve(toolCount);
 
     bool hasPreviousTool = false;
@@ -330,10 +353,16 @@ bool DecodeConfigure(const std::vector<uint8_t>& payload, ConfigureRequest& requ
 
         request.tools.push_back(static_cast<ToolId>(toolId));
     }
-    if (!decoder.Done()) {
-        uint8_t timeoutPresent = 0;
+    if (decoder.Done()) {
+        return true;
+    }
+    uint8_t extensions = 0;
+    if (!decoder.GetU8(extensions) || !extensions || (extensions & ~(TIMEOUT_PRESENT | FILTER_PRESENT))) {
+        return Fail(error, "invalid configure extensions");
+    }
+    if (extensions & TIMEOUT_PRESENT) {
         uint32_t timeoutSec = 0;
-        if (!decoder.GetU8(timeoutPresent) || timeoutPresent != 1 || !decoder.GetU32(timeoutSec) || !decoder.Done()) {
+        if (!decoder.GetU32(timeoutSec)) {
             return Fail(error, "malformed op execute timeout");
         }
         if (timeoutSec == 0) {
@@ -341,7 +370,26 @@ bool DecodeConfigure(const std::vector<uint8_t>& payload, ConfigureRequest& requ
         }
         request.opExecuteTimeoutSec = timeoutSec;
     }
-    return true;
+    if (extensions & FILTER_PRESENT) {
+        uint8_t fields = 0;
+        auto& filter = request.filter;
+        if (!decoder.GetU8(fields) || !fields || (fields & ~(NAME_PRESENT | SKIP_PRESENT | COUNT_PRESENT))) {
+            return Fail(error, "invalid kernel filter fields");
+        }
+        if ((fields & NAME_PRESENT) &&
+            (!decoder.GetString(filter.name.emplace(), MAX_PAYLOAD_SIZE) || filter.name->empty() ||
+             *filter.name == "regex:" || filter.name->find('\0') != std::string::npos ||
+             (filter.HasList() && SplitKernelNames(*filter.name).empty()))) {
+            return Fail(error, "invalid kernel name");
+        }
+        if ((fields & SKIP_PRESENT) && !decoder.GetU64(filter.skip.emplace())) {
+            return Fail(error, "invalid launch skip");
+        }
+        if ((fields & COUNT_PRESENT) && (!decoder.GetU64(filter.count.emplace()) || *filter.count == 0)) {
+            return Fail(error, "invalid launch count");
+        }
+    }
+    return decoder.Done() || Fail(error, "unexpected configure trailing bytes");
 }
 
 std::vector<uint8_t> EncodeError(const ErrorPayload& payload)
@@ -508,6 +556,8 @@ const char* MessageTypeName(MessageType type)
             return "RESULT";
         case MessageType::SESSION_STATS:
             return "SESSION_STATS";
+        case MessageType::KERNEL_MATCHES:
+            return "KERNEL_MATCHES";
         case MessageType::ERROR:
             return "ERROR";
         case MessageType::DIAGNOSTIC_STREAM:

@@ -49,6 +49,7 @@ if(ENABLE_TEST)
     ${SANITIZER_API_SOURCE_DIR}/aclsan_api.cpp
     ${SANITIZER_API_SOURCE_DIR}/aclsan_dispatch.cpp
     ${SANITIZER_API_SOURCE_DIR}/aclsan_hook_aclrt.cpp
+    ${SANITIZER_API_SOURCE_DIR}/aclsan_launch_filter.cpp
     ${SANITIZER_API_SOURCE_DIR}/aclsan_device_data_log.cpp
     ${SANITIZER_API_SOURCE_DIR}/aclsan_translate_device_data.cpp
   )
@@ -85,7 +86,7 @@ if(ENABLE_TEST)
     add_executable(aclsan_multi_entry ${SANITIZER_API_TEST_DIR}/aclsan_multi_entry.cpp)
     set_target_properties(aclsan_multi_entry PROPERTIES ENABLE_EXPORTS ON)
     target_compile_options(aclsan_multi_entry PRIVATE -UNDEBUG)
-    target_include_directories(aclsan_multi_entry PRIVATE ${SANITIZER_API_TEST_DIR}/dbi)
+    target_include_directories(aclsan_multi_entry PRIVATE ${SANITIZER_API_TEST_DIR}/dbi ${SANITIZER_API_SOURCE_DIR})
     target_link_libraries(aclsan_multi_entry PRIVATE
       acl_san_test acl_tool_injection_test acl_runtime_stub acl_prof_api_stub Threads::Threads c_sec_static)
 

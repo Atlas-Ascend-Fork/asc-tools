@@ -273,7 +273,13 @@ struct DeviceBinaryRegistry::Impl {
     std::unordered_map<int32_t, uintptr_t> latestBinaries;
     std::map<Key, BinaryEntry> binaries;
     std::map<Key, Key> functionBinaries;
-    std::map<Key, std::string> functionNames;
+    struct FunctionName {
+        uint64_t generation;
+        std::string name;
+        std::string filterName;
+    };
+    uint64_t nextGeneration = 1;
+    std::map<Key, FunctionName> functionNames;
     std::map<Key, uint64_t> functionEntries;
     std::map<Key, KernelUbMetadata> functionUbMetadata;
     std::map<Key, ImageEntry> readOnlySections;
@@ -641,16 +647,26 @@ void DeviceBinaryRegistry::RecordBinaryFunctionLookup(
         }
         if (loaded != impl_->binaries.end()) {
             const Impl::Key key{loaded->first.first, function};
-            impl_->RemoveFunctionOwnership(key);
+            const auto owner = impl_->functionBinaries.find(key);
+            const auto previousEntry = impl_->functionEntries.find(key);
+            if (functionName != nullptr || owner == impl_->functionBinaries.end() || owner->second != loaded->first ||
+                (functionEntry.has_value() && previousEntry != impl_->functionEntries.end() &&
+                 previousEntry->second != *functionEntry)) {
+                impl_->RemoveFunctionOwnership(key);
+            }
             impl_->functionBinaries[key] = loaded->first;
-            if (functionName != nullptr) {
-                impl_->functionNames[key] = functionName;
+            auto& name = impl_->functionNames[key];
+            if (functionName != nullptr || name.generation == 0) {
+                name = {impl_->nextGeneration++, functionName ? functionName : "", {}};
             }
             if (functionEntry.has_value()) {
                 impl_->functionEntries[key] = *functionEntry;
             }
-            const uint64_t* entry = functionEntry.has_value() ? &*functionEntry : nullptr;
-            impl_->RecordUbMetadata(key, binary, loaded->second, functionName, entry);
+            const auto entry = impl_->functionEntries.find(key);
+            impl_->functionUbMetadata.erase(key);
+            impl_->RecordUbMetadata(
+                key, binary, loaded->second, name.name.c_str(),
+                entry == impl_->functionEntries.end() ? nullptr : &entry->second);
         } else {
             for (const auto& [key, entry] : impl_->binaries) {
                 if (key.second == binary && entry.instrumented) {
@@ -790,8 +806,11 @@ bool DeviceBinaryRegistry::GetFunctionActualBinary(
 }
 
 bool DeviceBinaryRegistry::GetFunctionName(
-    uintptr_t function, std::string& functionName, int32_t deviceId) const noexcept
+    uintptr_t function, std::string& functionName, int32_t deviceId, uint64_t* filterGeneration) const noexcept
 {
+    if (filterGeneration) {
+        *filterGeneration = 0;
+    }
     if (function == 0) {
         return false;
     }
@@ -801,11 +820,39 @@ bool DeviceBinaryRegistry::GetFunctionName(
         if (found == impl_->functionNames.end()) {
             return false;
         }
-        functionName = found->second;
+        const bool useFilterCache = filterGeneration && deviceId != UNKNOWN_DEVICE;
+        if (useFilterCache) {
+            *filterGeneration = found->second.generation;
+        }
+        const auto& registeredName = found->second.name;
+        const auto& name = useFilterCache && registeredName.empty() ? found->second.filterName : registeredName;
+        if (name.empty()) {
+            return false;
+        }
+        functionName = name;
         return true;
     } catch (...) {
         return false;
     }
+}
+
+bool DeviceBinaryRegistry::TryFillFunctionName(
+    int32_t deviceId, uintptr_t function, uint64_t generation, std::string& name)
+{
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto found = impl_->functionNames.find({deviceId, function});
+    if (deviceId == UNKNOWN_DEVICE || found == impl_->functionNames.end() || found->second.generation != generation ||
+        name.empty()) {
+        return false;
+    }
+    if (!found->second.name.empty()) {
+        name = found->second.name;
+    } else if (found->second.filterName.empty()) {
+        found->second.filterName = name;
+    } else {
+        name = found->second.filterName;
+    }
+    return true;
 }
 
 bool DeviceBinaryRegistry::GetFunctionUbMetadata(
@@ -828,7 +875,7 @@ bool DeviceBinaryRegistry::GetFunctionUbMetadata(
         const auto name = impl_->functionNames.find(owner->first);
         const auto offset = impl_->functionEntries.find(owner->first);
         const auto* selected = FindUbMetadata(
-            entry->second.ubMetadata, name == impl_->functionNames.end() ? std::string_view{} : name->second,
+            entry->second.ubMetadata, name == impl_->functionNames.end() ? std::string_view{} : name->second.name,
             offset == impl_->functionEntries.end() ? std::nullopt : std::optional<uint64_t>{offset->second});
         if (selected == nullptr) {
             return false;

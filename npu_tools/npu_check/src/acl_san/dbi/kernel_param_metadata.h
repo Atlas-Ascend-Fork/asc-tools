@@ -20,6 +20,21 @@
 #include <vector>
 
 namespace aclsan {
+struct KernelEntry {
+    uint16_t section = 0;
+    uint64_t offset = 0;
+    uint64_t size = 0;
+    std::optional<uint64_t> entry;
+    uint32_t coreType = 0;
+    uint64_t fileOffset = 0;
+    bool Mixed() const { return coreType == 4 || coreType == 5; }
+};
+using KernelEntries = std::map<std::string, KernelEntry>;
+bool ReadKernelEntries(
+    const std::string& elf, KernelEntries& entries, std::string& diagnostic, bool* unsafeHelpers = nullptr);
+bool VerifyKernelIsolation(
+    const std::string& merged, const std::string& tuned, const std::string& target, std::string& diagnostic);
+
 struct KernelUbMetadata {
     uint32_t kernelVfType = ACLSAN_KERNEL_VF_TYPE_UNKNOWN;
     uint64_t compilerAllocUbBytes = 0;

@@ -20,6 +20,17 @@ namespace npucheck {
 
 constexpr int INFRASTRUCTURE_ERROR_EXIT_CODE = 125;
 
+class KernelMatchSummary {
+public:
+    explicit KernelMatchSummary(const std::string& names);
+    bool Merge(const std::vector<uint8_t>& matches);
+    std::string Warnings() const;
+
+private:
+    std::vector<std::string> names_;
+    std::vector<uint8_t> matched_;
+};
+
 // 结果分类服务于两件事：plog 里摘要行的日志级别，以及终端上是否给出、给出
 // 哪条人类可读提示（ScreenNotice）。机器格式的摘要行一律不打屏，只落 plog。
 enum class Outcome {

@@ -222,6 +222,96 @@ void TestFunctionLookupReplacesPreviousBinaryOwnership()
 
 } // namespace
 
+TEST(DeviceBinaryRegistry, EntryNameCacheRejectsStaleLookup)
+{
+    aclsan::device_runtime::DeviceBinaryRegistry registry;
+    const auto image = aclsan::test::MakeDeviceElf(0x1000);
+    ASSERT_TRUE(registry.RecordBinaryLoadFromData(1, false, 0, image.data(), image.size(), 0));
+    registry.RecordBinaryFunctionLookup(1, 2, nullptr, 7, 0);
+    uint64_t generation = 0;
+    std::string name;
+    EXPECT_FALSE(registry.GetFunctionName(2, name, 0, &generation));
+    ASSERT_NE(generation, 0U);
+    name = "vectorAdd";
+    ASSERT_TRUE(registry.TryFillFunctionName(0, 2, generation, name));
+    name.clear();
+    EXPECT_FALSE(registry.GetFunctionName(2, name, 0));
+    uint64_t cachedGeneration = 0;
+    EXPECT_TRUE(registry.GetFunctionName(2, name, 0, &cachedGeneration));
+    EXPECT_EQ(name, "vectorAdd");
+    EXPECT_EQ(cachedGeneration, generation);
+    registry.RecordBinaryFunctionLookup(1, 2, nullptr, 8, 0);
+    EXPECT_FALSE(registry.TryFillFunctionName(0, 2, generation, name));
+    EXPECT_FALSE(registry.GetFunctionName(2, name, 0));
+}
+
+TEST(DeviceBinaryRegistry, EntryLookupPreservesKnownFunctionName)
+{
+    aclsan::device_runtime::DeviceBinaryRegistry registry;
+    const auto image = aclsan::test::MakeDeviceElf(0x1000);
+    ASSERT_TRUE(registry.RecordBinaryLoadFromData(1, false, 0, image.data(), image.size(), 0));
+    registry.RecordBinaryFunctionLookup(1, 2, "vectorAdd", std::nullopt, 0);
+    uint64_t generation = 0;
+    std::string name;
+    ASSERT_TRUE(registry.GetFunctionName(2, name, 0, &generation));
+
+    registry.RecordBinaryFunctionLookup(1, 2, nullptr, 7, 0);
+    uint64_t currentGeneration = 0;
+    ASSERT_TRUE(registry.GetFunctionName(2, name, 0, &currentGeneration));
+    EXPECT_EQ(name, "vectorAdd");
+    EXPECT_EQ(currentGeneration, generation);
+
+    registry.RecordBinaryFunctionLookup(1, 2, nullptr, 7, 0);
+    ASSERT_TRUE(registry.GetFunctionName(2, name, 0));
+    EXPECT_EQ(name, "vectorAdd");
+}
+
+TEST(DeviceBinaryRegistry, EntryLookupPreservesResolvedFunctionName)
+{
+    aclsan::device_runtime::DeviceBinaryRegistry registry;
+    const auto image = aclsan::test::MakeDeviceElf(0x1000);
+    ASSERT_TRUE(registry.RecordBinaryLoadFromData(1, false, 0, image.data(), image.size(), 0));
+    registry.RecordBinaryFunctionLookup(1, 2, nullptr, 7, 0);
+    uint64_t generation = 0;
+    std::string name = "vectorAdd";
+    EXPECT_FALSE(registry.GetFunctionName(2, name, 0, &generation));
+    ASSERT_TRUE(registry.TryFillFunctionName(0, 2, generation, name));
+
+    registry.RecordBinaryFunctionLookup(1, 2, nullptr, 7, 0);
+    name.clear();
+    uint64_t cachedGeneration = 0;
+    ASSERT_TRUE(registry.GetFunctionName(2, name, 0, &cachedGeneration));
+    EXPECT_EQ(name, "vectorAdd");
+    EXPECT_EQ(cachedGeneration, generation);
+    EXPECT_TRUE(registry.TryFillFunctionName(0, 2, generation, name));
+}
+
+TEST(DeviceBinaryRegistry, FunctionNameCacheRejectsReassignedAndUnloadedHandles)
+{
+    aclsan::device_runtime::DeviceBinaryRegistry registry;
+    const auto image = aclsan::test::MakeDeviceElf(0x1000);
+    for (const uintptr_t binary : {1U, 3U}) {
+        ASSERT_TRUE(registry.RecordBinaryLoadFromData(binary, false, 0, image.data(), image.size(), 0));
+    }
+    registry.RecordBinaryFunctionLookup(1, 2, "vectorAdd", 7, 0);
+    uint64_t generation = 0;
+    std::string name;
+    ASSERT_TRUE(registry.GetFunctionName(2, name, 0, &generation));
+
+    registry.RecordBinaryFunctionLookup(3, 2, nullptr, 7, 0);
+    uint64_t currentGeneration = 0;
+    EXPECT_FALSE(registry.GetFunctionName(2, name, 0, &currentGeneration));
+    EXPECT_NE(currentGeneration, generation);
+    EXPECT_FALSE(registry.TryFillFunctionName(0, 2, generation, name));
+    ASSERT_TRUE(registry.TryFillFunctionName(0, 2, currentGeneration, name));
+
+    registry.RecordBinaryUnload(3, 0);
+    ASSERT_TRUE(registry.RecordBinaryLoadFromData(3, false, 0, image.data(), image.size(), 0));
+    registry.RecordBinaryFunctionLookup(3, 2, nullptr, 7, 0);
+    EXPECT_FALSE(registry.GetFunctionName(2, name, 0));
+    EXPECT_FALSE(registry.TryFillFunctionName(0, 2, currentGeneration, name));
+}
+
 TEST(DeviceBinaryRegistry, ReadOnlySectionsRemainLaunchScopedAcrossUnloadAndReuse)
 {
     Elf64_Ehdr header{};

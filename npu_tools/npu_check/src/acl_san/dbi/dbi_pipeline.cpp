@@ -898,7 +898,8 @@ bool ResolveKernelSelection(
         result.diagnostic = "kernel contains a jump table (JTI symbol)";
         return false;
     }
-    selection.selectedKernelSymbol = SelectKernelTextSymbol(kernelSymbols, request.tilingKey);
+    selection.selectedKernelSymbol =
+        request.exactSymbol.empty() ? SelectKernelTextSymbol(kernelSymbols, request.tilingKey) : request.exactSymbol;
     if (selection.selectedKernelSymbol.empty()) {
         result.stage = "symbol-ordering";
         result.diagnostic = request.tilingKey.has_value() ? "cannot identify kernel text symbol for tiling key " +
@@ -1140,6 +1141,22 @@ void InstrumentMergedKernel(
         "--dbi-config=" + artifacts.ctrlBin.string(),
         "-o=" + stagedOutput.string()};
     tuneArguments.insert(tuneArguments.end(), request.extraTuneArgs.begin(), request.extraTuneArgs.end());
+    if (!request.exactSymbol.empty()) {
+        result.stage = "selection";
+        if (request.exactSymbol.find_first_of(",\r\n") != std::string::npos) {
+            result.diagnostic = "invalid function selector: " + request.exactSymbol;
+            return;
+        }
+        if (request.singleSide) {
+            KernelEntries entries;
+            if (!ReadKernelEntries(ReadFile(merged.path), entries, result.diagnostic) ||
+                !entries.count(request.exactSymbol) || !entries.at(request.exactSymbol).Mixed()) {
+                result.diagnostic = "cannot map MIX symbol into merged ELF: " + request.exactSymbol;
+                return;
+            }
+        }
+        tuneArguments.emplace_back("--funcs=" + request.exactSymbol);
+    }
     if (request.tilingKey.has_value()) {
         for (const auto& argument : request.extraTuneArgs) {
             if (argument.rfind("--tiling-key", 0) == 0 || argument.rfind("--tune-argsize", 0) == 0) {
@@ -1183,6 +1200,11 @@ void InstrumentMergedKernel(
             result.diagnostic = "cannot replace patched kernel with modified metadata";
             return;
         }
+    }
+    if (request.singleSide &&
+        !VerifyKernelIsolation(ReadFile(merged.path), ReadFile(stagedOutput), request.exactSymbol, result.diagnostic)) {
+        result.stage = "verify-isolation";
+        return;
     }
     // 插桩成功后原子发布最终内核，并填写流水线成功结果。
     boost::system::error_code error;

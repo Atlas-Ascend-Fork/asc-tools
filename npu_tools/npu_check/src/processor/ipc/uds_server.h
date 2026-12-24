@@ -33,7 +33,10 @@ struct ReportStatus {
     bool hasAnalysisNotice = false;
     bool instrumentationFailed = false;
     bool summaryOnly = false;
+    bool filterEmpty = false;
     bool reportDeliveryFailed = false;
+    bool filterFailed = false;
+    std::vector<uint8_t> kernelMatches;
 };
 
 class UdsServer {

@@ -13,6 +13,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/system/error_code.hpp>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 #include <string>
 #include <sys/stat.h>
@@ -46,6 +47,101 @@ ParseResult Parse(std::vector<std::string> arguments)
 // 真实存在且可执行的路径，不能再用 kSampleApp 这类占位串。/bin/sh 由 POSIX 保证存在，
 // 比每个用例现造临时文件更省事，也不引入清理逻辑。
 constexpr const char* kSampleApp = "/bin/sh";
+
+TEST(KernelFilterOptions, AcceptsAliasesAndRejectsInvalidValues)
+{
+    EXPECT_TRUE(Parse({"npu-check", "-k", "vectorAdd", "-s", "2", "-c", "3", "--", kSampleApp}).ok);
+    EXPECT_TRUE(Parse({"npu-check", "--kernel-name", "regex:^vector", "--launch-skip", "0", "--launch-count",
+                       "18446744073709551615", kSampleApp})
+                    .ok);
+    for (const auto* value : {"0", "-1", "+1", "1.5", " 1", "", "18446744073709551616"}) {
+        EXPECT_FALSE(Parse({"npu-check", "-c", value, kSampleApp}).ok);
+    }
+    for (const auto* value : {"", "regex:", "regex:[", ",a", "a,", "a,,b"}) {
+        EXPECT_FALSE(Parse({"npu-check", "-k", value, kSampleApp}).ok);
+    }
+    EXPECT_TRUE(Parse({"npu-check", kSampleApp, "-c", "0"}).ok);
+}
+
+TEST(KernelFilterOptions, AcceptsNameListsWithoutSplittingRegexQuantifiers)
+{
+    for (const auto* option : {"-k", "--kernel-name"}) {
+        for (const auto* value : {"a,b,c", "regex:^op[0-9]{2,3}$"}) {
+            const auto parsed = Parse({"npu-check", option, value, "--", kSampleApp});
+            ASSERT_TRUE(parsed.ok) << parsed.error;
+            EXPECT_EQ(parsed.options.filter.name, value);
+        }
+    }
+}
+
+TEST(KernelFilterOptions, ParsesDecimalLaunchRangeBoundariesForEveryAlias)
+{
+    for (const auto* option : {"-s", "--launch-skip", "-c", "--launch-count"}) {
+        SCOPED_TRACE(option);
+        const bool skip = std::string(option) == "-s" || std::string(option) == "--launch-skip";
+        const auto zero = Parse({"npu-check", option, "0", kSampleApp});
+        EXPECT_EQ(zero.ok, skip) << zero.error;
+        if (skip) {
+            EXPECT_EQ(zero.options.filter.skip, 0u);
+        }
+        const auto decimal = Parse({"npu-check", option, "00010", kSampleApp});
+        ASSERT_TRUE(decimal.ok) << decimal.error;
+        EXPECT_EQ(skip ? decimal.options.filter.skip : decimal.options.filter.count, 10u);
+        const auto maximum = Parse({"npu-check", option, "18446744073709551615", kSampleApp});
+        ASSERT_TRUE(maximum.ok) << maximum.error;
+        EXPECT_EQ(
+            skip ? maximum.options.filter.skip : maximum.options.filter.count, std::numeric_limits<uint64_t>::max());
+    }
+}
+
+TEST(KernelFilterOptions, RejectsNonDecimalAndOverflowValuesForEveryAlias)
+{
+    for (const auto* option : {"-s", "--launch-skip", "-c", "--launch-count"}) {
+        SCOPED_TRACE(option);
+        for (const auto* value :
+             {"", "-1", "-0", "+1", " 1", "\t1", "1 ", "1\n", "1.5", "1e2", "0x10", "0b10", "1a",
+              "18446744073709551616", "99999999999999999999999999999999"}) {
+            SCOPED_TRACE(value);
+            const auto result = Parse({"npu-check", option, value, kSampleApp});
+            EXPECT_FALSE(result.ok);
+            EXPECT_NE(result.error.find("[ERROR]"), std::string::npos) << result.error;
+            EXPECT_NE(result.error.find(option), std::string::npos) << result.error;
+        }
+    }
+}
+
+TEST(KernelFilterOptions, RejectsMissingValuesBeforeSeparatorOrToolOption)
+{
+    for (const auto* option : {"-k", "--kernel-name", "-s", "--launch-skip", "-c", "--launch-count"}) {
+        SCOPED_TRACE(option);
+        const std::vector<std::vector<std::string>> commands{
+            {"npu-check", option},
+            {"npu-check", option, "--", kSampleApp},
+            {"npu-check", option, "--tool", "memcheck", kSampleApp},
+            {"npu-check", option, "-s", "0", kSampleApp}};
+        for (const auto& command : commands) {
+            const auto result = Parse(command);
+            EXPECT_FALSE(result.ok);
+            EXPECT_NE(result.error.find("[ERROR]"), std::string::npos) << result.error;
+            EXPECT_NE(result.error.find(option), std::string::npos) << result.error;
+        }
+    }
+}
+
+TEST(KernelFilterOptions, PreservesApplicationArguments)
+{
+    const std::vector<std::string> application{kSampleApp, "-k", "--", "-s", "-1", "-c", "0"};
+    for (const bool separator : {false, true}) {
+        std::vector<std::string> command{"npu-check", "-k", "regex:^-kernel$"};
+        if (separator) {
+            command.push_back("--");
+        }
+        command.insert(command.end(), application.begin(), application.end());
+        const auto result = Parse(command);
+        ASSERT_TRUE(result.ok) << result.error;
+        EXPECT_EQ(result.options.application, application);
+    }
+}
 
 class TemporaryFile {
 public:

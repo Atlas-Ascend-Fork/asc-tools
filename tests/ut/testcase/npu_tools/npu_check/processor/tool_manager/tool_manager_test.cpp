@@ -16,6 +16,7 @@
 #include "acl/acl_rt.h"
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <set>
@@ -35,6 +36,10 @@ aclError timeoutLookupStatus = ACL_SUCCESS;
 aclError timeoutSetStatus = ACL_SUCCESS;
 bool timeoutApiAvailable = true;
 AclsanStatus unsubscribeStatus = ACLSAN_STATUS_SUCCESS;
+AclsanStatus filterStatus = ACLSAN_STATUS_SUCCESS;
+bool unsupportedMatch = false;
+std::vector<std::string> filterNames;
+uint32_t filterMode = ACLSAN_LAUNCH_MATCH_ANY;
 
 aclError SetOpExecuteTimeout(uint32_t seconds)
 {
@@ -76,6 +81,7 @@ TEST(NpuCheckOptionsTest, RejectsZeroOperatorExecutionTimeout)
 }
 
 struct Session {
+    std::vector<uint8_t> matches;
     std::string text;
     std::string error;
     uint16_t flags = 0;
@@ -103,6 +109,7 @@ Session RunSession(
     setenv(npucheck::ipc::HANDSHAKE_TIMEOUT_ENV, "5000", 1);
     npucheck::ipc::ConfigureRequest config;
     config.tools = options.tools;
+    config.filter = options.filter;
     config.opExecuteTimeoutSec = options.opExecuteTimeoutSec;
     namespace ipc = npucheck::ipc;
     sockaddr_un address{};
@@ -137,6 +144,10 @@ Session RunSession(
             ipc::Frame frame;
             if (transport.Receive(frame, ipc::DeadlineAfterMs(5000), result.error, true) != ipc::IoStatus::OK) {
                 return;
+            }
+            if (frame.type == ipc::MessageType::KERNEL_MATCHES) {
+                result.matches = frame.payload;
+                continue;
             }
             payload.append(frame.payload.begin(), frame.payload.end());
             if (ipc::HasFrameFlag(frame.flags, ipc::FLAG_MORE)) {
@@ -292,6 +303,34 @@ extern "C" AclsanStatus aclsanUnsubscribe(AclsanSubscriberHandle)
     callback = nullptr;
     return unsubscribeStatus;
 }
+extern "C" AclsanStatus aclsanSetLaunchFilter(AclsanSubscriberHandle handle, const AclsanLaunchFilterConfig* config)
+{
+    EXPECT_NE(handle, nullptr);
+    EXPECT_NE(callback, nullptr);
+    EXPECT_TRUE(enabled.empty());
+    filterMode = config->matchMode;
+    filterNames.clear();
+    for (uint32_t index = 0; index < config->nameCount; ++index) {
+        filterNames.emplace_back(config->names[index]);
+    }
+    return filterStatus;
+}
+extern "C" AclsanStatus aclsanUnsubscribeWithLaunchFilterStats(
+    AclsanSubscriberHandle handle, AclsanLaunchFilterStats* stats)
+{
+    EXPECT_EQ(stats->version, ACLSAN_API_VERSION);
+    EXPECT_EQ(stats->size, sizeof(*stats));
+    if (stats->matchedFlags) {
+        EXPECT_EQ(stats->matchedFlagsCapacity, filterNames.size());
+        std::fill_n(stats->matchedFlags, stats->matchedFlagsCapacity, 0);
+        if (unsupportedMatch) {
+            stats->matchedFlags[0] = 1;
+            stats->selectedLaunches = 1;
+            stats->incomplete = 1;
+        }
+    }
+    return aclsanUnsubscribe(handle);
+}
 extern "C" AclsanStatus aclsanEnableCallback(
     uint32_t, AclsanSubscriberHandle, AclsanCallbackDomain domain, AclsanCallbackId id)
 {
@@ -302,6 +341,60 @@ extern "C" AclsanStatus aclsanEnableCallback(
 extern "C" AclsanStatus aclsanGetDeviceCallStack(uint64_t, AclsanDeviceCallStack*)
 {
     return ACLSAN_STATUS_ERROR_INVALID_STATE;
+}
+
+TEST(ToolManagerTest, SendsOneMatchFlagPerDistinctExactName)
+{
+    const auto result = RunSession({"npu-check", "-k", "a,b,a,c", "/bin/true"}, false, false);
+    ASSERT_EQ(result.initialized, 0) << result.error;
+    EXPECT_EQ(filterMode, ACLSAN_LAUNCH_MATCH_EXACT_LIST);
+    EXPECT_EQ(filterNames, std::vector<std::string>({"a", "b", "c"}));
+    EXPECT_EQ(result.matches, std::vector<uint8_t>({0, 0, 0}));
+    EXPECT_TRUE(result.flags & npucheck::ipc::FLAG_SESSION_FILTER_EMPTY);
+}
+
+TEST(ToolManagerTest, PreservesNameMatchesWhenIsolationIsUnsupported)
+{
+    unsupportedMatch = true;
+    const auto result =
+        RunSession({"npu-check", "--tool", "racecheck", "-k", "op_mix_aic,sub,mul", "/bin/true"}, false, false);
+    unsupportedMatch = false;
+    ASSERT_TRUE(result.error.empty()) << result.error;
+    EXPECT_EQ(result.matches, std::vector<uint8_t>({1, 0, 0}));
+    EXPECT_TRUE(result.flags & npucheck::ipc::FLAG_SESSION_FILTER_FAILED);
+    EXPECT_TRUE(result.flags & npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE);
+    EXPECT_FALSE(result.flags & npucheck::ipc::FLAG_SESSION_FILTER_EMPTY);
+}
+
+TEST(ToolManagerTest, FailedFilterSetupRollsBackBeforeEnablingCallbacks)
+{
+    filterStatus = ACLSAN_STATUS_ERROR_OUT_OF_MEMORY;
+    const auto result = RunSession({"npu-check", "-k", "target", "/bin/true"}, false, false);
+    filterStatus = ACLSAN_STATUS_SUCCESS;
+    EXPECT_EQ(result.initialized, 1);
+    EXPECT_EQ(callback, nullptr);
+    EXPECT_EQ(enableCalls, 0U);
+}
+
+TEST(ToolManagerTest, RegexWithCommaIsOneExpression)
+{
+    const auto result = RunSession({"npu-check", "-k", "regex:a{1,3}", "/bin/true"}, false, false);
+    ASSERT_EQ(result.initialized, 0) << result.error;
+    EXPECT_EQ(filterMode, ACLSAN_LAUNCH_MATCH_REGEX);
+    EXPECT_EQ(filterNames, std::vector<std::string>({"a{1,3}"}));
+    EXPECT_TRUE(result.matches.empty());
+}
+
+TEST(ToolManagerTest, ExplicitZeroSkipReportsEmptySelectionOnlyForFilteredSession)
+{
+    const auto filtered =
+        RunSession({"npu-check", "--tool", "memcheck", "--tool", "synccheck", "-s", "0", "/bin/true"}, false, false);
+    ASSERT_EQ(filtered.initialized, 0) << filtered.error;
+    EXPECT_TRUE(filtered.flags & npucheck::ipc::FLAG_SESSION_FILTER_EMPTY);
+    EXPECT_FALSE(filtered.flags & (npucheck::ipc::FLAG_HAS_ERRORS | npucheck::ipc::FLAG_ANALYSIS_INCOMPLETE));
+    const auto unfiltered = RunSession({"npu-check", "/bin/true"}, false, false);
+    ASSERT_EQ(unfiltered.initialized, 0) << unfiltered.error;
+    EXPECT_FALSE(unfiltered.flags & npucheck::ipc::FLAG_SESSION_FILTER_EMPTY);
 }
 
 TEST(ToolManagerTest, CombinedToolsReportBothAndSubscribeSharedCallbackOnce)

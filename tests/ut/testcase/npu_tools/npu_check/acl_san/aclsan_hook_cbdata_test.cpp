@@ -2057,3 +2057,164 @@ TEST(AclsanLoadedImageResources, RejectsInvalidRegistrationInputs)
     EXPECT_TRUE(g_callbackOrder.empty());
     aclsan::ResetTraceRuntimeState();
 }
+
+class AclsanFilteredLaunch : public testing::TestWithParam<aclrtApiId> {
+protected:
+    AclsanSubscriberHandle subscriber{};
+
+    void TearDown() override
+    {
+        if (subscriber) {
+            (void)aclsanUnsubscribe(subscriber);
+        }
+        aclsan::ResetTraceRuntimeState();
+    }
+};
+
+TEST(AclsanLaunchFilterRuntime, SingleStreamWindowNeedsNoRuntimeStreamQuery)
+{
+    aclsan::LaunchFilter filter(
+        {ACLSAN_API_VERSION, sizeof(AclsanLaunchFilterConfig), ACLSAN_LAUNCH_MATCH_ANY, 0, nullptr, 0, 0, 1, 2});
+    aclsan::LaunchSelection selection;
+    EXPECT_FALSE(filter.Decide(nullptr, selection));
+    EXPECT_TRUE(filter.Decide(nullptr, selection));
+    EXPECT_TRUE(filter.Decide(nullptr, selection));
+    EXPECT_FALSE(filter.Decide(nullptr, selection));
+    AclsanLaunchFilterStats stats{};
+    filter.Finish(stats);
+    EXPECT_EQ(stats.selectedLaunches, 2U);
+    EXPECT_EQ(stats.incomplete, 0U);
+}
+
+TEST_P(AclsanFilteredLaunch, BypassPreservesControlCallbackAndRuntimeArguments)
+{
+    ResetCapture();
+    static uint32_t runtimeCalls = 0;
+    static uint32_t beforeCallbacks = 0;
+    static aclError runtimeResult = ACL_SUCCESS;
+    static std::array<uint64_t, 4> arguments{};
+    static void* argumentArray[]{arguments.data()};
+    static aclrtPlaceHolderInfo placeholder{0, 128};
+    static aclrtLaunchKernelCfg config{};
+    const auto function = Address(0x12345678U);
+    const auto stream = Address(0x45670000U);
+    static const auto hostLaunch =
+        +[](aclrtFuncHandle forwarded, uint32_t blocks, aclrtStream launchStream, aclrtLaunchKernelCfg* cfg, void* args,
+            size_t bytes, aclrtPlaceHolderInfo* placeholders, size_t count) -> aclError {
+        EXPECT_EQ(forwarded, Address(0x12345678U));
+        EXPECT_EQ(blocks, 8U);
+        EXPECT_EQ(launchStream, Address(0x45670000U));
+        EXPECT_EQ(cfg, &config);
+        EXPECT_EQ(args, arguments.data());
+        EXPECT_EQ(bytes, sizeof(arguments));
+        EXPECT_EQ(placeholders, &placeholder);
+        EXPECT_EQ(count, 1U);
+        EXPECT_EQ(beforeCallbacks, runtimeCalls + 1);
+        ++runtimeCalls;
+        return runtimeResult;
+    };
+    static const auto arrayLaunch = +[](void* forwarded, uint32_t blocks, aclrtStream launchStream,
+                                        aclrtLaunchKernelCfg* cfg, void** args) -> aclError {
+        EXPECT_EQ(args, argumentArray);
+        return hostLaunch(forwarded, blocks, launchStream, cfg, arguments.data(), sizeof(arguments), &placeholder, 1);
+    };
+    aclsan_test::Boundary boundary;
+    boundary.getOriginalRuntimeApi = [](aclrtApiId id) -> void* {
+        switch (id) {
+            case ACL_RT_API_aclrtLaunchKernelWithHostArgs:
+                return reinterpret_cast<void*>(hostLaunch);
+            case ACL_RT_API_aclrtLaunchKernelWithArgsArray:
+                return reinterpret_cast<void*>(arrayLaunch);
+            case ACL_RT_API_aclrtLaunchSIMTKernelWithHostArgs:
+                return reinterpret_cast<void*>(+[](void* forwarded, dim3 grid, dim3 block, size_t dynamicBytes,
+                                                   aclrtStream launchStream, aclrtLaunchKernelCfg* cfg, void* args,
+                                                   size_t bytes, aclrtPlaceHolderInfo* placeholders, size_t count) {
+                    EXPECT_EQ(grid.x, 2U);
+                    EXPECT_EQ(grid.y, 2U);
+                    EXPECT_EQ(grid.z, 2U);
+                    EXPECT_EQ(block.x, 32U);
+                    EXPECT_EQ(block.y, 4U);
+                    EXPECT_EQ(block.z, 1U);
+                    EXPECT_EQ(dynamicBytes, 128U);
+                    return hostLaunch(forwarded, 8, launchStream, cfg, args, bytes, placeholders, count);
+                });
+            case ACL_RT_API_aclrtLaunchSIMTKernelWithArgsArray:
+                return reinterpret_cast<void*>(+[](void* forwarded, dim3 grid, dim3 block, size_t dynamicBytes,
+                                                   aclrtStream launchStream, aclrtLaunchKernelCfg* cfg, void** args) {
+                    EXPECT_EQ(grid.x, 2U);
+                    EXPECT_EQ(grid.y, 2U);
+                    EXPECT_EQ(grid.z, 2U);
+                    EXPECT_EQ(block.x, 32U);
+                    EXPECT_EQ(block.y, 4U);
+                    EXPECT_EQ(block.z, 1U);
+                    EXPECT_EQ(dynamicBytes, 128U);
+                    return arrayLaunch(forwarded, 8, launchStream, cfg, args);
+                });
+            default:
+                return CaptureGetOriginalRuntimeApi(id);
+        }
+    };
+    boundary.invokeCallback = [](AclsanCallbackDomain domain, AclsanCallbackId id, const void* data) {
+        EXPECT_EQ(domain, ACLSAN_CB_DOMAIN_LAUNCH);
+        EXPECT_EQ(id, ACLSAN_CBID_LAUNCH_KERNEL_BEFORE);
+        const auto& launch = *static_cast<const AclsanLaunchData*>(data);
+        EXPECT_EQ(launch.common.version, ACLSAN_API_VERSION);
+        EXPECT_EQ(launch.common.size, sizeof(AclsanLaunchData));
+        EXPECT_EQ(launch.launchId, 0U);
+        EXPECT_EQ(launch.function, Address(0x12345678U));
+        EXPECT_EQ(launch.stream, Address(0x45670000U));
+        EXPECT_EQ(launch.numBlocks, 8U);
+        ++beforeCallbacks;
+        const_cast<AclsanLaunchData&>(launch).common.result = ACL_ERROR_RT_FEATURE_NOT_SUPPORT;
+        return false;
+    };
+    const auto callback = [](void*, AclsanCallbackDomain, AclsanCallbackId, const void*) {};
+    ASSERT_EQ(aclsanSubscribe(&subscriber, callback, nullptr), ACLSAN_STATUS_SUCCESS);
+    const char* name = "other";
+    const AclsanLaunchFilterConfig filter{
+        ACLSAN_API_VERSION, sizeof(filter), ACLSAN_LAUNCH_MATCH_EXACT_LIST, 0, &name, 1, 0, 0, 0};
+    ASSERT_EQ(aclsanSetLaunchFilter(subscriber, &filter), ACLSAN_STATUS_SUCCESS);
+    for (const auto result : {ACL_SUCCESS, ACL_ERROR_INVALID_PARAM}) {
+        const aclsan_test::BoundaryGuard boundaryGuard{boundary};
+        runtimeCalls = 0;
+        beforeCallbacks = 0;
+        runtimeResult = result;
+        aclError status = ACL_ERROR_FAILURE;
+        switch (GetParam()) {
+            case ACL_RT_API_aclrtLaunchKernelWithHostArgs:
+                status = aclrtLaunchKernelWithHostArgsHook(
+                    function, 8, stream, &config, arguments.data(), sizeof(arguments), &placeholder, 1);
+                break;
+            case ACL_RT_API_aclrtLaunchKernelWithArgsArray:
+                status = aclrtLaunchKernelWithArgsArrayHook(function, 8, stream, &config, argumentArray);
+                break;
+            case ACL_RT_API_aclrtLaunchSIMTKernelWithHostArgs:
+                status = aclrtLaunchSIMTKernelWithHostArgsHook(
+                    function, dim3(2, 2, 2), dim3(32, 4, 1), 128, stream, &config, arguments.data(), sizeof(arguments),
+                    &placeholder, 1);
+                break;
+            case ACL_RT_API_aclrtLaunchSIMTKernelWithArgsArray:
+                status = aclrtLaunchSIMTKernelWithArgsArrayHook(
+                    function, dim3(2, 2, 2), dim3(32, 4, 1), 128, stream, &config, argumentArray);
+                break;
+            default:
+                FAIL();
+        }
+        EXPECT_EQ(status, result);
+        EXPECT_EQ(runtimeCalls, 1U);
+        EXPECT_EQ(beforeCallbacks, 1U);
+        EXPECT_EQ(g_lastMallocSize, 0U);
+        EXPECT_TRUE(g_resourceEvents.empty());
+    }
+    AclsanLaunchFilterStats stats{ACLSAN_API_VERSION, sizeof(stats), 0, nullptr, 0, 0};
+    ASSERT_EQ(aclsanUnsubscribeWithLaunchFilterStats(subscriber, &stats), ACLSAN_STATUS_SUCCESS);
+    subscriber = nullptr;
+    EXPECT_EQ(stats.selectedLaunches, 0U);
+    EXPECT_EQ(stats.incomplete, 1U);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AllLaunchApis, AclsanFilteredLaunch,
+    testing::Values(
+        ACL_RT_API_aclrtLaunchKernelWithHostArgs, ACL_RT_API_aclrtLaunchKernelWithArgsArray,
+        ACL_RT_API_aclrtLaunchSIMTKernelWithHostArgs, ACL_RT_API_aclrtLaunchSIMTKernelWithArgsArray));

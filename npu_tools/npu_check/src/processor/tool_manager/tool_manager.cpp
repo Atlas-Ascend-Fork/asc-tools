@@ -10,6 +10,7 @@
 
 #include "diagnostic/report/report_summary.h"
 #include "tool_manager/tool_manager.h"
+#include "wire_protocol.h"
 #include <sstream>
 #include <unistd.h>
 #include "checker/memory_analysis.h"
@@ -167,7 +168,46 @@ bool ToolManager::ConfigureSanitizer(std::string& error)
     }
     subscribed_ = true;
     ASCTOOL_INFO("sanitizer callback subscriber registered");
-    return EnableCallbacks(error);
+    return ConfigureLaunchFilter(configure_.tools.size() == 1 && checkHostAccesses, error) && EnableCallbacks(error);
+}
+
+bool ToolManager::ConfigureLaunchFilter(bool allowSingleSide, std::string& error)
+{
+    const auto& filter = configure_.filter;
+    kernelMatches_.clear();
+    if (!filter.Enabled()) {
+        return true;
+    }
+    AclsanLaunchFilterConfig config{};
+    config.version = ACLSAN_API_VERSION;
+    config.size = sizeof(config);
+    config.matchMode = ACLSAN_LAUNCH_MATCH_ANY;
+    config.flags = allowSingleSide ? ACLSAN_LAUNCH_FILTER_FLAG_ALLOW_SINGLE_SIDE : ACLSAN_LAUNCH_FILTER_FLAG_NONE;
+    config.skip = filter.skip.value_or(0);
+    config.count = filter.count.value_or(0);
+    std::vector<std::string> names;
+    std::vector<const char*> pointers;
+    if (filter.name && filter.name->compare(0, 6, "regex:") == 0) {
+        config.matchMode = ACLSAN_LAUNCH_MATCH_REGEX;
+        pointers.push_back(filter.name->c_str() + 6);
+    } else if (filter.name) {
+        config.matchMode = ACLSAN_LAUNCH_MATCH_EXACT_LIST;
+        names = ipc::SplitKernelNames(*filter.name);
+        for (const auto& name : names) {
+            pointers.push_back(name.c_str());
+        }
+        if (filter.HasList()) {
+            kernelMatches_.resize(names.size());
+        }
+    }
+    config.names = pointers.empty() ? nullptr : pointers.data();
+    config.nameCount = static_cast<uint32_t>(pointers.size());
+    const auto status = aclsanSetLaunchFilter(subscriber_, &config);
+    if (status != ACLSAN_STATUS_SUCCESS) {
+        error = StatusMessage("aclsanSetLaunchFilter", status);
+        return false;
+    }
+    return true;
 }
 
 bool ToolManager::EnableCallbacks(std::string& error)
@@ -292,8 +332,22 @@ void ToolManager::Finalize()
         return;
     }
     AclsanStatus unsubscribeStatus = ACLSAN_STATUS_SUCCESS;
+    AclsanLaunchFilterStats stats{
+        ACLSAN_API_VERSION,
+        sizeof(stats),
+        0,
+        kernelMatches_.empty() ? nullptr : kernelMatches_.data(),
+        static_cast<uint32_t>(kernelMatches_.size()),
+        0};
+    const bool filtered = subscribed_ && configure_.filter.Enabled();
     if (subscribed_) {
-        unsubscribeStatus = aclsanUnsubscribe(subscriber_);
+        unsubscribeStatus =
+            filtered ? aclsanUnsubscribeWithLaunchFilterStats(subscriber_, &stats) : aclsanUnsubscribe(subscriber_);
+        if (filtered && (unsubscribeStatus == ACLSAN_STATUS_ERROR_INVALID_PARAMETER ||
+                         unsubscribeStatus == ACLSAN_STATUS_ERROR_VERSION_MISMATCH ||
+                         unsubscribeStatus == ACLSAN_STATUS_ERROR_INVALID_STATE)) {
+            (void)aclsanUnsubscribe(subscriber_);
+        }
         subscribed_ = false;
         subscriber_ = nullptr;
     }
@@ -304,10 +358,25 @@ void ToolManager::Finalize()
         callbacksClosed_ = true;
     }
 
+    bool filterEmpty = false;
+    bool filterFailed = false;
+    if (filtered) {
+        if (unsubscribeStatus != ACLSAN_STATUS_SUCCESS || stats.incomplete != 0) {
+            filterFailed = true;
+            if (unsubscribeStatus != ACLSAN_STATUS_SUCCESS) {
+                kernelMatches_.clear();
+            }
+            ++frameworkErrors_;
+            frameworkErrorReasons_.emplace_back("kernel_filter_incomplete");
+        } else {
+            filterEmpty = stats.selectedLaunches == 0;
+        }
+    }
     bool reportAvailable = false;
     try {
         FinalizeCheckers();
-        reportAvailable = FinalizeSessionReport(unsubscribeStatus);
+        reportAvailable =
+            FinalizeSessionReport(unsubscribeStatus, filterEmpty, filterFailed, std::move(kernelMatches_));
     } catch (const std::exception& error) {
         ASCTOOL_ERROR("failed to finalize the session report: %s", error.what());
     } catch (...) {
@@ -348,7 +417,8 @@ void ToolManager::AppendFrameworkErrors(std::ostream& report)
     }
 }
 
-bool ToolManager::FinalizeSessionReport(AclsanStatus unsubscribeStatus)
+bool ToolManager::FinalizeSessionReport(
+    AclsanStatus unsubscribeStatus, bool filterEmpty, bool filterFailed, std::vector<uint8_t> kernelMatches)
 {
     std::string analysisNotice;
     bool hasDiagnosticRecords = false;
@@ -360,6 +430,9 @@ bool ToolManager::FinalizeSessionReport(AclsanStatus unsubscribeStatus)
     const std::string summary = BuildAndLogSummaryMessage();
     bool hasFrameworkDiagnostics = false;
     auto status = BuildSessionStatus(unsubscribeStatus, hasFrameworkDiagnostics);
+    status.filterEmpty = filterEmpty;
+    status.filterFailed = filterFailed;
+    status.kernelMatches = std::move(kernelMatches);
     std::ostringstream sessionEnd;
     const bool transportComplete = server_.TransportComplete() && server_.DroppedMessages() == 0;
     const char* completionStatus = transportComplete && status.analysisComplete ? "complete" : "incomplete";

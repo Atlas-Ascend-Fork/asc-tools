@@ -47,7 +47,7 @@ To locate source files and line numbers directly from a report, preserve line in
 ## Command Format
 
 ```text
-npu-check [--tool <checktype>]... [--log-file <filepath>] [--deadlock-timeout <seconds>] [--] <application> [args...]
+npu-check [--tool <checktype>]... [-k NAME] [-s N] [-c M] [--log-file <filepath>] [--deadlock-timeout <seconds>] [--] <application> [args...]
 ```
 
 `<application>` is required (except when viewing help only) and specifies the executable to check. `[args...]` is optional and specifies the command-line arguments passed to that executable.
@@ -59,6 +59,9 @@ npu-check [--tool <checktype>]... [--log-file <filepath>] [--deadlock-timeout <s
 | `--tool <checktype>` | Optional | `memcheck`, `synccheck`, `initcheck`, `racecheck` | Enables `memcheck` when omitted | Can be specified multiple times to enable multiple tools; repeating the same tool does not repeat the check |
 | `--log-file <filepath>` | Optional | A file path | Displays the report in the terminal | Saves diagnostic information |
 | `--deadlock-timeout <seconds>` | Optional | Positive integer seconds | Uses the Runtime default operator timeout policy | Sets the operator execution timeout |
+| `-k`, `--kernel-name` | Optional | `name[,name...]` or `regex:expression` | Any name | Match any listed device ELF entry symbol exactly, or search the full Runtime registration name with an ECMAScript regular expression. Both forms are case-sensitive. |
+| `-s`, `--launch-skip` | Optional | Nonnegative decimal integer | 0 | Skip the first N launches. |
+| `-c`, `--launch-count` | Optional | Positive decimal integer | Unlimited | Consider the next M consecutive launches. |
 | `-h`, `--help` | Optional | None | Does not display help | Displays command help |
 | `--` | Optional | None | Optional | Separates tool options from application arguments |
 
@@ -81,6 +84,62 @@ Enable all checks:
 ```bash
 npu-check --tool memcheck --tool synccheck --tool initcheck --tool racecheck ./my_app
 ```
+
+### Filtering Kernel Launches
+
+If the entry symbol is `add`, check it only on launches 3 through 5:
+
+```bash
+npu-check -k add -s 2 -c 3 -- ./my_app
+```
+
+In a single stream, launches count from 1. The window applies before name matching, so nonmatching launches still occupy positions. All kernels execute and all checkers share the selection.
+
+Separate exact symbols with commas, without spaces or empty names. For example:
+
+```bash
+npu-check -k add,mul,sub -- ./my_app
+```
+
+If only `add` matches within the window, the final report warns separately about `mul` and `sub`. Each distinct unmatched name produces one warning, with no additional warning if the entire list misses. A single name, a regular expression, or a window alone still produces one warning on zero matches. These warnings do not change the exit code.
+
+Check all launches whose Runtime registration names start with `add`:
+
+```bash
+npu-check -k 'regex:^add' -- ./my_app
+```
+
+The `regex:` prefix selects regular expression matching. Commas are part of the expression. Single quotes only protect special characters from the shell, so both `-k 'add'` and `-k add` match exactly.
+
+#### Finding Kernel Names in an ELF File
+
+For an exact match, `-k` takes the original entry symbol from the device ELF, not the function name in the source code. Replace `device.o` with the device ELF file loaded by the application, not the host executable.
+
+List the defined global functions, then check the kernel metadata sections:
+
+```bash
+readelf -Ws device.o | awk '$4 == "FUNC" && $5 == "GLOBAL" && $7 != "UND" {print $8}'
+readelf -SW device.o | grep -F '.ascend.meta.'
+```
+
+For example, if the first command lists `_Z3addPi_mix_aic` and the second shows `.ascend.meta._Z3addPi_mix_aic`, the entry name is `_Z3addPi_mix_aic`. Helper functions without a corresponding metadata section are not kernel entries.
+
+For a mangled C++ name starting with `_Z`, use `c++filt` to see the function signature. If the compiler appended `_mix_aic` or `_mix_aiv`, strip that suffix before demangling. The command below preserves the original name in the variable and also works for symbols without either suffix:
+
+```bash
+kernel='_Z3addPi_mix_aic'
+printf '%s\n' "$kernel" | sed -E 's/_mix_(aic|aiv)$//' | c++filt
+```
+
+The output `add(int*)` identifies the `add` function in the source code. **Use the demangled name only to identify the operator.** Pass the full original symbol to `-k`, not `add(int*)` or `_Z3addPi`:
+
+```bash
+npu-check --tool memcheck -k "$kernel" -- ./my_app
+```
+
+This command checks only the AIC side. To check the AIV side, use the corresponding `_Z3addPi_mix_aiv` symbol from the ELF instead. Both sides still execute in a single MIX launch. To check the entire launch, match the full Runtime registration name. For example, if the registered name is `matmul`, use `-k 'regex:^matmul$'`.
+
+Selecting one MIX member requires memcheck alone. The only supported out-of-line helpers are local `.vector.thread` functions whose ELF relocations identify a single AIV entry as their direct caller. Shared helpers and helpers with unknown ownership remain unsupported. If the entry cannot be resolved, isolation cannot be verified, or a checker requires both sides, the original launch runs and the tool reports an error and incomplete analysis. Widen or remove filters when investigating dependencies across kernels.
 
 ### Specifying the Report Location
 

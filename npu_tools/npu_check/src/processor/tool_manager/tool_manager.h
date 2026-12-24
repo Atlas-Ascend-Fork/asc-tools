@@ -98,7 +98,8 @@ private:
     bool RenderSessionReport(std::string& analysisNotice, bool& hasDiagnosticRecords);
     ipc::ReportStatus BuildSessionStatus(AclsanStatus unsubscribeStatus, bool& hasFrameworkDiagnostics);
     void AppendFrameworkErrors(std::ostream& report);
-    bool FinalizeSessionReport(AclsanStatus unsubscribeStatus);
+    bool FinalizeSessionReport(
+        AclsanStatus unsubscribeStatus, bool filterEmpty, bool filterFailed, std::vector<uint8_t> kernelMatches);
     void HandleLaunchLifecycleCallback(AclsanCallbackId cbid, const AclsanCallbackCommonData& error);
     void HandleErrorCallback(AclsanCallbackId cbid, const AclsanCallbackCommonData& common);
     uint64_t PublishCommonLaunch(
@@ -106,6 +107,7 @@ private:
     void PublishFailedLaunch(uint64_t launchId, const char* reason);
     static void SetLaunchTimeout(uint32_t timeoutSeconds);
     bool ConfigureSanitizer(std::string& error);
+    bool ConfigureLaunchFilter(bool allowSingleSide, std::string& error);
     bool EnableCallbacks(std::string& error);
     void RollbackSanitizer();
     static void LogHandshakeFailure(const std::string& reason) noexcept;
@@ -148,6 +150,7 @@ private:
 
     // 本次会话启用的工具及其子选项，按 toolId 升序。多个工具可以同时启用。
     npucheck::ipc::ConfigureRequest configure_{};
+    std::vector<uint8_t> kernelMatches_;
     // 工作目录：probe 缓存的落点，由环境变量传入（Configure 只承载
     // 工具与子选项，不承载路径）。
     std::string workDir_;

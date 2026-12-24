@@ -13,6 +13,7 @@
 #include "device_runtime/device_symbolizer.h"
 #include "aclsan_active_probe_plan.h"
 #include "aclsan_dispatch.h"
+#include "aclsan_launch_filter.h"
 #include "aclsan_device_call_stack.h"
 #include "npu_tool_log.h"
 #include "aclsan_runtime_hook.h"
@@ -165,7 +166,13 @@ public:
     AclsanStatus Subscribe(AclsanSubscriberHandle* subscriber, AclsanCallbackFunc callback, void* userdata);
     AclsanStatus EnableCallback(
         uint32_t enable, AclsanSubscriberHandle subscriber, AclsanCallbackDomain domain, AclsanCallbackId id);
-    AclsanStatus Unsubscribe(AclsanSubscriberHandle subscriber) noexcept;
+    AclsanStatus SetLaunchFilter(AclsanSubscriberHandle subscriber, const AclsanLaunchFilterConfig* config);
+    AclsanStatus Unsubscribe(AclsanSubscriberHandle subscriber, AclsanLaunchFilterStats* stats) noexcept;
+    bool LaunchFilterEnabled() const noexcept { return launchFilter_.Enabled(); }
+    bool ShouldCheckLaunch(const void* function, aclsan::LaunchSelection& result) noexcept
+    {
+        return launchFilter_.ShouldCheck(function, result);
+    }
     AclsanStatus EnableDomain(AclsanSubscriberHandle subscriber, AclsanCallbackDomain domain, uint32_t enable);
     AclsanStatus GetCallbackState(
         AclsanSubscriberHandle subscriber, AclsanCallbackDomain domain, uint32_t cbid,
@@ -195,6 +202,8 @@ private:
         AclsanSubscriberHandle subscriber, const CallbackKey& key, bool shouldEnable);
 
     std::mutex configurationMutex_;
+    aclsan::LaunchFilterSession launchFilter_;
+    bool configurationFrozen_ = false;
     mutable std::mutex stateMutex_;
     mutable std::condition_variable callbacksDrained_;
     mutable size_t activeCallbacks_ = 0;
@@ -312,6 +321,7 @@ AclsanStatus AclsanSubscriber::ApplyCallbackConfiguration(
         enabledCallbacks_.swap(candidateCallbacks);
     }
     requiredHooks_.swap(candidateRequiredHooks);
+    configurationFrozen_ = configurationFrozen_ || !enabledCallbacks_.empty();
     LogConfigurationState(operation, "committed");
     return ACLSAN_STATUS_SUCCESS;
 }
@@ -437,7 +447,21 @@ AclsanStatus AclsanSubscriber::ReportFinalErrors() const noexcept
     return status;
 }
 
-AclsanStatus AclsanSubscriber::Unsubscribe(AclsanSubscriberHandle subscriber) noexcept
+AclsanStatus AclsanSubscriber::SetLaunchFilter(
+    AclsanSubscriberHandle subscriber, const AclsanLaunchFilterConfig* config)
+{
+    if (!config || IsConfiguringFromCallback()) {
+        return ACLSAN_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    std::lock_guard<std::mutex> configurationLock(configurationMutex_);
+    ACLSAN_CHECK_ACTIVE_SUBSCRIBER("aclsanSetLaunchFilter", subscriber);
+    if (configurationFrozen_) {
+        return ACLSAN_STATUS_ERROR_INVALID_STATE;
+    }
+    return launchFilter_.Configure(*config);
+}
+
+AclsanStatus AclsanSubscriber::Unsubscribe(AclsanSubscriberHandle subscriber, AclsanLaunchFilterStats* stats) noexcept
 {
     if (IsConfiguringFromCallback()) {
         return ACLSAN_STATUS_ERROR_INVALID_PARAMETER;
@@ -445,6 +469,12 @@ AclsanStatus AclsanSubscriber::Unsubscribe(AclsanSubscriberHandle subscriber) no
 
     std::lock_guard<std::mutex> configurationLock(configurationMutex_);
     ACLSAN_CHECK_ACTIVE_SUBSCRIBER("aclsanUnsubscribe", subscriber);
+    if (stats) {
+        const auto validation = launchFilter_.ValidateStats(*stats);
+        if (validation != ACLSAN_STATUS_SUCCESS) {
+            return validation;
+        }
+    }
     {
         const std::unique_lock<std::shared_mutex> planLock(aclsan::ActiveProbePlanMutex());
         LogConfigurationState("aclsanUnsubscribe", "before-reset");
@@ -457,6 +487,7 @@ AclsanStatus AclsanSubscriber::Unsubscribe(AclsanSubscriberHandle subscriber) no
         const std::lock_guard<std::mutex> stateLock(stateMutex_);
         closing_ = true;
     }
+    launchFilter_.Drain();
     const AclsanStatus status = ReportFinalErrors();
     {
         std::unique_lock<std::mutex> stateLock(stateMutex_);
@@ -467,6 +498,8 @@ AclsanStatus AclsanSubscriber::Unsubscribe(AclsanSubscriberHandle subscriber) no
         userdata_ = nullptr;
         enabledCallbacks_.clear();
     }
+    launchFilter_.Reset(stats);
+    configurationFrozen_ = false;
     requiredHooks_.clear();
     LogConfigurationState("aclsanUnsubscribe", "after-reset");
     if (status == ACLSAN_STATUS_SUCCESS) {
@@ -595,7 +628,28 @@ extern "C" AclsanStatus aclsanEnableCallback(
 
 extern "C" AclsanStatus aclsanUnsubscribe(AclsanSubscriberHandle subscriber)
 {
-    return AclsanSubscriber::Instance().Unsubscribe(subscriber);
+    return AclsanSubscriber::Instance().Unsubscribe(subscriber, nullptr);
+}
+
+extern "C" AclsanStatus aclsanSetLaunchFilter(AclsanSubscriberHandle subscriber, const AclsanLaunchFilterConfig* config)
+{
+    return AclsanSubscriber::Instance().SetLaunchFilter(subscriber, config);
+}
+
+extern "C" AclsanStatus aclsanUnsubscribeWithLaunchFilterStats(
+    AclsanSubscriberHandle subscriber, AclsanLaunchFilterStats* stats)
+{
+    if (!stats) {
+        return ACLSAN_STATUS_ERROR_INVALID_PARAMETER;
+    }
+    return AclsanSubscriber::Instance().Unsubscribe(subscriber, stats);
+}
+
+bool aclsan::LaunchFilterEnabled() noexcept { return AclsanSubscriber::Instance().LaunchFilterEnabled(); }
+
+bool aclsan::ShouldCheckLaunch(const void* function, LaunchSelection& result) noexcept
+{
+    return AclsanSubscriber::Instance().ShouldCheckLaunch(function, result);
 }
 
 extern "C" AclsanStatus aclsanEnableDomain(

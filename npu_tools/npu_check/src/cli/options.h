@@ -21,6 +21,7 @@ namespace npucheck {
 
 // 命令行解析结果。
 struct Options {
+    ipc::KernelFilterOptions filter;
     std::vector<npucheck::ipc::ToolId> tools; // 按工具 ID 升序去重
     std::string logFile;                      // 用户指定的日志文件；空表示写 stdout
     // 工作目录：DBI 运行期产物落在这里。空表示用 CLI 自建的

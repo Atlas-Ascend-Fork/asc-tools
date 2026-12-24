@@ -7,14 +7,81 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 #include "process_runner.h"
+#include "uds_client.h"
 #include "../shared/plog_capture.h"
 #include <gtest/gtest.h>
 #include <boost/filesystem.hpp>
 #include <csignal>
 #include <fstream>
 #include <sstream>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace npucheck {
+TEST(ProcessRunnerTest, WarnsOncePerUnmatchedNameAcrossProcesses)
+{
+    KernelMatchSummary summary("a,b,c,b,d");
+    ASSERT_TRUE(summary.Merge({1, 0, 0, 0}));
+    ASSERT_TRUE(summary.Merge({0, 0, 1, 0}));
+    EXPECT_EQ(
+        summary.Warnings(), "[WARNING] No kernel matched 'b' in the selected launch range.\n"
+                            "[WARNING] No kernel matched 'd' in the selected launch range.\n");
+    ASSERT_TRUE(summary.Merge({0, 1, 0, 1}));
+    EXPECT_TRUE(summary.Warnings().empty());
+    EXPECT_FALSE(summary.Merge({0, 1}));
+    EXPECT_FALSE(summary.Merge({0, 1, 2, 0}));
+}
+
+TEST(ProcessRunnerTest, NamesEveryMissWhenTheWholeListIsUnmatched)
+{
+    KernelMatchSummary summary("x,y,x");
+    ASSERT_TRUE(summary.Merge({0, 0}));
+    EXPECT_EQ(
+        summary.Warnings(), "[WARNING] No kernel matched 'x' in the selected launch range.\n"
+                            "[WARNING] No kernel matched 'y' in the selected launch range.\n");
+}
+
+TEST(UdsClientTest, KernelFiltersRequireElfSelectionWhileUnfilteredSessionsRemainCompatible)
+{
+    for (const uint16_t peerMinor : {0, 1, 2, 3, 4, 5, 6}) {
+        for (const std::string name : {"", "kernel", "a,b", "regex:^op[0-9]{2,3}$"}) {
+            SCOPED_TRACE(testing::Message() << "minor=" << peerMinor << " name=" << name);
+            int sockets[2] = {-1, -1};
+            ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sockets), 0);
+            ipc::UdsClient client;
+            constexpr uint64_t sessionId = 1339;
+            const auto deadline = ipc::DeadlineAfterMs(2000);
+            std::string error;
+            ipc::Frame hello;
+            hello.type = ipc::MessageType::SERVER_HELLO;
+            hello.minor = peerMinor;
+            hello.sessionId = sessionId;
+            hello.sequence = 1;
+            hello.payload = ipc::EncodeHello({static_cast<uint32_t>(getpid()), static_cast<uint32_t>(getuid())});
+            ASSERT_EQ(ipc::SendFrame(sockets[1], hello, deadline, error), ipc::IoStatus::OK) << error;
+            ipc::Frame ready;
+            ready.type = ipc::MessageType::READY;
+            ready.minor = peerMinor;
+            ready.sessionId = sessionId;
+            ready.sequence = 2;
+            ASSERT_EQ(ipc::SendFrame(sockets[1], ready, deadline, error), ipc::IoStatus::OK) << error;
+            ipc::ConfigureRequest configure;
+            configure.tools = {ipc::ToolId::MEMCHECK};
+            if (!name.empty()) {
+                configure.filter.name = name;
+            }
+            const bool supported = name.empty() || peerMinor >= (name == "a,b" ? 6 : 5);
+            EXPECT_EQ(client.ConfigureAccepted(sockets[0], sessionId, getpid(), deadline, configure, error), supported)
+                << error;
+            EXPECT_EQ(client.NegotiatedMinor(), peerMinor);
+            if (!supported) {
+                EXPECT_EQ(error, "processor does not support kernel filters");
+            }
+            (void)close(sockets[1]);
+        }
+    }
+}
+
 TEST(ProcessRunnerTest, UnavailableChildStatusIsNotReportedAsAnApplicationExitCode)
 {
     struct sigaction ignore {};

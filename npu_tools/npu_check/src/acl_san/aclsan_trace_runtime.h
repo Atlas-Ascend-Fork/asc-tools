@@ -176,6 +176,7 @@ bool IsTraceDispatchActive() noexcept;
 void StartTraceWorkerAcceptance() noexcept;
 void StopTraceWorker() noexcept;
 bool GetTraceFunctionName(aclrtFuncHandle function, std::string& functionName) noexcept;
+std::string ResolveLaunchName(const void* function, int32_t deviceId, const char*& source);
 device_runtime::CallStackResult ResolveTraceDeviceCallStack(uint64_t pc) noexcept;
 
 } // namespace aclsan

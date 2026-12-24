@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <elf.h>
 #include <limits>
 #include <map>
@@ -416,7 +417,10 @@ bool EndsWith(const std::string& name, const std::string& suffix)
     return name.size() >= suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-std::optional<uint64_t> KernelFunctionEntry(const std::string& elf, const Section& section, const std::string& name)
+enum class EntryLookup { ExplicitOnly, AllowNameSuffix };
+
+std::optional<uint64_t> KernelFunctionEntry(
+    const std::string& elf, const Section& section, const std::string& name, EntryLookup lookup)
 {
     constexpr uint16_t entryTag = 14;
     constexpr size_t entryOffset = 4;
@@ -435,7 +439,7 @@ std::optional<uint64_t> KernelFunctionEntry(const std::string& elf, const Sectio
             explicitEntry = Read(tlv.value, entryOffset, sizeof(uint64_t));
         }
     }
-    if (found) {
+    if (found || lookup == EntryLookup::ExplicitOnly) {
         return explicitEntry;
     }
 
@@ -457,6 +461,165 @@ std::optional<uint64_t> KernelFunctionEntry(const std::string& elf, const Sectio
         entry = entry * decimalBase + digit;
     }
     return entry;
+}
+
+template <typename Record>
+Record ReadRecord(const std::string& elf, size_t position)
+{
+    Require(InRange(elf.size(), position, sizeof(Record)), "truncated ELF record");
+    Record record{};
+    std::memcpy(&record, elf.data() + position, sizeof(record));
+    return record;
+}
+
+using VfOwners = std::map<std::pair<size_t, size_t>, const KernelEntry*>;
+using VfBodies = std::map<std::string, std::string_view>;
+constexpr size_t VF_RELOCATION_PARTS = 3;
+
+bool IsVfReference(const std::string& elf, const Elf64_Shdr& relocations, size_t pos, const Elf64_Rela& first)
+{
+    constexpr unsigned firstVfRelocation = 0x128;
+    if (!InRange(relocations.sh_size, pos, VF_RELOCATION_PARTS * sizeof(Elf64_Rela))) {
+        return false;
+    }
+    for (size_t part = 0; part < VF_RELOCATION_PARTS; ++part) {
+        const auto ref = ReadRecord<Elf64_Rela>(elf, relocations.sh_offset + pos + part * sizeof(Elf64_Rela));
+        if (ref.r_offset != first.r_offset + part * sizeof(uint32_t) || ref.r_addend != 0 ||
+            ref.r_info != ELF64_R_INFO(ELF64_R_SYM(first.r_info), firstVfRelocation + part)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ResolveVfOwners(const std::string& elf, const Elf64_Ehdr& header, const KernelEntries& entries, VfOwners& owners)
+{
+    const auto section = [&](size_t index) {
+        Require(index < header.e_shnum, "invalid relocation section index");
+        return ReadRecord<Elf64_Shdr>(elf, header.e_shoff + index * sizeof(Elf64_Shdr));
+    };
+    for (size_t index = 1; index < header.e_shnum; ++index) {
+        const auto relocations = section(index);
+        if (relocations.sh_type != SHT_RELA && relocations.sh_type != SHT_REL) {
+            continue;
+        }
+        const auto code = section(relocations.sh_info);
+        if (!(code.sh_flags & SHF_ALLOC)) {
+            continue;
+        }
+        if (relocations.sh_type != SHT_RELA || relocations.sh_entsize != sizeof(Elf64_Rela) ||
+            relocations.sh_size % sizeof(Elf64_Rela) != 0) {
+            return false;
+        }
+        const auto base = header.e_type == ET_REL ? 0 : code.sh_addr;
+        for (size_t pos = 0; pos < relocations.sh_size; pos += sizeof(Elf64_Rela)) {
+            const auto ref = ReadRecord<Elf64_Rela>(elf, relocations.sh_offset + pos);
+            auto found = owners.find({relocations.sh_link, ELF64_R_SYM(ref.r_info)});
+            if (found == owners.end()) {
+                continue;
+            }
+            if (ref.r_offset < base || !IsVfReference(elf, relocations, pos, ref)) {
+                return false;
+            }
+            pos += (VF_RELOCATION_PARTS - 1) * sizeof(Elf64_Rela);
+            const auto offset = ref.r_offset - base;
+            const KernelEntry* caller = nullptr;
+            for (const auto& [name, entry] : entries) {
+                if (entry.section == relocations.sh_info && offset >= entry.offset &&
+                    offset - entry.offset < entry.size) {
+                    if (caller || !entry.Mixed() || name.size() < 8 || name.compare(name.size() - 8, 8, "_mix_aiv") ||
+                        !InRange(entry.size, offset - entry.offset, VF_RELOCATION_PARTS * sizeof(uint32_t))) {
+                        return false;
+                    }
+                    caller = &entry;
+                }
+            }
+            if (!caller || (found->second && found->second != caller)) {
+                return false;
+            }
+            found->second = caller;
+        }
+    }
+    return std::all_of(owners.begin(), owners.end(), [](const auto& item) { return item.second != nullptr; });
+}
+
+void CollectEntries(
+    const std::string& elf, const std::map<std::string, Section>& metadata, KernelEntries& entries, bool* unsafeHelpers,
+    VfBodies* bodies = nullptr)
+{
+    VfOwners owners;
+    const auto header = ReadRecord<Elf64_Ehdr>(elf, 0);
+    const auto section = [&](size_t index) {
+        Require(index < header.e_shnum, "invalid ELF section index");
+        return ReadRecord<Elf64_Shdr>(elf, header.e_shoff + index * sizeof(Elf64_Shdr));
+    };
+    for (size_t index = 1; index < header.e_shnum; ++index) {
+        const auto symbols = section(index);
+        if (symbols.sh_type != SHT_SYMTAB) {
+            continue;
+        }
+        const auto strings = section(symbols.sh_link);
+        Require(
+            strings.sh_type == SHT_STRTAB && symbols.sh_entsize == sizeof(Elf64_Sym) &&
+                symbols.sh_size % sizeof(Elf64_Sym) == 0,
+            "invalid ELF symbol table");
+        for (size_t pos = 0; pos < symbols.sh_size; pos += sizeof(Elf64_Sym)) {
+            const auto symbol = ReadRecord<Elf64_Sym>(elf, symbols.sh_offset + pos);
+            if (ELF64_ST_TYPE(symbol.st_info) != STT_FUNC || symbol.st_shndx == SHN_UNDEF) {
+                continue;
+            }
+            Require(symbol.st_name < strings.sh_size, "invalid ELF symbol name");
+            const auto start = strings.sh_offset + symbol.st_name;
+            const auto end = elf.find('\0', start);
+            Require(end < strings.sh_offset + strings.sh_size, "unterminated ELF symbol name");
+            const auto name = elf.substr(start, end - start);
+            const auto note = metadata.find(".ascend.meta." + name);
+            const bool kernel = ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL && !name.empty() && note != metadata.end();
+            if (!kernel) {
+                constexpr std::string_view suffix = ".vector.thread";
+                if ((!unsafeHelpers && !bodies) || ELF64_ST_BIND(symbol.st_info) != STB_LOCAL ||
+                    name.size() <= suffix.size() ||
+                    name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+                    if (unsafeHelpers && symbol.st_size != 0) {
+                        *unsafeHelpers = true;
+                    }
+                    continue;
+                }
+            }
+            const auto code = section(symbol.st_shndx);
+            const auto base = header.e_type == ET_REL ? 0 : code.sh_addr;
+            Require(
+                code.sh_type == SHT_PROGBITS && (code.sh_flags & SHF_EXECINSTR) && symbol.st_value >= base &&
+                    symbol.st_size && InRange(code.sh_size, symbol.st_value - base, symbol.st_size),
+                "invalid kernel code range");
+            if (!kernel) {
+                if (bodies) {
+                    const auto offset = code.sh_offset + (symbol.st_value - base);
+                    Require(
+                        bodies->emplace(name, std::string_view(elf).substr(offset, symbol.st_size)).second,
+                        "ambiguous VF helper symbol");
+                } else {
+                    owners.emplace(std::make_pair(index, pos / sizeof(Elf64_Sym)), nullptr);
+                }
+                continue;
+            }
+            KernelEntry entry{
+                symbol.st_shndx, symbol.st_value - base, symbol.st_size,
+                KernelFunctionEntry(elf, note->second, name, EntryLookup::ExplicitOnly)};
+            entry.fileOffset = code.sh_offset + entry.offset;
+            for (const auto& item : ReadMetadata(elf, note->second).values) {
+                if (item.tag == 1) {
+                    Require(item.value.size() == sizeof(uint32_t) && !entry.coreType, "invalid kernel type");
+                    entry.coreType = static_cast<uint32_t>(Read(item.value, 0, sizeof(uint32_t)));
+                }
+            }
+            Require(entries.emplace(name, entry).second, "ambiguous device kernel symbol");
+        }
+    }
+    Require(!entries.empty(), "no defined device kernel symbols with metadata");
+    if (unsafeHelpers && !*unsafeHelpers && !owners.empty()) {
+        *unsafeHelpers = !ResolveVfOwners(elf, header, entries, owners);
+    }
 }
 
 KernelUbMetadata ReadUbMetadata(const std::string& elf, const Section& section, bool requireVfType = true)
@@ -492,6 +655,65 @@ KernelUbMetadata ReadUbMetadata(const std::string& elf, const Section& section, 
 }
 } // namespace
 
+bool ReadKernelEntries(const std::string& elf, KernelEntries& entries, std::string& diagnostic, bool* unsafeHelpers)
+{
+    entries.clear();
+    if (unsafeHelpers) {
+        *unsafeHelpers = false;
+    }
+    try {
+        CollectEntries(elf, ReadSections(elf), entries, unsafeHelpers);
+        diagnostic.clear();
+        return true;
+    } catch (const std::exception& error) {
+        entries.clear();
+        diagnostic = error.what();
+        return false;
+    }
+}
+
+bool VerifyKernelIsolation(
+    const std::string& merged, const std::string& tuned, const std::string& target, std::string& diagnostic)
+{
+    KernelEntries before;
+    KernelEntries after;
+    VfBodies originalVfs;
+    VfBodies tunedVfs;
+    diagnostic.clear();
+    try {
+        CollectEntries(merged, ReadSections(merged), before, nullptr, &originalVfs);
+        CollectEntries(tuned, ReadSections(tuned), after, nullptr, &tunedVfs);
+    } catch (const std::exception& error) {
+        diagnostic = error.what();
+        return false;
+    }
+    if (originalVfs != tunedVfs) {
+        diagnostic = "VF helper changed during isolated instrumentation";
+        return false;
+    }
+    if (!before.count(target) || before.size() != after.size()) {
+        diagnostic = "kernel set changed during linking or tuning";
+        return false;
+    }
+    for (const auto& [name, original] : before) {
+        const auto found = after.find(name);
+        if (found == after.end() || found->second.coreType != original.coreType ||
+            found->second.entry != original.entry) {
+            diagnostic = "kernel identity changed: " + name;
+            return false;
+        }
+        const auto& current = found->second;
+        const bool unchanged =
+            original.size == current.size &&
+            merged.compare(original.fileOffset, original.size, tuned, current.fileOffset, current.size) == 0;
+        if (name == target ? current.size <= original.size : !unchanged) {
+            diagnostic = "cannot verify isolated instrumentation for " + name;
+            return false;
+        }
+    }
+    return true;
+}
+
 bool GetKernelUbMetadata(
     const std::string& elf, const std::string& functionName, KernelUbMetadata& metadata, std::string& diagnostic,
     const uint64_t* tilingKey)
@@ -511,7 +733,7 @@ bool GetKernelUbMetadata(
                 continue;
             }
             if (tilingKey != nullptr) {
-                const auto kernelEntry = KernelFunctionEntry(elf, entry.second, name);
+                const auto kernelEntry = KernelFunctionEntry(elf, entry.second, name, EntryLookup::AllowNameSuffix);
                 if (!kernelEntry.has_value() || *kernelEntry != *tilingKey) {
                     continue;
                 }
@@ -545,7 +767,7 @@ bool GetKernelUbMetadata(const std::string& elf, KernelUbMetadataMap& kernels, s
             }
             const auto metadata = ReadUbMetadata(elf, section.second, false);
             KernelUbMetadataEntry entry{};
-            entry.functionEntry = KernelFunctionEntry(elf, section.second, name);
+            entry.functionEntry = KernelFunctionEntry(elf, section.second, name, EntryLookup::AllowNameSuffix);
             auto& info = entry.launch;
             info.compilerAllocatedBytes = metadata.compilerAllocUbBytes;
             info.kernelVfType = metadata.kernelVfType;

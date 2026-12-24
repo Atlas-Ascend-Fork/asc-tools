@@ -47,7 +47,7 @@ source ${INSTALL_DIR}/set_env.sh
 ## 命令格式
 
 ```text
-npu-check [--tool <checktype>]... [--log-file <filepath>] [--deadlock-timeout <seconds>] [--] <application> [args...]
+npu-check [--tool <checktype>]... [-k NAME] [-s N] [-c M] [--log-file <filepath>] [--deadlock-timeout <seconds>] [--] <application> [args...]
 ```
 
 `<application>`为必选参数（仅查看帮助时除外），表示要检查的可执行程序；`[args...]`为可选参数，表示传递给该程序的命令行参数。
@@ -59,6 +59,9 @@ npu-check [--tool <checktype>]... [--log-file <filepath>] [--deadlock-timeout <s
 | `--tool <checktype>` | 可选 | `memcheck`、`synccheck`、`initcheck`、`racecheck` | 未指定时启用`memcheck` | 可多次指定，用于同时启用多个工具；重复指定同一工具不会重复检查 |
 | `--log-file <filepath>` | 可选 | 文件路径 | 报告显示在终端 | 保存检查诊断信息 |
 | `--deadlock-timeout <seconds>` | 可选 | 正整数秒数 | 使用 Runtime 默认算子超时策略 | 设置算子执行超时时间 |
+| `-k`、`--kernel-name` | 可选 | `名称[,名称...]` 或 `regex:表达式` | 不限名称 | 精确匹配列表中的任一原始设备 ELF 入口符号，或用 ECMAScript 正则搜索 Runtime 完整注册名。两种方式均区分大小写 |
+| `-s`、`--launch-skip` | 可选 | 非负十进制整数 | 0 | 跳过前 N 次启动 |
+| `-c`、`--launch-count` | 可选 | 正十进制整数 | 不限次数 | 只考虑跳过后的连续 M 次启动 |
 | `-h`、`--help` | 可选 | 无 | 不显示帮助 | 显示命令帮助 |
 | `--` | 可选 | 无 | 可选添加 | 用于分隔工具参数和应用参数 |
 
@@ -81,6 +84,62 @@ npu-check ./my_app
 ```bash
 npu-check --tool memcheck --tool synccheck --tool initcheck --tool racecheck ./my_app
 ```
+
+### 筛选要检查的算子
+
+假设算子入口名为 `add`。只检查第 3 至第 5 次启动中的 `add`：
+
+```bash
+npu-check -k add -s 2 -c 3 -- ./my_app
+```
+
+当前仅支持单流筛选，启动序号从 1 开始。先判断启动窗口，再筛选入口。名称不匹配也占用序号，后续启动不会补位。所有 Kernel 照常执行，全部检查器共享筛选结果。
+
+用英文逗号分隔多个完整符号，逗号两侧不加空格，名称不能为空。例如：
+
+```bash
+npu-check -k add,mul,sub -- ./my_app
+```
+
+若窗口内仅命中 `add`，会话结束时分别为 `mul` 和 `sub` 输出一条告警。重复名称只告警一次，列表全部未命中时不再追加总告警。单名称、正则或仅指定窗口时，确认零命中仍只告警一次。告警不改变退出码。
+
+检查 Runtime 注册名以 `add` 开头的所有算子：
+
+```bash
+npu-check -k 'regex:^add' -- ./my_app
+```
+
+`regex:` 表示使用正则匹配，表达式中的逗号不分隔名称。单引号只用于防止 Shell 解释特殊字符，`-k 'add'` 和 `-k add` 都是精确匹配。
+
+#### 查询 ELF 中的 Kernel 名称
+
+精确匹配时，`-k` 需要的是设备 ELF 中的原始入口符号，而不是源码中的函数名。将 `device.o` 替换为应用实际加载的设备侧 ELF 文件，不要使用 Host 可执行文件。
+
+先列出已定义的全局函数，再查看 Kernel 元数据段：
+
+```bash
+readelf -Ws device.o | awk '$4 == "FUNC" && $5 == "GLOBAL" && $7 != "UND" {print $8}'
+readelf -SW device.o | grep -F '.ascend.meta.'
+```
+
+例如，第一条命令列出 `_Z3addPi_mix_aic`，第二条命令中有对应的 `.ascend.meta._Z3addPi_mix_aic`，则入口名是 `_Z3addPi_mix_aic`。不要把没有对应元数据段的辅助函数当作 Kernel 入口。
+
+对于以 `_Z` 开头的 C++ 修饰名，可以用 `c++filt` 查看函数签名。若末尾带有编译器追加的 `_mix_aic` 或 `_mix_aiv`，先去掉该后缀再反修饰。下面的命令不会改变变量中保存的原名，没有这两种后缀的符号也可以直接使用：
+
+```bash
+kernel='_Z3addPi_mix_aic'
+printf '%s\n' "$kernel" | sed -E 's/_mix_(aic|aiv)$//' | c++filt
+```
+
+输出 `add(int*)`，说明该入口对应源码中的 `add` 函数。**反修饰只用于识别算子。** 传给 `-k` 的仍是完整原名，不能用 `add(int*)` 或去掉后缀的 `_Z3addPi` 代替：
+
+```bash
+npu-check --tool memcheck -k "$kernel" -- ./my_app
+```
+
+该命令只检查 AIC 侧。要检查 AIV 侧，请改用 ELF 中对应的 `_Z3addPi_mix_aiv`。两侧仍作为一次 MIX 启动执行。若要检查整个启动，请按 Runtime 的完整注册名匹配。例如，若注册名为 `matmul`，使用 `-k 'regex:^matmul$'`。
+
+MIX 单侧检测仅支持单独启用 memcheck。若设备二进制含独立辅助函数，目前仅支持能通过 ELF 重定位确认由单个 AIV 入口直接调用的本地 `.vector.thread` 函数。共享、归属不明或其他类型的辅助函数仍不支持。无法解析原始入口、无法验证插桩隔离或检查器依赖双侧事件时，工具保留原始启动，报错并标记检测不完整。排查跨 Kernel 的访问问题时，请扩大范围或取消筛选。
 
 ### 指定报告输出位置
 

@@ -68,7 +68,9 @@ public:
     bool GetFunctionTraceArgumentOffset(
         uintptr_t function, uint32_t& traceArgumentOffset, int32_t deviceId = UNKNOWN_DEVICE) const noexcept;
     bool GetFunctionName(
-        uintptr_t function, std::string& functionName, int32_t deviceId = UNKNOWN_DEVICE) const noexcept;
+        uintptr_t function, std::string& functionName, int32_t deviceId = UNKNOWN_DEVICE,
+        uint64_t* filterGeneration = nullptr) const noexcept;
+    bool TryFillFunctionName(int32_t deviceId, uintptr_t function, uint64_t generation, std::string& name);
     bool GetFunctionUbMetadata(
         uintptr_t function, AclsanUbLaunchMetadata& metadata, int32_t deviceId = UNKNOWN_DEVICE) const noexcept;
     std::shared_ptr<NpubitUbHandle> GetFunctionHibitHandle(

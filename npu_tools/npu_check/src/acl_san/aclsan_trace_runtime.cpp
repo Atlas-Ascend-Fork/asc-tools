@@ -2994,6 +2994,33 @@ bool GetTraceFunctionName(aclrtFuncHandle function, std::string& functionName) n
         reinterpret_cast<uintptr_t>(function), functionName, CurrentTraceDeviceId());
 }
 
+std::string ResolveLaunchName(const void* function, int32_t deviceId, const char*& source)
+{
+    const auto key = reinterpret_cast<uintptr_t>(function);
+    std::string name;
+    uint64_t generation = 0;
+    auto& registry = DeviceBinaries();
+    if (registry.GetFunctionName(key, name, deviceId, &generation)) {
+        source = "registry";
+        return name;
+    }
+    source = "unavailable";
+    const auto query =
+        reinterpret_cast<aclError (*)(const void*, uint32_t, char*)>(dlsym(RTLD_DEFAULT, "aclrtGetFunctionName"));
+    char buffer[4096]{};
+    if (!function || !query || query(function, sizeof(buffer), buffer) != ACL_SUCCESS || !buffer[0] ||
+        buffer[sizeof(buffer) - 1] != '\0') {
+        ASCTOOL_DEBUG("cannot resolve kernel name device=%d function=%p", deviceId, function);
+        return {};
+    }
+    name = buffer;
+    if (generation && !registry.TryFillFunctionName(deviceId, key, generation, name)) {
+        return {};
+    }
+    source = "runtime";
+    return name;
+}
+
 void RecordTraceFunctionLookup(aclrtFuncHandle function) noexcept
 {
     if (function == nullptr) {

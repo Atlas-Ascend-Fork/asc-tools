@@ -29,7 +29,9 @@ constexpr uint16_t LAUNCH_REPORT_MINOR = 1;
 constexpr uint16_t LAUNCH_REASONS_MINOR = 2;
 // Only non-terminal common frames carry the optional launch name in diagnostics.
 constexpr uint16_t LAUNCH_NAME_MINOR = 3;
-constexpr uint16_t PROTOCOL_MINOR = LAUNCH_NAME_MINOR;
+constexpr uint16_t KERNEL_FILTER_MINOR = 5;
+constexpr uint16_t KERNEL_LIST_MINOR = 6;
+constexpr uint16_t PROTOCOL_MINOR = KERNEL_LIST_MINOR;
 // 帧头固定 36 字节，布局见下方 EncodeFrame。字段顺序、宽度与偏移属于 wire ABI，
 // 增删字段或改变偏移都是 major 变更。
 constexpr size_t WIRE_HEADER_SIZE = 36;
@@ -60,6 +62,8 @@ constexpr unsigned LAUNCH_INTERNAL_ERROR_BIT = 14u;
 constexpr uint16_t FLAG_LAUNCH_INTERNAL_ERROR = 1u << LAUNCH_INTERNAL_ERROR_BIT;
 constexpr unsigned LAUNCH_COMMON_BIT = 15u;
 constexpr uint16_t FLAG_LAUNCH_COMMON = 1u << LAUNCH_COMMON_BIT;
+constexpr uint16_t FLAG_SESSION_FILTER_EMPTY = 1u << 15;
+constexpr uint16_t FLAG_SESSION_FILTER_FAILED = 1u << 14;
 constexpr uint16_t FLAGS_RESERVED_MUST_UNDERSTAND = 0x00f0u; // bit 4-7
 constexpr uint16_t FLAGS_RESERVED_MUST_IGNORE = 0xff00u;     // bit 8-15
 
@@ -100,6 +104,7 @@ enum class MessageType : uint16_t {
     // Report flags apply only to the last fragment.
     LAUNCH_REPORT = 0x8002,
     SESSION_STATS = 0x8003,
+    KERNEL_MATCHES = 0x8004,
 };
 
 // 未知类型是否可以安全跳过。
@@ -177,11 +182,47 @@ enum class ToolId : uint16_t {
     RACECHECK = 4, // 无同步顺序保证的冲突内存访问检查
 };
 
+inline bool IsKernelList(std::string_view value)
+{
+    return value.substr(0, 6) != "regex:" && value.find(',') != std::string_view::npos;
+}
+
+inline std::vector<std::string> SplitKernelNames(std::string_view value)
+{
+    std::vector<std::string> names;
+    std::set<std::string_view> seen;
+    while (true) {
+        const auto comma = value.find(',');
+        const auto name = value.substr(0, comma);
+        if (name.empty()) {
+            return {};
+        }
+        if (seen.insert(name).second) {
+            names.emplace_back(name);
+        }
+        if (comma == std::string_view::npos) {
+            return names;
+        }
+        value.remove_prefix(comma + 1);
+    }
+}
+
+struct KernelFilterOptions {
+    std::optional<std::string> name;
+    std::optional<uint64_t> skip;
+    std::optional<uint64_t> count;
+
+    bool Enabled() const { return name || skip || count; }
+    bool HasList() const { return name && IsKernelList(*name); }
+    uint16_t RequiredMinor() const { return HasList() ? KERNEL_LIST_MINOR : KERNEL_FILTER_MINOR; }
+};
+
 struct ConfigureRequest {
     uint16_t globalFlags = 0;  // 保留字段，必须为 0
     std::vector<ToolId> tools; // 工具 ID 必须严格递增
     // 算子执行超时，单位为秒；未设置表示沿用 Runtime 默认策略。
     std::optional<uint32_t> opExecuteTimeoutSec;
+    KernelFilterOptions filter{};
 };
 
 // 工具名与 ToolId 的双向查找。未知工具名必须被拒绝，不能静默忽略。

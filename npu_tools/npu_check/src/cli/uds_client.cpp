@@ -108,6 +108,10 @@ bool UdsClient::ExchangeHandshake(
 
 bool UdsClient::ConfigureServer(DeadlineMs deadline, const ConfigureRequest& configure, std::string& error)
 {
+    if (configure.filter.Enabled() && negotiatedMinor_ < configure.filter.RequiredMinor()) {
+        error = "processor does not support kernel filters";
+        return false;
+    }
     const auto encodedConfig = npucheck::ipc::EncodeConfigure(configure);
     if (encodedConfig.empty()) {
         error = "cannot encode tool configuration";

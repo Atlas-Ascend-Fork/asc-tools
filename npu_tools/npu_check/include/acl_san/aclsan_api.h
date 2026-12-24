@@ -139,6 +139,41 @@ typedef enum AclsanCallbackIdOperatorExecution {
 typedef uint32_t AclsanCallbackId;
 
 typedef struct AclsanSubscriber* AclsanSubscriberHandle;
+typedef enum AclsanLaunchMatchMode {
+    ACLSAN_LAUNCH_MATCH_ANY = 0,
+    ACLSAN_LAUNCH_MATCH_EXACT_LIST = 1,
+    ACLSAN_LAUNCH_MATCH_REGEX = 2,
+} AclsanLaunchMatchMode;
+
+typedef enum AclsanLaunchFilterFlags {
+    ACLSAN_LAUNCH_FILTER_FLAG_NONE = 0,
+    ACLSAN_LAUNCH_FILTER_FLAG_ALLOW_SINGLE_SIDE = 1u << 0,
+} AclsanLaunchFilterFlags;
+
+typedef struct AclsanLaunchFilterConfig {
+    uint32_t version;
+    uint32_t size;
+    uint32_t matchMode;
+    uint32_t flags;
+    const char* const* names;
+    uint32_t nameCount;
+    uint32_t reserved;
+    uint64_t skip;
+    uint64_t count;
+} AclsanLaunchFilterConfig;
+
+typedef struct AclsanLaunchFilterStats {
+    uint32_t version;
+    uint32_t size;
+    // Number of launches matching the configured filter. This includes launches that matched the
+    // requested kernel but could not be safely isolated; it is not the number of launches checked.
+    uint64_t selectedLaunches;
+    uint8_t* matchedFlags;
+    uint32_t matchedFlagsCapacity;
+    // Nonzero when at least one matching launch could not be safely isolated or resolved completely.
+    uint32_t incomplete;
+} AclsanLaunchFilterStats;
+
 typedef void (*AclsanCallbackFunc)(
     void* userdata, AclsanCallbackDomain domain, AclsanCallbackId id, const void* cbdata);
 
@@ -146,6 +181,10 @@ typedef void (*AclsanCallbackFunc)(
 ACLSAN_EXPORT AclsanStatus
 aclsanSubscribe(AclsanSubscriberHandle* subscriber, AclsanCallbackFunc callback, void* userdata);
 ACLSAN_EXPORT AclsanStatus aclsanUnsubscribe(AclsanSubscriberHandle subscriber);
+ACLSAN_EXPORT AclsanStatus
+aclsanSetLaunchFilter(AclsanSubscriberHandle subscriber, const AclsanLaunchFilterConfig* config);
+ACLSAN_EXPORT AclsanStatus
+aclsanUnsubscribeWithLaunchFilterStats(AclsanSubscriberHandle subscriber, AclsanLaunchFilterStats* stats);
 
 // 以下相关函数不能被多个线程并发调用
 ACLSAN_EXPORT AclsanStatus aclsanEnableCallback(

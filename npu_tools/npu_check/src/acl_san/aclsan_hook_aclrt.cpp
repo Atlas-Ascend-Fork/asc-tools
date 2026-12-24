@@ -9,8 +9,10 @@
  */
 
 #include "ub_launch_config.h"
+#include "aclsan_launch_filter.h"
 #include "acl_san/aclsan_api.h"
 #include "dbi/binary_instrumenter.h"
+#include "dbi/kernel_param_metadata.h"
 #include "device_runtime/device_symbolizer.h"
 #include "aclsan_active_probe_plan.h"
 #include "aclsan_dispatch.h"
@@ -86,10 +88,14 @@ aclError QueryFunctionName(aclrtFuncHandle function, FunctionNameBuffer& name) n
     return getName(function, FUNCTION_NAME_CAPACITY, name);
 }
 
-uint64_t BeginTraceLaunch(aclrtFuncHandle function) noexcept
+uint64_t BeginTraceLaunch(aclrtFuncHandle function, const char* selected = nullptr) noexcept
 {
     try {
         const auto id = aclsan::ReserveTraceLaunchId();
+        if (selected && *selected) {
+            ReportLaunchEvent(id, selected, ACL_SUCCESS);
+            return id;
+        }
         // The private start event precedes deferred instrumentation, including JTI rejection.
         std::string name;
         bool cached = false;
@@ -257,13 +263,16 @@ struct DeferredBinary {
     std::shared_mutex lifecycle;
     bool closing = false;
     std::vector<uint8_t> image;
+    std::once_flag parseEntries;
+    aclsan::KernelEntries entries;
+    std::string entryError;
+    bool unsafeHelpers = false;
     std::vector<aclrtBinaryLoadOption> options;
     bool nullOptions = true;
     bool fromFile = false;
     // A separate object per load is the generation; handles may be reused.
     std::mutex mutex;
-    // Key fields: byEntry, entry, name, argumentMode, plan, context, traceOffset.
-    using Key = std::tuple<bool, uint64_t, std::string, int, uint32_t, uintptr_t, uint32_t>;
+    using Key = std::tuple<bool, uint64_t, std::string, int, uint32_t, uintptr_t, uint32_t, std::string>;
     static constexpr std::size_t CONTEXT_KEY_INDEX = 5;
     std::map<Key, std::shared_ptr<DeferredVariant>> variants;
 };
@@ -360,6 +369,9 @@ auto FindDeferred(Map& entries, int32_t deviceId, uintptr_t handle, bool& ambigu
 
 bool IsDeferredLoad(const aclrtBinaryLoadOptions* options)
 {
+    if (aclsan::LaunchFilterEnabled()) {
+        return true;
+    }
     if (options == nullptr || options->options == nullptr) {
         return false;
     }
@@ -442,6 +454,7 @@ aclError RecordSymbolFunction(aclrtFuncHandle function)
 }
 
 struct DeferredLaunch {
+    aclsan::LaunchSelection selection;
     std::shared_ptr<DeferredBinary> source;
     std::shared_lock<std::shared_mutex> lock;
     std::shared_ptr<DeferredVariant> variant;
@@ -450,6 +463,19 @@ struct DeferredLaunch {
     bool RejectedJumpTable() const noexcept { return variant && variant->jtiRejected; }
 
     bool FellBackAfterCompilerFailure() const noexcept { return variant && variant->bishengFailed; }
+
+    void Attach(aclsan::PreparedTraceLaunch& prepared) const noexcept
+    {
+        prepared.binaryLease = variant;
+        if (selection.singleSide) {
+            auto& expected = prepared.kernelEndExpectation;
+            if (selection.symbol.compare(selection.symbol.size() - 8, 8, "_mix_aic") == 0) {
+                expected.aivCores = 0;
+            } else {
+                expected.aicCores = 0;
+            }
+        }
+    }
 
     // Failure and completion callbacks may re-enter binary unload.
     void Release() noexcept
@@ -767,7 +793,8 @@ static aclError LoadDeferredBinary(
     aclrtBinaryLoadFromDataFunc original, const void* data, size_t length, const aclrtBinaryLoadOptions* options,
     aclrtBinHandle* binHandle) noexcept
 {
-    if (data == nullptr || length == 0 || binHandle == nullptr) {
+    if (data == nullptr || length == 0 || binHandle == nullptr ||
+        (options != nullptr && options->numOpt != 0 && options->options == nullptr)) {
         return ACL_ERROR_INVALID_PARAM;
     }
     try {
@@ -907,7 +934,8 @@ aclError aclrtBinaryLoadFromFileHook(const char* path, aclrtBinaryLoadOptions* o
     if (plan == 0) {
         return original(path, options, binary);
     }
-    if (path == nullptr || binary == nullptr) {
+    if (path == nullptr || binary == nullptr ||
+        (options != nullptr && options->numOpt != 0 && options->options == nullptr)) {
         return ACL_ERROR_INVALID_PARAM;
     }
     try {
@@ -1042,7 +1070,8 @@ void ResolveDeferredVariantFunction(const DeferredFunction& selected, DeferredVa
 }
 
 aclError BuildDeferredVariant(
-    const DeferredFunction& selected, int argumentMode, uint32_t plan, uint32_t traceOffset, DeferredVariant& variant)
+    const DeferredFunction& selected, int argumentMode, uint32_t plan, uint32_t traceOffset, DeferredVariant& variant,
+    const aclsan::LaunchSelection& selection)
 {
     variant.attempted = true;
     const auto getDevice = GetOriginalRuntimeFunction<aclrtGetDeviceFunc>(ACL_RT_API_aclrtGetDevice, "aclrtGetDevice");
@@ -1068,7 +1097,8 @@ aclError BuildDeferredVariant(
         selected.source->image.data(), selected.source->image.size(), plan, soc(), runtime,
         selected.source->fromFile ? &LoadInstrumentedFile : &LoadInstrumentedBinary,
         selected.source->fromFile ? static_cast<void*>(&fileContext) : static_cast<void*>(&dataContext),
-        selected.byEntry ? &selected.entry : nullptr, traceOffset, argumentMode != 0, argumentMode == 0);
+        selected.byEntry && selection.symbol.empty() ? &selected.entry : nullptr, traceOffset, argumentMode != 0,
+        argumentMode == 0, selection.symbol.c_str(), selection.singleSide);
     variant.jtiRejected = result.status == aclsan::BinaryInstrumentationStatus::JumpTableRejected;
     variant.bishengFailed = result.status == aclsan::BinaryInstrumentationStatus::BishengFailed;
     variant.status =
@@ -1095,6 +1125,9 @@ aclError PrepareDeferredLaunch(
             const auto it =
                 FindDeferred(g_deferredFunctions, deviceId, reinterpret_cast<uintptr_t>(function), ambiguous);
             if (it == g_deferredFunctions.end()) {
+                if (launch.selection.generation) {
+                    return ACL_ERROR_INVALID_PARAM;
+                }
                 if (ambiguous || deviceId == UNKNOWN_DEFERRED_DEVICE) {
                     if (!ambiguous) {
                         aclsan::TraceIntegrityMark(0, 0, true);
@@ -1104,6 +1137,9 @@ aclError PrepareDeferredLaunch(
                 return ACL_SUCCESS;
             }
             selected = it->second;
+        }
+        if (launch.selection.generation && launch.selection.generation != selected.source) {
+            return ACL_ERROR_INVALID_PARAM;
         }
         launch.source = selected.source;
         // Keep the lock local until preparation succeeds; failure callbacks may unload this binary.
@@ -1123,9 +1159,14 @@ aclError PrepareDeferredLaunch(
         if (getContext == nullptr || getContext(&context) != ACL_SUCCESS || context == nullptr) {
             return ACL_ERROR_FEATURE_UNSUPPORTED;
         }
-        const DeferredBinary::Key key{selected.byEntry, selected.entry, selected.name,
-                                      argumentMode,     plan,           reinterpret_cast<uintptr_t>(context),
-                                      traceOffset};
+        const DeferredBinary::Key key{selected.byEntry,
+                                      selected.entry,
+                                      selected.name,
+                                      argumentMode,
+                                      plan,
+                                      reinterpret_cast<uintptr_t>(context),
+                                      traceOffset,
+                                      launch.selection.symbol};
         {
             std::lock_guard<std::mutex> lock(launch.source->mutex);
             auto& variant = launch.source->variants[key];
@@ -1138,7 +1179,8 @@ aclError PrepareDeferredLaunch(
         std::lock_guard<std::mutex> buildLock(launch.variant->mutex);
         auto& variant = *launch.variant;
         if (!variant.attempted) {
-            const auto buildStatus = BuildDeferredVariant(selected, argumentMode, plan, traceOffset, variant);
+            const auto buildStatus =
+                BuildDeferredVariant(selected, argumentMode, plan, traceOffset, variant, launch.selection);
             if (buildStatus != ACL_SUCCESS) {
                 return buildStatus;
             }
@@ -1155,7 +1197,9 @@ aclError PrepareDeferredLaunch(
                     variant.binary, true, variant.traceOffset, launch.source->image.data(),
                     launch.source->image.size());
                 aclsan::RecordTraceBinaryFunctionLookup(
-                    variant.binary, variant.function, selected.byEntry ? nullptr : selected.name.c_str(),
+                    variant.binary, variant.function,
+                    !launch.selection.symbol.empty() ? launch.selection.symbol.c_str() :
+                                                       (selected.byEntry ? nullptr : selected.name.c_str()),
                     selected.byEntry ? std::optional<uint64_t>{selected.entry} : std::nullopt);
                 variant.registered = true;
             }
@@ -1340,6 +1384,15 @@ struct TraceLaunchContext {
     aclError Prepare(int mode, uint32_t traceOffset = 0) noexcept
     {
         const auto status = PrepareDeferredLaunch(function, mode, deferred, traceOffset);
+        if (!deferred.selection.symbol.empty() && (status != ACL_SUCCESS || deferred.FellBackAfterCompilerFailure())) {
+            dprintf(
+                STDERR_FILENO,
+                "[ERROR] kernel filter binary=%p symbol=%s stage=instrumentation: "
+                "cannot prepare selected kernel (status=%d)\n",
+                deferred.selection.generation.get(), deferred.selection.symbol.c_str(), status);
+            ReportLaunchEvent(deferred.launchId, "kernel_filter_incomplete", ACL_ERROR_FAILURE);
+            return ACL_ERROR_FAILURE;
+        }
         if (status == ACL_SUCCESS) {
             return status;
         }
@@ -1392,13 +1445,23 @@ aclError LaunchKernelWithHostArgs(
 {
     constexpr int hostArgsMode = 0;
     TraceLaunchContext context{funcHandle, numBlocks, stream, config, apiName};
-    context.deferred.launchId = BeginTraceLaunch(funcHandle);
+    if (!aclsan::ShouldCheckLaunch(funcHandle, context.deferred.selection)) {
+        const auto callback = MakeLaunchData(0, funcHandle, stream, {}, numBlocks, ACL_SUCCESS, apiName, config);
+        aclsan::AclsanCallbackDispatcher::DispatchLaunchBefore(callback);
+        return launch(funcHandle, numBlocks, stream, config, hostArgs, argsSize, placeHolderArray, placeHolderNum);
+    }
     uint32_t traceOffset = 0;
     if (!ResolveHostTraceOffset(hostArgs, argsSize, placeHolderArray, placeHolderNum, traceOffset)) {
+        context.deferred.launchId = BeginTraceLaunch(funcHandle);
         return context.Fail(ACL_ERROR_INVALID_PARAM, "invalid_launch_arguments");
     }
+    context.deferred.launchId = BeginTraceLaunch(funcHandle, context.deferred.selection.symbol.c_str());
     const auto deferredStatus = context.Prepare(hostArgsMode, traceOffset);
     if (deferredStatus != ACL_SUCCESS) {
+        if (context.deferred.selection.generation) {
+            context.DispatchBefore(0);
+            return launch(funcHandle, numBlocks, stream, config, hostArgs, argsSize, placeHolderArray, placeHolderNum);
+        }
         return deferredStatus;
     }
     funcHandle = context.function;
@@ -1410,7 +1473,7 @@ aclError LaunchKernelWithHostArgs(
     if (traceStatus != ACL_SUCCESS) {
         return context.Fail(traceStatus, "trace_preparation_failed");
     }
-    prepared.binaryLease = context.deferred.variant;
+    context.deferred.Attach(prepared);
     prepared.parameterPrefixBytes = pureSimt ? PURE_SIMT_PARAMETER_PREFIX_BYTES : 0U;
 
     const auto materializeStatus = aclsan::MaterializeTraceHostInputs(prepared);
@@ -1448,11 +1511,20 @@ aclError LaunchKernelWithArgsArray(
     void* func, uint32_t numBlocks, aclrtStream stream, aclrtLaunchKernelCfg* config, void** args, const char* apiName,
     Launch&& launch, bool pureSimt = false) noexcept
 {
-    constexpr int argsArrayMode = 1;
     TraceLaunchContext context{func, numBlocks, stream, config, apiName};
-    context.deferred.launchId = BeginTraceLaunch(func);
+    if (!aclsan::ShouldCheckLaunch(func, context.deferred.selection)) {
+        const auto callback = MakeLaunchData(0, func, stream, {}, numBlocks, ACL_SUCCESS, apiName, config);
+        aclsan::AclsanCallbackDispatcher::DispatchLaunchBefore(callback);
+        return launch(func, numBlocks, stream, config, args);
+    }
+    constexpr int argsArrayMode = 1;
+    context.deferred.launchId = BeginTraceLaunch(func, context.deferred.selection.symbol.c_str());
     const auto deferredStatus = context.Prepare(argsArrayMode);
     if (deferredStatus != ACL_SUCCESS) {
+        if (context.deferred.selection.generation) {
+            context.DispatchBefore(0);
+            return launch(func, numBlocks, stream, config, args);
+        }
         return deferredStatus;
     }
     func = context.function;
@@ -1464,7 +1536,7 @@ aclError LaunchKernelWithArgsArray(
     if (traceStatus != ACL_SUCCESS) {
         return context.Fail(traceStatus, "trace_preparation_failed");
     }
-    prepared.binaryLease = context.deferred.variant;
+    context.deferred.Attach(prepared);
     prepared.parameterPrefixBytes = pureSimt ? PURE_SIMT_PARAMETER_PREFIX_BYTES : 0U;
 
     aclError result = ACL_SUCCESS;
@@ -1835,6 +1907,86 @@ const std::array<RuntimeHookBinding, 25> RUNTIME_HOOK_BINDINGS = {{
 namespace aclsan {
 
 void CollectRetiredTraceVariants() noexcept { CollectRetiredVariants(); }
+
+EntryMatch ResolveExactLaunch(
+    const void* function, int32_t device, const KernelTargets& targets, bool allowSingleSide, MatchedEntries& matched,
+    LaunchSelection& result)
+{
+    DeferredFunction lookup;
+    {
+        std::lock_guard<std::mutex> lock(g_deferredMutex);
+        bool ambiguous = false;
+        const auto found = FindDeferred(g_deferredFunctions, device, reinterpret_cast<uintptr_t>(function), ambiguous);
+        if (found != g_deferredFunctions.end()) {
+            lookup = found->second;
+        }
+    }
+    const auto& source = lookup.source;
+    const auto fail = [&](const char* stage, const char* reason) {
+        std::string names;
+        for (const auto& target : targets) {
+            if (!names.empty()) {
+                names += ',';
+            }
+            names += target.first;
+        }
+        dprintf(
+            STDERR_FILENO, "[ERROR] kernel filter device=%d binary=%p function=%p symbol=%s stage=%s: %s\n", device,
+            static_cast<const void*>(source.get()), function, names.c_str(), stage, reason);
+    };
+    if (!source) {
+        fail("lookup", "original binary unavailable or ambiguous");
+        return EntryMatch::Unresolved;
+    }
+    std::call_once(source->parseEntries, [&] {
+        ReadKernelEntries(
+            std::string(source->image.begin(), source->image.end()), source->entries, source->entryError,
+            &source->unsafeHelpers);
+    });
+    if (source->entries.empty()) {
+        fail("ELF", source->entryError.c_str());
+        return EntryMatch::Unresolved;
+    }
+    std::optional<uint64_t> entry;
+    if (lookup.byEntry) {
+        const auto& entries = source->entries;
+        entry = lookup.entry;
+        if (std::none_of(
+                entries.begin(), entries.end(), [&](const auto& item) { return item.second.entry == lookup.entry; })) {
+            const char* origin = nullptr;
+            lookup.name = ResolveLaunchName(function, device, origin);
+        }
+    }
+    const auto match = MatchKernelEntry(source->entries, entry, lookup.name, targets, matched);
+    if (match == EntryMatch::Unresolved) {
+        fail("association", "no unique kernel for this function lookup");
+    } else if (match == EntryMatch::Selected) {
+        if (matched.second) {
+            result = {source, {}, false};
+            return match;
+        }
+        const auto& target = matched.first->first;
+        const auto& symbol = source->entries.at(target);
+        const bool member = target.size() > 8 && (target.compare(target.size() - 8, 8, "_mix_aic") == 0 ||
+                                                  target.compare(target.size() - 8, 8, "_mix_aiv") == 0);
+        if (symbol.Mixed() != member) {
+            fail("isolation", "MIX member core is unknown");
+            return EntryMatch::Unsupported;
+        }
+        if (symbol.Mixed() && (!allowSingleSide || source->unsafeHelpers)) {
+            fail(
+                "isolation",
+                !allowSingleSide ? "checker requires both MIX members" : "cannot isolate out-of-line helper execution");
+            return EntryMatch::Unsupported;
+        }
+        result = {source, target, symbol.Mixed()};
+        ASCTOOL_DEBUG(
+            "kernel filter binary=%p symbol=%s section=%u offset=%llu bytes=%llu", source.get(), target.c_str(),
+            symbol.section, static_cast<unsigned long long>(symbol.offset),
+            static_cast<unsigned long long>(symbol.size));
+    }
+    return match;
+}
 
 AclsanStatus ResolveActiveDeviceCallStack(uint64_t pc, device_runtime::CallStackResult* result) noexcept
 {

@@ -43,6 +43,34 @@
 #include <vector>
 
 namespace npucheck {
+
+KernelMatchSummary::KernelMatchSummary(const std::string& names)
+    : names_(ipc::SplitKernelNames(names)), matched_(names_.size())
+{}
+
+bool KernelMatchSummary::Merge(const std::vector<uint8_t>& matches)
+{
+    if (matches.size() != matched_.size() ||
+        std::any_of(matches.begin(), matches.end(), [](uint8_t value) { return value > 1; })) {
+        return false;
+    }
+    for (size_t index = 0; index < matches.size(); ++index) {
+        matched_[index] |= matches[index];
+    }
+    return true;
+}
+
+std::string KernelMatchSummary::Warnings() const
+{
+    std::string warnings;
+    for (size_t index = 0; index < names_.size(); ++index) {
+        if (!matched_[index]) {
+            warnings += "[WARNING] No kernel matched '" + names_[index] + "' in the selected launch range.\n";
+        }
+    }
+    return warnings;
+}
+
 namespace {
 
 constexpr std::string_view SIGNAL_EXIT_PREFIX = "signal:";
@@ -466,6 +494,7 @@ npucheck::ipc::ConfigureRequest BuildConfigureRequest(const Options& options)
     request.globalFlags = 0;
     request.tools = options.tools;
     request.opExecuteTimeoutSec = options.opExecuteTimeoutSec;
+    request.filter = options.filter;
     return request;
 }
 
@@ -675,6 +704,9 @@ struct ReceivedReport {
     std::string result;
     ReportStatus status = ReportStatus::FAILED;
     bool receivedSessionStats = false;
+    std::vector<uint8_t> kernelMatches;
+    bool filterEmpty = false;
+    bool filterFailed = false;
     bool initcheckOrderUncertain = false;
     bool resultTruncated = false;
     bool deliveryFailed = false;
@@ -765,6 +797,8 @@ bool AppendSessionStats(const ipc::Frame& frame, OutputSink& output, ReceivedRep
     }
     // Only the final fragment carries authoritative flags.
     received.receivedSessionStats = true;
+    received.filterEmpty = ipc::HasFrameFlag(frame.flags, ipc::FLAG_SESSION_FILTER_EMPTY);
+    received.filterFailed = ipc::HasFrameFlag(frame.flags, ipc::FLAG_SESSION_FILTER_FAILED);
     received.resultTruncated = ipc::HasFrameFlag(frame.flags, ipc::FLAG_TRUNCATED);
     received.deliveryFailed = ipc::HasFrameFlag(frame.flags, ipc::FLAG_REPORT_DELIVERY_FAILED);
     received.analysisIncomplete = ipc::HasFrameFlag(frame.flags, ipc::FLAG_ANALYSIS_INCOMPLETE);
@@ -812,6 +846,14 @@ void ReceiveReport(ipc::UdsClient& client, OutputSink& output, ReceivedReport& r
         if (status != ipc::IoStatus::OK) {
             output.Detail("UDS receive failed: " + error);
             return;
+        }
+        if (frame.type == ipc::MessageType::KERNEL_MATCHES) {
+            if (frame.payload.empty() || !received.kernelMatches.empty() || received.receivedSessionStats) {
+                output.Detail("Invalid kernel match report");
+                return;
+            }
+            received.kernelMatches = std::move(frame.payload);
+            continue;
         }
         if (frame.type == ipc::MessageType::LAUNCH_REPORT) {
             if (!AppendLaunchReport(frame, output, received)) {
@@ -1125,6 +1167,7 @@ public:
     {
         ReportState state;
         state.failed = !anyReady_.load() || failed_;
+        bool filterFailed = false;
         SessionTotals totals;
         const bool grouped = std::any_of(
             peers_.begin(), peers_.end(), [child](const auto& peer) { return peer->pid != child && peer->ready; });
@@ -1137,14 +1180,44 @@ public:
             EmitPeer(*peer, grouped);
             CollectTotals(*peer, grouped, totals);
             AccumulateReportState(*peer, state);
+            filterFailed = filterFailed || peer->report.filterFailed;
         }
+        const bool canReportNames = configure_.filter.HasList() && !state.failed;
+        state.failed = state.failed || filterFailed;
         state.launchAnalysisIncomplete = totals.commonFailures != 0 ||
                                          std::any_of(totals.checks.begin(), totals.checks.end(), [](const auto& entry) {
                                              return entry.second.incomplete != 0;
                                          });
         if (anyReady_) {
+            const bool filterEmpty = configure_.filter.Enabled() && !state.failed &&
+                                     std::all_of(peers_.begin(), peers_.end(), [](const auto& peer) {
+                                         return peer->report.receivedSessionStats && peer->report.filterEmpty;
+                                     });
+            if (canReportNames) {
+                KernelMatchSummary summary(*configure_.filter.name);
+                bool valid = true;
+                for (const auto& peer : peers_) {
+                    if (!peer->report.receivedSessionStats || !summary.Merge(peer->report.kernelMatches)) {
+                        if (!filterFailed) {
+                            output_.Detail("Missing or invalid kernel match report");
+                        }
+                        valid = false;
+                        state.failed = true;
+                        break;
+                    }
+                }
+                if (valid) {
+                    output_.Report(summary.Warnings(), true);
+                }
+            } else if (filterEmpty) {
+                output_.Report(
+                    "[WARNING] No kernels matched the specified filters. "
+                    "No kernels were selected for correctness checking.\n",
+                    true);
+            }
             std::string text;
-            if (!totals.hasLaunch && !state.failed && !state.instrumentationFailed && !state.truncated) {
+            if (!filterEmpty && !totals.hasLaunch && !state.failed && !state.instrumentationFailed &&
+                !state.truncated) {
                 text += "========= WARNING: No kernel launches were checked.\n"
                         "=========          The application may not have launched any kernels,\n"
                         "=========          or the launch path may not be supported by npu-check.\n\n";

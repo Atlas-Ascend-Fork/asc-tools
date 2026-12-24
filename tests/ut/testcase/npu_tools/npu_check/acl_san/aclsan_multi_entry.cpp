@@ -27,6 +27,7 @@ std::map<aclrtFuncHandle, std::pair<aclrtBinHandle, uint64_t>> functions;
 std::map<aclrtBinHandle, bool> alive;
 std::map<aclrtBinHandle, size_t> references;
 std::atomic<size_t> loads{0}, launches{0}, unloads{0};
+std::atomic<size_t> traceAllocations{0}, launchCallbacks{0};
 size_t bishengFailures = 0;
 std::atomic<int> syncResult{0};
 std::atomic<int> unloadResult{0};
@@ -52,10 +53,7 @@ std::vector<uint8_t> MultiElf()
     const auto originalMetadata = sections[3];
     sections.erase(sections.begin() + 3);
     sections[4].sh_link = 3;
-    Elf64_Sym kernel{};
-    std::memcpy(&kernel, image.data() + sections[4].sh_offset + sizeof(Elf64_Sym), sizeof(kernel));
-    kernel.st_shndx = 5;
-    std::memcpy(image.data() + sections[4].sh_offset + sizeof(Elf64_Sym), &kernel, sizeof(kernel));
+    aclsan::test::AddEntrySymbols(image, sections, 4, {"K_0", "K_1", "K_18446744073709551615"});
     for (uint64_t key : {uint64_t(0), uint64_t(1), std::numeric_limits<uint64_t>::max()}) {
         auto section = originalMetadata;
         section.sh_name = names.size();
@@ -76,9 +74,8 @@ std::vector<uint8_t> MultiElf()
 
 aclError Load(const void*, size_t, const aclrtBinaryLoadOptions* options, aclrtBinHandle* binary)
 {
-    assert(options && options->numOpt == 1);
     assert(
-        options->options[0].type == ACL_RT_BINARY_LOAD_OPT_LAZY_LOAD ||
+        options == nullptr || options->numOpt == 0 || options->options[0].type == ACL_RT_BINARY_LOAD_OPT_LAZY_LOAD ||
         (options->options[0].type == ACL_RT_BINARY_LOAD_OPT_MAGIC &&
          options->options[0].value.magic == ACL_RT_BINARY_MAGIC_ELF_AICORE));
     if (returnNullBinary) {
@@ -165,6 +162,7 @@ aclError ParamInfo(const void*, size_t, size_t* offset, size_t* bytes)
 }
 aclError AllocateTrace(void** address, size_t bytes, aclrtMemMallocPolicy)
 {
+    ++traceAllocations;
     constexpr size_t traceAlignment = 64;
     return posix_memalign(address, traceAlignment, bytes) == 0 ? ACL_SUCCESS : ACL_ERROR_BAD_ALLOC;
 }
@@ -175,7 +173,11 @@ void Callback(void*, AclsanCallbackDomain domain, AclsanCallbackId id, const voi
     if (domain == ACLSAN_CB_DOMAIN_ERROR && id == ACLSAN_CBID_ERROR_BISHENG_INSTRUMENTATION_FAILED) {
         ++bishengFailures;
     }
-    if (unloadOnLaunchFailure && domain == ACLSAN_CB_DOMAIN_LAUNCH && id == ACLSAN_CBID_LAUNCH_KERNEL) {
+    if (domain != ACLSAN_CB_DOMAIN_LAUNCH || id != ACLSAN_CBID_LAUNCH_KERNEL) {
+        return;
+    }
+    ++launchCallbacks;
+    if (unloadOnLaunchFailure) {
         const auto& launch = *static_cast<const AclsanLaunchData*>(data);
         assert(launch.common.result != ACL_SUCCESS);
         unloadOnLaunchFailure = false;
@@ -219,6 +221,99 @@ void CheckEagerBishengFallback(aclrtStream stream)
     assert(aclrtBinaryUnLoad(parent) == ACL_SUCCESS);
     assert(unloads == loads);
 }
+
+void CheckFilteredDefaultLoads(aclrtStream stream)
+{
+    const auto image = MultiElf();
+    aclrtBinaryLoadOption option{ACL_RT_BINARY_LOAD_OPT_LAZY_LOAD, {0}};
+    aclrtBinaryLoadOptions emptyOptions{};
+    aclrtBinaryLoadOptions eagerOptions{&option, 1};
+    for (auto* options : {static_cast<aclrtBinaryLoadOptions*>(nullptr), &emptyOptions, &eagerOptions}) {
+        const bool multiple = options == &eagerOptions;
+        AclsanSubscriberHandle subscriber{};
+        assert(aclsanSubscribe(&subscriber, Callback, nullptr) == ACLSAN_STATUS_SUCCESS);
+        {
+            std::string target = "K_1";
+            const char* names[]{"missingA", target.c_str(), "missingB", "K_0"};
+            const AclsanLaunchFilterConfig filter{
+                ACLSAN_API_VERSION,
+                sizeof(filter),
+                ACLSAN_LAUNCH_MATCH_EXACT_LIST,
+                0,
+                multiple ? names : names + 1,
+                multiple ? 4U : 1U,
+                0,
+                2,
+                3};
+            assert(aclsanSetLaunchFilter(subscriber, &filter) == ACLSAN_STATUS_SUCCESS);
+        }
+        assert(
+            aclsanEnableCallback(1, subscriber, ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SYNC) ==
+            ACLSAN_STATUS_SUCCESS);
+        assert(
+            aclsanEnableCallback(1, subscriber, ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL) ==
+            ACLSAN_STATUS_SUCCESS);
+        const auto tunesBefore = TuneCount("");
+        const auto exactBefore = TuneCount("<--funcs=K_1>");
+        aclrtBinaryLoadOptions invalidOptions{nullptr, 1};
+        aclrtBinHandle invalidBinary = nullptr;
+        if (fileMode) {
+            char path[] = "/tmp/aclsan-filtered-XXXXXX";
+            const int fd = mkstemp(path);
+            assert(fd >= 0 && write(fd, image.data(), image.size()) == static_cast<ssize_t>(image.size()));
+            assert(close(fd) == 0);
+            assert(aclrtBinaryLoadFromFile(path, &invalidOptions, &invalidBinary) == ACL_ERROR_INVALID_PARAM);
+            assert(aclrtBinaryLoadFromFile(path, options, &parent) == ACL_SUCCESS);
+            assert(unlink(path) == 0);
+        } else {
+            assert(
+                aclrtBinaryLoadFromData(image.data(), image.size(), &invalidOptions, &invalidBinary) ==
+                ACL_ERROR_INVALID_PARAM);
+            assert(aclrtBinaryLoadFromData(image.data(), image.size(), options, &parent) == ACL_SUCCESS);
+        }
+        assert(TuneCount("") == tunesBefore);
+        aclrtFuncHandle first = nullptr;
+        aclrtFuncHandle second = nullptr;
+        aclrtFuncHandle other = nullptr;
+        assert(aclrtBinaryGetFunction(parent, "K_0", &first) == ACL_SUCCESS);
+        assert(aclrtBinaryGetFunctionByEntry(parent, 1, &second) == ACL_SUCCESS);
+        assert(aclrtBinaryGetFunction(parent, "K_18446744073709551615", &other) == ACL_SUCCESS);
+        const aclrtFuncHandle functions[]{second, other, second, first, second, second};
+        const auto launchesBefore = launches.load();
+        for (size_t index = 0; index < 6; ++index) {
+            const bool selected = index == 2 || index == 4 || (multiple && index == 3);
+            const auto function = functions[index];
+            const auto allocationsBefore = traceAllocations.load();
+            const auto callbacksBefore = launchCallbacks.load();
+            fallbackFunction = selected ? nullptr : function;
+            const auto status = index == 3 || index == 4 ?
+                                    aclrtLaunchKernelWithArgsArray(function, 1, stream, nullptr, nullptr) :
+                                    aclrtLaunchKernelWithHostArgs(function, 1, stream, nullptr, nullptr, 0, nullptr, 0);
+            assert(status == ACL_SUCCESS);
+            assert(aclrtSynchronizeStream(stream) == ACL_SUCCESS);
+            assert((traceAllocations.load() > allocationsBefore) == selected);
+            assert(launchCallbacks == callbacksBefore + (selected ? 1U : 0U));
+        }
+        fallbackFunction = nullptr;
+        assert(launches == launchesBefore + 6);
+        assert(TuneCount("") == tunesBefore + (multiple ? 3 : 2));
+        assert(TuneCount("<--funcs=K_1>") == exactBefore + 2);
+        assert(aclrtBinaryUnLoad(parent) == ACL_SUCCESS);
+        assert(unloads == loads);
+        std::vector<uint8_t> matches(multiple ? 4 : 0);
+        AclsanLaunchFilterStats stats{ACLSAN_API_VERSION,
+                                      sizeof(stats),
+                                      0,
+                                      multiple ? matches.data() : nullptr,
+                                      static_cast<uint32_t>(matches.size()),
+                                      0};
+        assert(aclsanUnsubscribeWithLaunchFilterStats(subscriber, &stats) == ACLSAN_STATUS_SUCCESS);
+        assert(stats.selectedLaunches == (multiple ? 3U : 2U) && !stats.incomplete);
+        if (multiple) {
+            assert(matches == std::vector<uint8_t>({0, 1, 0, 1}));
+        }
+    }
+}
 } // namespace
 
 extern "C" aclError aclrtGetCurrentContext(aclrtContext* context)
@@ -239,10 +334,12 @@ extern "C" aclError AclsanMultiEntryFunctionGetBinary(aclrtFuncHandle function, 
 
 extern "C" aclError AclsanMultiEntryGetFunctionName(aclrtFuncHandle, uint32_t, char*) __asm__("aclrtGetFunctionName");
 
-extern "C" aclError AclsanMultiEntryGetFunctionName(aclrtFuncHandle, uint32_t bytes, char* name)
+extern "C" aclError AclsanMultiEntryGetFunctionName(aclrtFuncHandle function, uint32_t bytes, char* name)
 {
-    assert(bytes >= 4);
-    std::memcpy(name, "K_0", 4);
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto registeredName = "K_" + std::to_string(functions.at(function).second);
+    assert(bytes > registeredName.size());
+    std::memcpy(name, registeredName.c_str(), registeredName.size() + 1);
     return ACL_SUCCESS;
 }
 
@@ -466,6 +563,7 @@ int main(int argc, char**)
     launchResult = 0;
     CheckEagerBishengFallback(stream);
     assert(aclsanUnsubscribe(subscriber) == ACLSAN_STATUS_SUCCESS);
+    CheckFilteredDefaultLoads(stream);
     assert(bishengFailures == 1);
     return 0;
 }

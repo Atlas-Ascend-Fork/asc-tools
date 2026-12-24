@@ -202,7 +202,14 @@ bool UdsServer::ExchangeHandshake(npucheck::ipc::ConfigureRequest& configure, st
     if (!ReceiveChecked(configFrame, npucheck::ipc::MessageType::CONFIGURE, handshakeDeadline_, error)) {
         return false;
     }
-    return npucheck::ipc::DecodeConfigure(configFrame.payload, configure, error);
+    if (!npucheck::ipc::DecodeConfigure(configFrame.payload, configure, error)) {
+        return false;
+    }
+    if (configure.filter.Enabled() && negotiatedMinor_ < configure.filter.RequiredMinor()) {
+        error = "kernel filters require a newer protocol";
+        return false;
+    }
+    return true;
 }
 
 bool UdsServer::StartAndHandshake(npucheck::ipc::ConfigureRequest& configure, std::string& error)
@@ -399,8 +406,18 @@ bool UdsServer::SendSessionStats(const std::string& report, const ReportStatus& 
     if (status.summaryOnly) {
         flags |= static_cast<uint32_t>(FLAG_SUMMARY_ONLY);
     }
+    if (status.filterEmpty) {
+        flags |= static_cast<uint32_t>(FLAG_SESSION_FILTER_EMPTY);
+    }
+    if (status.filterFailed) {
+        flags |= static_cast<uint32_t>(FLAG_SESSION_FILTER_FAILED);
+    }
     if (status.reportDeliveryFailed) {
         flags |= static_cast<uint32_t>(FLAG_REPORT_DELIVERY_FAILED);
+    }
+    if (!status.kernelMatches.empty() &&
+        !SendSynchronous(MessageType::KERNEL_MATCHES, status.kernelMatches, 0, NO_DEADLINE, error)) {
+        return false;
     }
     return SendReport(MessageType::SESSION_STATS, report, static_cast<uint16_t>(flags), error);
 }

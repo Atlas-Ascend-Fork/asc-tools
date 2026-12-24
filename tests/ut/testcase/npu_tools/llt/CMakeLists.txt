@@ -37,6 +37,7 @@ set(NPU_TOOLS_LLT_ACL_SAN_INTERNAL_SOURCES
   "${NPU_TOOLS_LLT_ACL_SAN_DIR}/aclsan_simt_ub_trace.cpp"
   "${NPU_TOOLS_LLT_ACL_SAN_DIR}/aclsan_ub_layout_builder.cpp"
   "${NPU_TOOLS_LLT_ACL_SAN_DIR}/aclsan_trace_runtime.cpp"
+  "${NPU_TOOLS_LLT_ACL_SAN_DIR}/aclsan_launch_filter.cpp"
   "${NPU_TOOLS_LLT_ACL_SAN_DIR}/aclsan_vf.cpp"
   "${NPU_TOOLS_LLT_ACL_SAN_DIR}/aclsan_memory_cbdata.cpp"
   "${NPU_TOOLS_LLT_ACL_SAN_DIR}/aclsan_vector_cbdata.cpp"
@@ -65,6 +66,7 @@ add_executable(npu_tools_utest
   "${NPU_TOOLS_LLT_PROCESSOR_TESTS_DIR}/checker/racecheck/vf_racecheck_test.cpp"
   # cli
   "${NPU_TOOLS_LLT_CLI_TESTS_DIR}/options_test.cpp"
+  "${NPU_TOOLS_LLT_ACL_SAN_TESTS_DIR}/aclsan_launch_filter_test.cpp"
   "${NPU_TOOLS_LLT_CLI_TESTS_DIR}/process_runner_test.cpp"
   # sanitizer api（含原"桩家族"用例：分歧桩已收敛到 aclsan_boundary_stub 可安装边界）
   "${NPU_TOOLS_LLT_ACL_SAN_TESTS_DIR}/aclsan_log_test.cpp"

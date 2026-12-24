@@ -82,7 +82,8 @@ RuntimeBinaryInstrumentationResult InstrumentRuntimeBinary(
 RuntimeBinaryInstrumentationResult InstrumentRuntimeBinaryForEntry(
     const void* data, size_t length, uint32_t probeGroupMask, const char* socName, const char* runtimeLibrary,
     InstrumentedBinaryConsumer consumer, void* consumerData, const uint64_t* entry, uint32_t traceOffset = 0,
-    bool appendParamInfo = true, bool useCompleteProbeSet = false) noexcept;
+    bool appendParamInfo = true, bool useCompleteProbeSet = false, const char* symbol = nullptr,
+    bool singleSide = false) noexcept;
 
 } // namespace aclsan
 

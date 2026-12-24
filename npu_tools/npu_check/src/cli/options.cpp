@@ -11,6 +11,7 @@
 #include "options.h"
 
 #include <cerrno>
+#include <regex>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
@@ -174,6 +175,44 @@ bool ValidateLogFilePath(const std::string& path, std::string& error)
 
 namespace {
 
+bool ParseFilter(
+    const std::string& option, const std::string& value, ipc::KernelFilterOptions& filter, std::string& error)
+{
+    if (!value.empty() && value.front() == '-') {
+        error = "missing value for " + option;
+        return false;
+    }
+    if (option == "-k" || option == "--kernel-name") {
+        if (value.empty() || value == "regex:") {
+            error = option + " requires a non-empty kernel name or expression";
+            return false;
+        }
+        if (value.compare(0, 6, "regex:") == 0) {
+            try {
+                (void)std::regex(value.substr(6), std::regex_constants::ECMAScript);
+            } catch (const std::regex_error& reason) {
+                error = option + " invalid regular expression: " + reason.what();
+                return false;
+            }
+        } else if (ipc::IsKernelList(value) && ipc::SplitKernelNames(value).empty()) {
+            error = option + " contains an empty kernel name";
+            return false;
+        }
+        filter.name = value;
+        return true;
+    }
+    const bool skip = option == "-s" || option == "--launch-skip";
+    errno = 0;
+    const auto number = std::strtoull(value.c_str(), nullptr, 10);
+    if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos || errno != 0 ||
+        (!skip && number == 0)) {
+        error = option + " must be a decimal integer in [" + (skip ? "0" : "1") + ", 18446744073709551615]";
+        return false;
+    }
+    (skip ? filter.skip : filter.count) = static_cast<uint64_t>(number);
+    return true;
+}
+
 bool IsNumericOption(const std::string& argument)
 {
     return argument == "--handshake-timeout-ms" || argument == "--deadlock-timeout";
@@ -305,6 +344,14 @@ bool ParseOptions(int argc, char** argv, Options& options, std::string& error)
             }
             continue;
         }
+        if (argument == "-k" || argument == "--kernel-name" || argument == "-s" || argument == "--launch-skip" ||
+            argument == "-c" || argument == "--launch-count") {
+            if (!NeedValue(argc, argv, i, value, error) || !ParseFilter(argument, value, options.filter, error)) {
+                error = "[ERROR] " + error;
+                return false;
+            }
+            continue;
+        }
         if (IsNumericOption(argument)) {
             if (!NeedValue(argc, argv, i, value, error) || !ParseNumericOption(argument, value, options, error)) {
                 return false;
@@ -319,6 +366,11 @@ bool ParseOptions(int argc, char** argv, Options& options, std::string& error)
         selectedTools.insert(npucheck::ipc::ToolId::MEMCHECK);
     }
     options.tools.assign(selectedTools.begin(), selectedTools.end());
+    if (options.filter.Enabled() &&
+        ipc::EncodeConfigure({0, options.tools, options.opExecuteTimeoutSec, options.filter}).empty()) {
+        error = "[ERROR] --kernel-name exceeds the configuration size limit";
+        return false;
+    }
     return ParseApplication(argc, argv, applicationStart, options, error);
 }
 
@@ -392,6 +444,14 @@ std::string Usage()
            "        racecheck : The memory access race detection tool.\n"
            "  --log-file <filepath>\n"
            "      Save the check report to the file instead of printing output to stdout.\n"
+           "  -k, --kernel-name <name[,name...]|regex:expression>\n"
+           "      Match any listed device ELF symbol, or search the Runtime name with ECMAScript regex.\n"
+           "      Each unmatched name in a comma-separated list produces one warning.\n"
+           "      Selecting one MIX member requires memcheck and an isolatable kernel.\n"
+           "  -s, --launch-skip <N>\n"
+           "      Skip the first N launches (single stream, default 0).\n"
+           "  -c, --launch-count <M>\n"
+           "      Consider the next M launches before matching names (M > 0, default unlimited).\n"
            "  --deadlock-timeout <seconds>\n"
            "      Set the maximum execution time for each operator, in seconds.\n"
            "  -h, --help\n"

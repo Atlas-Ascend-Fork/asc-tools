@@ -236,6 +236,39 @@ TEST(SimtUbMetadataTest, ExplicitEntryOverridesMisleadingNumericSuffix)
     EXPECT_EQ(metadata.kernelVfType, ACLSAN_KERNEL_VF_TYPE_SIMD_VF_ONLY);
 }
 
+TEST(SimtUbMetadataTest, EntryLookupPreservesNameForMixedMetadataDisambiguation)
+{
+    auto image = Image(0x3000, 0x5000, ET_EXEC, true);
+    SetFunctionEntry(image, 3, 0);
+    SetFunctionEntry(image, 4, 0);
+    SetFunctionEntry(image, 5, 0);
+    aclsan::device_runtime::DeviceBinaryRegistry registry;
+    ASSERT_TRUE(registry.RecordBinaryLoadFromData(1, true, 8, image.data(), image.size()));
+    registry.RecordBinaryFunctionLookup(1, 2, "kernel_0");
+    AclsanUbLaunchMetadata metadata{};
+    ASSERT_TRUE(registry.GetFunctionUbMetadata(2, metadata));
+
+    registry.RecordBinaryFunctionLookup(1, 2, nullptr, 0);
+    ASSERT_TRUE(registry.GetFunctionUbMetadata(2, metadata));
+    EXPECT_EQ(metadata.kernelVfType, ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY);
+    EXPECT_EQ(metadata.userStaticBytes, 0x3000U);
+    registry.RecordBinaryFunctionLookup(1, 2, "kernel_0");
+    ASSERT_TRUE(registry.GetFunctionUbMetadata(2, metadata));
+    EXPECT_EQ(metadata.kernelVfType, ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY);
+}
+
+TEST(SimtUbMetadataTest, NamedLookupReplacesPreviousEntryMetadata)
+{
+    const auto image = Image(0x3000, 0x5000, ET_EXEC, true);
+    aclsan::device_runtime::DeviceBinaryRegistry registry;
+    ASSERT_TRUE(registry.RecordBinaryLoadFromData(1, true, 8, image.data(), image.size()));
+    registry.RecordBinaryFunctionLookup(1, 2, nullptr, 0);
+    registry.RecordBinaryFunctionLookup(1, 2, "kernel_17");
+    AclsanUbLaunchMetadata metadata{};
+    ASSERT_TRUE(registry.GetFunctionUbMetadata(2, metadata));
+    EXPECT_EQ(metadata.kernelVfType, ACLSAN_KERNEL_VF_TYPE_SIMD_VF_ONLY);
+}
+
 TEST(SimtUbMetadataTest, LegacyNameWithoutNumericSuffixUsesDefaultEntryZero)
 {
     const auto image = Image(0x3000, 0x5000);

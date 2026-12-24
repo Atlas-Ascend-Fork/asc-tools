@@ -212,6 +212,7 @@ add_library(acl_san SHARED
   aclsan_api.cpp
   aclsan_dispatch.cpp
   aclsan_hook_aclrt.cpp
+  aclsan_launch_filter.cpp
   aclsan_device_data_log.cpp
   aclsan_translate_device_data.cpp
 )
