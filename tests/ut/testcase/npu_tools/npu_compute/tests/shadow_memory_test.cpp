@@ -13,6 +13,7 @@
 #include "injection/runtime_stub_api.h"
 #include "profiling/prof_api.h"
 
+#include <acl/acl_platform.h>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -31,15 +32,42 @@ std::size_t gLaunchCalls = 0;
 std::size_t gStartCalls = 0;
 std::vector<std::array<uint8_t, 2>> gInputs;
 
+constexpr std::size_t kCleanerWorkspaceBytes = 512ULL * 1024ULL * 1024ULL;
+std::uint8_t g_workspace = 0;
+std::size_t g_cleaner_launches = 0;
+
+aclError CleanerDeviceInfo(uint32_t, aclrtDevAttr attr, int64_t* value)
+{
+    if (value == nullptr) {
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    if (attr == ACL_DEV_ATTR_NPU_ARCH) {
+        *value = DAV_3510;
+    } else if (attr == ACL_DEV_ATTR_VECTOR_CORE_NUM) {
+        *value = 72;
+    } else {
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    return ACL_SUCCESS;
+}
+
+aclError LaunchCleaner(void*, uint32_t, aclrtStream, aclrtLaunchKernelCfg*, void**)
+{
+    ++g_cleaner_launches;
+    return ACL_SUCCESS;
+}
+
 int RealMalloc(void** pointer, std::size_t size, aclrtMemMallocPolicy)
 {
-    *pointer = std::malloc(size);
+    *pointer = size == kCleanerWorkspaceBytes ? static_cast<void*>(&g_workspace) : std::malloc(size);
     return *pointer == nullptr ? -1 : 0;
 }
 
 int RealFree(void* pointer)
 {
-    std::free(pointer);
+    if (pointer != &g_workspace) {
+        std::free(pointer);
+    }
     return 0;
 }
 
@@ -107,6 +135,8 @@ class NpuComputeShadowMemory : public testing::TestWithParam<bool> {};
 TEST_P(NpuComputeShadowMemory, MirrorsMemoryAndRestoresInputsAcrossReplay)
 {
     NPU_COMPUTE_ISOLATE_TEST();
+    ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtGetDeviceInfo", &CleanerDeviceInfo), 0);
+    ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtLaunchKernelWithArgsArray", &LaunchCleaner), 0);
     ASSERT_TRUE(RuntimeStubSetOriginFunction("aclrtMalloc", &RealMalloc) == 0);
     ASSERT_TRUE(RuntimeStubSetOriginFunction("aclrtFree", &RealFree) == 0);
     ASSERT_TRUE(RuntimeStubSetOriginFunction("aclrtMemcpy", &RealMemcpy) == 0);
@@ -137,7 +167,8 @@ TEST_P(NpuComputeShadowMemory, MirrorsMemoryAndRestoresInputsAcrossReplay)
             ACL_MEMCPY_DEVICE_TO_DEVICE) == 0);
     KernelArgs offsetArgs{static_cast<uint8_t*>(destination) + 2, 2};
     ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, &offsetArgs, sizeof(offsetArgs), nullptr) == 0);
-    ASSERT_TRUE(gLaunchCalls == 4);
+    ASSERT_EQ(g_cleaner_launches, GetParam() ? 0U : 3U);
+    ASSERT_EQ(gLaunchCalls, 4U);
     ASSERT_TRUE((gInputs == std::vector<std::array<uint8_t, 2>>{{6, 7}, {6, 7}, {6, 7}, {6, 7}}));
     ASSERT_TRUE(offsetArgs.values[0] == 7);
     ASSERT_TRUE(offsetArgs.values[1] == 8);

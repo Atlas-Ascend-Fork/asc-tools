@@ -11,6 +11,7 @@
 #include "common/runtime_device_id.h"
 #include "acl_pti/initialization.h"
 #include "range_profiler.h"
+#include "l2_cleaner.h"
 #include "npubit_collector.h"
 #include "npubit_device.h"
 #include <memory>
@@ -37,30 +38,6 @@
 
 namespace aclpti::profiling {
 namespace {
-void TryFlushL2Cache(std::int32_t device, std::size_t round)
-{
-    using FlushFunction = aclError (*)(void*);
-    struct FlushApi {
-        aclError status;
-        FlushFunction function;
-    };
-    static const FlushApi api = [] {
-        aclrtApiFunc original = nullptr;
-        const auto status = aclrtApiInjectionGetFunc("aclrtDeviceL2CacheFlush", &original, nullptr);
-        return FlushApi{status, reinterpret_cast<FlushFunction>(reinterpret_cast<void*>(original))};
-    }();
-    if (api.status != ACL_SUCCESS || api.function == nullptr) {
-        return;
-    }
-    const aclError status = api.function(nullptr);
-    if (status != ACL_SUCCESS) {
-        ASCTOOL_WARNING(
-            "[WARNING] cache-control=all device=%d round=%zu api=aclrtDeviceL2CacheFlush "
-            "status=%d L2 flush failed; continue profiling; cache state is not guaranteed",
-            device, round, status);
-    }
-}
-
 struct SectionDefinition {
     std::string_view name;
     const uint32_t* events;
@@ -646,6 +623,22 @@ struct RangeProfiler::ReplayInvocation {
     std::int32_t logicDeviceId;
     aclrtSynchronizeStreamFunc synchronizeFunction;
     const SourceCounterSynchronize& synchronizeSourceCounter;
+    L2Cleaner* cleaner;
+
+    aclptiResult Clean(std::size_t round) const
+    {
+        if (cleaner == nullptr) {
+            return ACLPTI_SUCCESS;
+        }
+        if (!cleaner->Run(stream, synchronizeFunction)) {
+            ASCTOOL_ERROR(
+                "[aclpti] L2 cleaner execution failed user_device=%d logic_device=%d round=%zu, "
+                "stopping collection",
+                userDeviceId, logicDeviceId, round);
+            return ACLPTI_ERROR_RESULT_UNRELIABLE;
+        }
+        return ACLPTI_SUCCESS;
+    }
 };
 
 aclptiResult RangeProfiler::ReplayKernel(
@@ -673,35 +666,20 @@ aclptiResult RangeProfiler::ReplayKernel(
         const std::vector<ReplayRound> rounds = BuildReplayRounds();
         ASCTOOL_DEBUG("[aclpti] replay rounds=%zu events=%zu", rounds.size(), pmuEvents_.size());
 
+        L2Cleaner cleaner;
         const ReplayInvocation invocation{
-            replayMemory,       binaryRegistry, originalFunction, launchFunction,      stream,
-            readSamplingOffset, userDeviceId,   logicDeviceId,    synchronizeFunction, synchronizeSourceCounter};
-        for (std::size_t round = 0; round < rounds.size(); ++round) {
-            if (managedSession_ && !initialization::CollectionOpen()) {
-                return ACLPTI_ERROR_TRACE_INCOMPLETE;
-            }
-            status = ReplayProfilingRound(invocation, rounds[round], round);
-            if (status != ACLPTI_SUCCESS) {
-                return status;
-            }
-        }
-
-        if (collectRoofline_) {
-            status = ReplayRoofline(invocation, rounds.size());
-        } else if (collectSourceCounter_) {
-            status = ReplaySourceCounter(invocation, rounds.size());
-        }
-        if (status != ACLPTI_SUCCESS) {
-            return status;
-        }
-        if (collectSimtWarp_) {
-            status = ReplaySimtWarp(invocation);
-            // The report consumer handles recoverable Warp failures. Preserve errors that compromise execution.
-            if (status == ACLPTI_ERROR_RESULT_UNRELIABLE) {
-                return status;
-            }
-        }
-        return ACLPTI_SUCCESS;
+            replayMemory,
+            binaryRegistry,
+            originalFunction,
+            launchFunction,
+            stream,
+            readSamplingOffset,
+            userDeviceId,
+            logicDeviceId,
+            synchronizeFunction,
+            synchronizeSourceCounter,
+            cacheControl_ == ACLPTI_CACHE_CONTROL_ALL ? &cleaner : nullptr};
+        return ReplayRounds(invocation, rounds);
     } catch (const std::bad_alloc&) {
         ASCTOOL_ERROR(
             "[aclpti] error operation=replay_metadata_alloc status=%d"
@@ -711,17 +689,51 @@ aclptiResult RangeProfiler::ReplayKernel(
     }
 }
 
+aclptiResult RangeProfiler::ReplayRounds(const ReplayInvocation& invocation, const std::vector<ReplayRound>& rounds)
+{
+    // Prepare before restoring inputs so a failure leaves the original kernel's output intact.
+    const bool hasRounds = !rounds.empty() || collectRoofline_ || collectSourceCounter_ || collectSimtWarp_;
+    if (hasRounds && invocation.cleaner != nullptr && !invocation.cleaner->Prepare(invocation.userDeviceId)) {
+        ASCTOOL_ERROR(
+            "[aclpti] L2 cleaner preparation failed user_device=%d logic_device=%d, stopping collection",
+            invocation.userDeviceId, invocation.logicDeviceId);
+        return ACLPTI_ERROR_PROFILING_FAILED;
+    }
+    aclptiResult status = ACLPTI_SUCCESS;
+    for (std::size_t round = 0; round < rounds.size(); ++round) {
+        if (managedSession_ && !initialization::CollectionOpen()) {
+            return ACLPTI_ERROR_TRACE_INCOMPLETE;
+        }
+        status = ReplayProfilingRound(invocation, rounds[round], round);
+        if (status != ACLPTI_SUCCESS) {
+            return status;
+        }
+    }
+
+    if (collectRoofline_) {
+        status = ReplayRoofline(invocation, rounds.size());
+    } else if (collectSourceCounter_) {
+        status = ReplaySourceCounter(invocation, rounds.size());
+    }
+    if (status != ACLPTI_SUCCESS) {
+        return status;
+    }
+    if (collectSimtWarp_) {
+        status = ReplaySimtWarp(invocation);
+        // The report consumer handles recoverable Warp failures. Preserve errors that compromise execution.
+        if (status == ACLPTI_ERROR_RESULT_UNRELIABLE) {
+            return status;
+        }
+    }
+    return ACLPTI_SUCCESS;
+}
+
 aclptiResult RangeProfiler::ReplayRoofline(const ReplayInvocation& invocation, std::size_t firstRound)
 {
     BinarySource source;
     std::size_t round = firstRound;
     aclptiResult status = ACLPTI_SUCCESS;
-    const auto beforeReplay = [this, deviceId = invocation.logicDeviceId, &round] {
-        if (cacheControl_ == ACLPTI_CACHE_CONTROL_ALL) {
-            TryFlushL2Cache(deviceId, round);
-        }
-        ++round;
-    };
+    const auto beforeReplay = [&invocation, &round] { return invocation.Clean(round++); };
     aclptiRooflineData roofline;
     if (invocation.binaryRegistry.GetSource(invocation.originalFunction, source)) {
         status = CollectNpubitRoofline(
@@ -748,15 +760,17 @@ aclptiResult RangeProfiler::ReplaySourceCounter(const ReplayInvocation& invocati
         "[aclpti] SourceCounter replay source=%p imageBytes=%zu function=%p device=%d firstRound=%zu",
         invocation.originalFunction, source.image == nullptr ? 0U : source.image->size(), invocation.originalFunction,
         invocation.logicDeviceId, firstRound);
-    const SourceCounterReplay replay = [&invocation, firstRound, this](aclrtFuncHandle function, std::size_t round) {
+    const SourceCounterReplay replay = [&invocation, firstRound](aclrtFuncHandle function, std::size_t round) {
         const auto restore = invocation.replayMemory.Restore();
         if (restore != ACLPTI_SUCCESS) {
             ASCTOOL_ERROR(
                 "[aclpti] SourceCounter replay stage=restore round=%zu status=%d", round, static_cast<int>(restore));
             return SourceCounterReplayResult{restore, true};
         }
-        if (cacheControl_ == ACLPTI_CACHE_CONTROL_ALL) {
-            TryFlushL2Cache(invocation.logicDeviceId, firstRound + round);
+        const auto clean = invocation.Clean(firstRound + round);
+        if (clean != ACLPTI_SUCCESS) {
+            // The companion kernel has not launched, so its trace and map buffers are safe to release.
+            return SourceCounterReplayResult{clean, true};
         }
         // NPUbit writes the trace address into the object; the launch still uses business arguments.
         const auto launch = invocation.launchFunction(function, false);
@@ -812,9 +826,15 @@ aclptiResult RangeProfiler::ReplaySimtWarp(const ReplayInvocation& invocation)
     options.platform = device.platform;
     options.hardware = {device.topology.dieCount, device.topology.coresPerDie};
     SimtWarpData warp;
+    // The collector invokes this after restoring inputs, including on its optional retry.
+    const ReplayLaunchFunction launch = [&invocation](aclrtFuncHandle function, bool instrumented) {
+        if (invocation.Clean(0) != ACLPTI_SUCCESS) {
+            return static_cast<aclError>(ACL_ERROR_INTERNAL_ERROR);
+        }
+        return invocation.launchFunction(function, instrumented);
+    };
     const auto status = CollectNpubitSimtWarp(
-        source, invocation.replayMemory, invocation.launchFunction, invocation.synchronizeFunction, invocation.stream,
-        options, warp);
+        source, invocation.replayMemory, launch, invocation.synchronizeFunction, invocation.stream, options, warp);
     warp.deviceId = invocation.userDeviceId;
     for (const auto& error : warp.errors) {
         ASCTOOL_WARNING("[simt-warp] device=%d: %s", invocation.logicDeviceId, error.c_str());
@@ -896,10 +916,7 @@ aclptiResult RangeProfiler::RestoreReplayInputs(const ReplayInvocation& invocati
             static_cast<int>(status), round, static_cast<unsigned>(static_cast<uint32_t>(status)));
         return status;
     }
-    if (cacheControl_ == ACLPTI_CACHE_CONTROL_ALL) {
-        TryFlushL2Cache(invocation.logicDeviceId, round);
-    }
-    return ACLPTI_SUCCESS;
+    return invocation.Clean(round);
 }
 
 aclptiResult RangeProfiler::ReplayOverheadRound(

@@ -742,7 +742,7 @@ bool ClassifyKernel(const std::vector<char>& elf, bool& hasSimd, bool& hasSimt)
 aclptiResult CollectPass(
     NpubitInstrumentationType type, const NpubitDevice& device, const BinarySource& source, const ReplayMemory& memory,
     const ReplayLaunchFunction& launch, aclrtSynchronizeStreamFunc synchronize, aclrtStream stream,
-    const std::function<void()>& beforeReplay, NpubitOutput& analysis, std::string& error,
+    const std::function<aclptiResult()>& beforeReplay, NpubitOutput& analysis, std::string& error,
     aclptiRooflineData* rooflineData = nullptr, std::map<std::uint64_t, NpubitDataType>* simtDtypeByAddr = nullptr)
 {
     NpubitHandleOwner owner;
@@ -755,7 +755,11 @@ aclptiResult CollectPass(
         error = "NPUBIT input restoration failed: status=" + std::to_string(restore);
         return restore;
     }
-    beforeReplay();
+    const auto clean = beforeReplay();
+    if (clean != ACLPTI_SUCCESS) {
+        error = "L2 cleaner failed before NPUBIT replay";
+        return clean;
+    }
     // false selects the original business arguments. npubit embeds trace addresses in
     // the patched ELF; it must NOT use Pipeline's hidden-argument launch convention.
     const auto launchStatus = launch(replay->function, false);
@@ -870,7 +874,7 @@ aclptiResult CollectNpubitOverhead(
 aclptiResult CollectNpubitRoofline(
     const BinarySource& source, const ReplayMemory& memory, const ReplayLaunchFunction& launch,
     aclrtSynchronizeStreamFunc synchronize, aclrtStream stream, std::int32_t deviceId,
-    const std::function<void()>& beforeReplay, aclptiRooflineData& data)
+    const std::function<aclptiResult()>& beforeReplay, aclptiRooflineData& data)
 {
     data.status = ACLPTI_SUCCESS;
     NpubitDevice device;

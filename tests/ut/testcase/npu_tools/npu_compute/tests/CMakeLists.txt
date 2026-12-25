@@ -55,6 +55,8 @@ add_library(acl_pti_unit STATIC
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/api.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/source_counter_collector.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/range_profiler.cpp
+  ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/l2_cleaner.cpp
+  l2_rtc_stub.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/npubit_collector.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/replay_memory.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/replay_runtime.cpp
@@ -131,6 +133,8 @@ add_library(acl_pti_test SHARED
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/api.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/source_counter_collector.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/range_profiler.cpp
+  ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/l2_cleaner.cpp
+  l2_rtc_stub.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/npubit_collector.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/replay_memory.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/profiling/replay_runtime.cpp
@@ -358,7 +362,7 @@ target_link_libraries(acl_pti_callback_api_test PRIVATE acl_prof_api_stub_unit)
 set_target_properties(acl_pti_callback_api_test PROPERTIES ENABLE_EXPORTS YES)
 add_test(NAME npu_compute.callback_api COMMAND acl_pti_callback_api_test)
 
-add_executable(acl_pti_replay_test replay_test.cpp)
+add_executable(acl_pti_replay_test replay_test.cpp l2_rtc_stub.cpp)
 target_include_directories(acl_pti_replay_test PRIVATE "${NPU_COMPUTE_SOURCE_DIR}/src")
 add_test(NAME npu_compute.managed_replay COMMAND acl_pti_replay_test --gtest_filter=Decode/*:NpuComputeManagedReplayExit.*)
 target_link_libraries(acl_pti_replay_test
@@ -367,7 +371,8 @@ target_link_libraries(acl_pti_replay_test
 set_target_properties(acl_pti_replay_test PROPERTIES ENABLE_EXPORTS YES)
 set_target_properties(acl_pti_replay_test PROPERTIES ENABLE_EXPORTS YES)
 add_test(NAME npu_compute.replay COMMAND acl_pti_replay_test --gtest_filter=Modes/NpuComputeReplay.ReplaysAndShortCircuitsFailure/Default)
-foreach(mode IN ITEMS flush_failure partial_flush_failure missing_flush none start_failure)
+foreach(mode IN ITEMS cleaner_launch_failure cleaner_sync_failure cleaner_960dt_failure
+                      device_query_failure unsupported_arch unsupported_960pr zero_cores none start_failure)
   add_test(NAME npu_compute.cache_control_${mode}
     COMMAND acl_pti_replay_test --gtest_filter=Modes/NpuComputeReplay.ReplaysAndShortCircuitsFailure/${mode})
 endforeach()
@@ -397,7 +402,7 @@ add_test(NAME npu_compute.simt_args_array_replay
   COMMAND acl_pti_args_array_replay_test --gtest_filter=Modes/NpuComputeArgsArrayReplay.PreservesArgumentsAcrossReplay/simt
 )
 
-add_executable(acl_pti_shadow_memory_test shadow_memory_test.cpp)
+add_executable(acl_pti_shadow_memory_test shadow_memory_test.cpp l2_rtc_stub.cpp)
 target_link_libraries(acl_pti_shadow_memory_test
   PRIVATE acl_pti_unit ${NPU_COMPUTE_ACLPTI_UNIT_BACKENDS}
 )
@@ -1133,8 +1138,7 @@ foreach(test_name IN LISTS npu_compute_tests)
     set_tests_properties(${test_name} PROPERTIES LABELS "npu_compute_python_wrapper")
   else()
     set_tests_properties(${test_name} PROPERTIES LABELS "npu_compute_ci_host")
-    set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT
-      "LD_LIBRARY_PATH=${NPU_COMPUTE_TEST_LD_LIBRARY_PATH}")
+    set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT "LD_LIBRARY_PATH=${NPU_COMPUTE_TEST_LD_LIBRARY_PATH}")
   endif()
   get_property(test_timeout TEST ${test_name} PROPERTY TIMEOUT)
   if(NOT test_timeout)

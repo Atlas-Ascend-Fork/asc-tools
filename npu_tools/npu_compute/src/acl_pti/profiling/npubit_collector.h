@@ -28,7 +28,7 @@ std::optional<double> RooflineVectorOperations(std::uint32_t bitWidth, std::uint
 aclptiResult CollectNpubitRoofline(
     const BinarySource& source, const ReplayMemory& memory, const ReplayLaunchFunction& launch,
     aclrtSynchronizeStreamFunc synchronize, aclrtStream stream, std::int32_t deviceId,
-    const std::function<void()>& beforeReplay, aclptiRooflineData& data);
+    const std::function<aclptiResult()>& beforeReplay, aclptiRooflineData& data);
 
 struct OverheadReplayResult {
     aclptiResult status;

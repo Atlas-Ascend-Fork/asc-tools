@@ -25,6 +25,7 @@ add_library(acl_pti SHARED
   profiling/api.cpp
   profiling/source_counter_collector.cpp
   profiling/range_profiler.cpp
+  profiling/l2_cleaner.cpp
   profiling/npubit_collector.cpp
   profiling/replay_memory.cpp
   profiling/replay_runtime.cpp

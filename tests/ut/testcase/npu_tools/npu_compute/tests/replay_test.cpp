@@ -11,6 +11,7 @@
 #include "isolated_gtest.h"
 
 #include "aclpti/aclpti.h"
+#include <acl/acl_platform.h>
 #include "acl_pti/initialization.h"
 #include "injection/injection_hook.h"
 #include "injection/runtime_stub_api.h"
@@ -54,23 +55,59 @@ struct ObservedConfig {
 };
 
 std::size_t g_flush_calls = 0;
-bool g_flush_failure = false;
-bool g_partial_flush_failure = false;
-bool g_none = false;
 bool g_start_failure = false;
-bool g_missing_flush = false;
 std::size_t g_restore_calls = 0;
-int RealFlush(void* reserved)
+constexpr std::uint32_t kVectorCoreCount = 72U;
+constexpr std::uint64_t kCleanerWorkspaceBytes = 512ULL * 1024ULL * 1024ULL;
+std::string g_cleaner_mode;
+std::size_t g_cleaner_launches = 0;
+std::uint8_t g_workspace = 0;
+int g_cleaner_function = 0;
+
+aclError LaunchCleaner(void* function, uint32_t blocks, aclrtStream, aclrtLaunchKernelCfg*, void** args)
 {
-    if (reserved != nullptr) {
+    ++g_cleaner_launches;
+    EXPECT_EQ(function, &g_cleaner_function);
+    EXPECT_EQ(blocks, kVectorCoreCount);
+    if (args == nullptr || args[0] == nullptr || args[1] == nullptr) {
+        ADD_FAILURE() << "missing cleaner argument";
         return ACL_ERROR_INVALID_PARAM;
     }
+    EXPECT_EQ(*static_cast<void**>(args[0]), &g_workspace);
+    EXPECT_EQ(*static_cast<std::uint64_t*>(args[1]), kCleanerWorkspaceBytes);
+    return g_cleaner_mode == "cleaner_sync_failure" ? ACL_SUCCESS : ACL_ERROR_RT_FAILURE;
+}
+
+int RealFlush(void*)
+{
     ++g_flush_calls;
-    // The final sampling round restores inputs for five unprofiled warmups too.
-    if (g_restore_calls != g_flush_calls + (g_flush_calls == 5 ? 5U : 0U)) {
+    return ACL_SUCCESS;
+}
+
+aclError CleanerDeviceInfo(uint32_t, aclrtDevAttr attr, int64_t* value)
+{
+    constexpr std::int64_t kAscend960DtArch = 9201;
+    constexpr std::int64_t kAscend960PrArch = 9202;
+    if (value == nullptr || g_cleaner_mode == "device_query_failure") {
+        return ACL_ERROR_RT_FAILURE;
+    }
+    if (attr == ACL_DEV_ATTR_NPU_ARCH) {
+        if (g_cleaner_mode == "unsupported_arch") {
+            *value = DAV_2201;
+        } else if (g_cleaner_mode == "cleaner_960dt_failure") {
+            *value = kAscend960DtArch;
+        } else if (g_cleaner_mode == "unsupported_960pr") {
+            *value = kAscend960PrArch;
+        } else {
+            *value = DAV_3510;
+        }
+        return ACL_SUCCESS;
+    }
+    if (attr != ACL_DEV_ATTR_VECTOR_CORE_NUM) {
         return ACL_ERROR_INVALID_PARAM;
     }
-    return g_flush_failure || (g_partial_flush_failure && g_flush_calls % 2 == 1) ? ACL_ERROR_RT_FAILURE : ACL_SUCCESS;
+    *value = g_cleaner_mode == "zero_cores" ? 0U : kVectorCoreCount;
+    return ACL_SUCCESS;
 }
 
 std::size_t g_malloc_calls = 0;
@@ -101,14 +138,25 @@ std::vector<void*> g_unloaded_binaries;
 int g_binary_tokens[8];
 int g_function_tokens[8];
 
-int RealBinaryLoad(const void*, std::size_t, const aclrtBinaryLoadOptions*, aclrtBinHandle* binary)
+int RealBinaryLoad(const void* image, std::size_t size, const aclrtBinaryLoadOptions*, aclrtBinHandle* binary)
 {
+    if (image == nullptr || binary == nullptr || g_binary_loads >= std::size(g_binary_tokens)) {
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    if (size == sizeof("--npu-arch=dav-3510")) {
+        const char* target = g_cleaner_mode == "cleaner_960dt_failure" ? "--npu-arch=dav-9201" : "--npu-arch=dav-3510";
+        EXPECT_EQ(std::memcmp(image, target, size), 0);
+    }
     *binary = &g_binary_tokens[g_binary_loads++];
     return ACL_SUCCESS;
 }
 
 int RealBinaryFunction(aclrtBinHandle binary, const char* name, aclrtFuncHandle* function)
 {
+    if (std::strcmp(name, "L2CacheClean") == 0) {
+        *function = &g_cleaner_function;
+        return ACL_SUCCESS;
+    }
     if (std::strcmp(name, "sample") != 0) {
         return ACL_ERROR_INVALID_PARAM;
     }
@@ -137,14 +185,16 @@ MsprofRawDataCallback g_registered_callback = nullptr;
 int RealMalloc(void** pointer, std::size_t size, aclrtMemMallocPolicy)
 {
     ++g_malloc_calls;
-    *pointer = std::malloc(size);
+    *pointer = size == kCleanerWorkspaceBytes ? static_cast<void*>(&g_workspace) : std::malloc(size);
     return *pointer == nullptr ? -1 : 0;
 }
 
 int RealFree(void* pointer)
 {
     ++g_free_calls;
-    std::free(pointer);
+    if (pointer != &g_workspace) {
+        std::free(pointer);
+    }
     return 0;
 }
 
@@ -266,7 +316,7 @@ int RealLaunchWithHostArgs(
 int RealSynchronize(void*)
 {
     ++g_sync_calls;
-    return 0;
+    return g_cleaner_mode == "cleaner_sync_failure" && g_cleaner_launches != 0 ? ACL_ERROR_RT_FAILURE : ACL_SUCCESS;
 }
 
 int RealSetDevice(std::int32_t deviceId)
@@ -326,7 +376,7 @@ int ProfilerStart(uint32_t, const void* config, uint32_t length)
     if (g_start_failure) {
         return -1;
     }
-    if (!g_none && !g_missing_flush && g_flush_calls != g_start_calls) {
+    if (g_flush_calls != 0) {
         return -1;
     }
     if (config == nullptr || length != sizeof(MsprofConfig)) {
@@ -488,11 +538,16 @@ TEST_P(NpuComputeReplay, ReplaysAndShortCircuitsFailure)
     g_host_placeholders = mode == "host_placeholders";
     g_extended_host_args = mode == "host_tail" || g_host_placeholders;
     const bool useSymbol = mode == "symbol";
-    g_flush_failure = mode == "flush_failure";
-    g_partial_flush_failure = mode == "partial_flush_failure";
     g_start_failure = mode == "start_failure";
-    g_none = mode == "none";
-    g_missing_flush = mode == "missing_flush";
+    const bool prepareFailure = mode == "device_query_failure" || mode == "unsupported_arch" ||
+                                mode == "unsupported_960pr" || mode == "zero_cores";
+    const bool executionFailure =
+        mode == "cleaner_launch_failure" || mode == "cleaner_sync_failure" || mode == "cleaner_960dt_failure";
+    if (prepareFailure || executionFailure) {
+        g_cleaner_mode = mode;
+        ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtLaunchKernelWithArgsArray", &LaunchCleaner), 0);
+        ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtGetDeviceInfo", &CleanerDeviceInfo), 0);
+    }
     if (useDebugLog) {
         ASSERT_TRUE(setenv("NPU_COMPUTE_DEBUG", "1", 1) == 0);
     } else {
@@ -501,9 +556,6 @@ TEST_P(NpuComputeReplay, ReplaysAndShortCircuitsFailure)
     const aclptiBlockResultMode blockResult = useShrinkBlock ? ACLPTI_BLOCK_RESULT_SHRINK : ACLPTI_BLOCK_RESULT_ALL;
     const std::uint32_t expectedBlockMode = useShrinkBlock ? PROF_COMPUTE_BLOCK_SHRINK : PROF_COMPUTE_ALL_BLOCK;
     ASSERT_TRUE(RuntimeStubSetOriginFunction("aclrtDeviceL2CacheFlush", &RealFlush) == 0);
-    if (g_missing_flush) {
-        ASSERT_TRUE(RuntimeStubClearOrigin("aclrtDeviceL2CacheFlush") == 0);
-    }
     ASSERT_TRUE(RuntimeStubSetOriginFunction("aclrtMalloc", &RealMalloc) == 0);
     ASSERT_TRUE(RuntimeStubSetOriginFunction("aclrtMallocAlign32", &RealMalloc) == 0);
     ASSERT_TRUE(RuntimeStubSetOriginFunction("aclrtFree", &RealFree) == 0);
@@ -564,7 +616,7 @@ TEST_P(NpuComputeReplay, ReplaysAndShortCircuitsFailure)
     auto invalidCacheConfig = config;
     invalidCacheConfig.cacheControl = kInvalidCacheControl;
     ASSERT_TRUE(aclptiRangeProfilerSetConfig(&invalidCacheConfig) == ACLPTI_ERROR_INVALID_PARAMETER);
-    if (!g_none) {
+    if (prepareFailure || executionFailure) {
         config.cacheControl = ACLPTI_CACHE_CONTROL_ALL;
     }
     ASSERT_TRUE(aclptiRangeProfilerSetConfig(&config) == ACLPTI_SUCCESS);
@@ -635,10 +687,50 @@ TEST_P(NpuComputeReplay, ReplaysAndShortCircuitsFailure)
     g_extended_host_args = false;
     g_host_placeholders = false;
     g_empty_host_placeholders = nullptr;
-    ASSERT_TRUE(profilingLog.find("[INFO] cache-control") == std::string::npos);
+    ASSERT_EQ(g_flush_calls, 0U);
+    if (executionFailure) {
+        ASSERT_EQ(firstLaunchStatus, ACL_ERROR_INTERNAL_ERROR);
+        EXPECT_EQ(g_cleaner_launches, 1U);
+        EXPECT_EQ(g_start_calls, 0U);
+        EXPECT_EQ(g_launch_calls, 1U);
+        EXPECT_EQ(g_sync_calls, 2U);
+        EXPECT_NE(profilingLog.find("stopping collection"), std::string::npos) << profilingLog;
+        EXPECT_EQ(
+            profilingLog.find("retaining L2 device resources") != std::string::npos, mode == "cleaner_sync_failure");
+        ASSERT_EQ(aclrtFree(allocation), ACL_SUCCESS);
+        return;
+    }
+    if (prepareFailure) {
+        ASSERT_EQ(firstLaunchStatus, ACL_ERROR_PROFILING_FAILURE);
+        EXPECT_EQ(*args.value, 6U);
+        EXPECT_EQ(g_cleaner_launches, 0U);
+        EXPECT_EQ(g_restore_calls, 0U);
+        EXPECT_EQ(g_start_calls, 0U);
+        EXPECT_EQ(g_stop_calls, 0U);
+        EXPECT_EQ(g_launch_calls, 1U);
+        EXPECT_NE(profilingLog.find("L2 cleaner preparation failed"), std::string::npos) << profilingLog;
+        EXPECT_NE(profilingLog.find("stopping collection"), std::string::npos);
+        const char* reason = mode == "device_query_failure" ? "ACL_DEV_ATTR_NPU_ARCH" :
+                             mode == "zero_cores"           ? "invalid vector core count" :
+                                                              "unsupported NPU arch";
+        EXPECT_NE(profilingLog.find(reason), std::string::npos);
+        if (mode == "unsupported_960pr") {
+            EXPECT_NE(profilingLog.find("unsupported NPU arch=9202"), std::string::npos);
+        }
+        ASSERT_EQ(aclrtLaunchKernel(namedFunction, 1, &args, sizeof(args), nullptr), ACL_ERROR_PROFILING_FAILURE);
+        EXPECT_EQ(g_launch_calls, 2U);
+        EXPECT_EQ(g_sync_calls, 1U);
+        EXPECT_EQ(*args.value, 7U);
+        EXPECT_EQ(g_restore_calls, 0U);
+        EXPECT_EQ(g_start_calls, 0U);
+        EXPECT_EQ(g_flush_calls, 0U);
+        ASSERT_EQ(aclrtFree(allocation), ACL_SUCCESS);
+        return;
+    }
+    ASSERT_EQ(profilingLog.find("L2 cleaner"), std::string::npos);
     if (g_start_failure) {
         ASSERT_TRUE(firstLaunchStatus != ACL_SUCCESS);
-        ASSERT_TRUE(g_flush_calls == 1 && g_start_calls == 1 && g_launch_calls == 1 && g_stop_calls == 0);
+        ASSERT_TRUE(g_start_calls == 1 && g_launch_calls == 1 && g_stop_calls == 0);
         ASSERT_TRUE(profilingLog.find("cache-control") == std::string::npos);
         ASSERT_TRUE(aclrtFree(allocation) == ACL_SUCCESS);
         return;
@@ -646,19 +738,6 @@ TEST_P(NpuComputeReplay, ReplaysAndShortCircuitsFailure)
     ASSERT_TRUE(firstLaunchStatus == ACL_SUCCESS);
     ASSERT_TRUE(g_parameter_query_calls == 0);
     ASSERT_TRUE(g_instrumented_launch_calls == 7);
-    ASSERT_TRUE(g_flush_calls == (g_none || g_missing_flush ? 0U : 5U));
-    if (g_none) {
-        ASSERT_TRUE(profilingLog.find("cache-control") == std::string::npos);
-    } else if (g_missing_flush) {
-        ASSERT_TRUE(profilingLog.find("cache-control") == std::string::npos);
-    } else {
-        ASSERT_TRUE(
-            (profilingLog.find("[WARNING] cache-control=all") != std::string::npos) ==
-            (g_flush_failure || g_partial_flush_failure));
-        if (g_flush_failure || g_partial_flush_failure) {
-            ASSERT_TRUE(profilingLog.find("L2 flush failed; continue profiling") != std::string::npos);
-        }
-    }
     ASSERT_TRUE(g_start_calls == 5);
     ASSERT_TRUE(g_stop_calls == 5);
     ASSERT_TRUE(g_start_data_type == 8);
@@ -777,7 +856,8 @@ INSTANTIATE_TEST_SUITE_P(
     Modes, NpuComputeReplay,
     testing::Values(
         "Default", "symbol", "debug", "shrink", "host", "host_tail", "host_placeholders", "host_empty_placeholders",
-        "flush_failure", "partial_flush_failure", "missing_flush", "none", "start_failure", "visible_devices"),
+        "device_query_failure", "unsupported_arch", "zero_cores", "cleaner_launch_failure", "cleaner_sync_failure",
+        "cleaner_960dt_failure", "unsupported_960pr", "none", "start_failure", "visible_devices"),
     [](const testing::TestParamInfo<std::string>& info) { return info.param; });
 
 class NpuComputeManagedReplay : public testing::TestWithParam<bool> {};
@@ -790,7 +870,6 @@ TEST_P(NpuComputeManagedReplay, DrainsEachRoundAndMergesOnlySuccessfulPmu)
     ManagedReplayProbe probe;
     probe.failSecond = GetParam();
     g_managed_replay = &probe;
-    g_none = true;
     ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtSynchronizeStream", &RealSynchronize), ACL_SUCCESS);
     g_current_device = 0;
     ASSERT_EQ(

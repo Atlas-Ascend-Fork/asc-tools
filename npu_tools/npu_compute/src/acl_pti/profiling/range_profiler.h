@@ -103,6 +103,7 @@ private:
         const data::ReplayResult& replayResult, aclptiResult releaseStatus) const;
 
     struct ReplayInvocation;
+    aclptiResult ReplayRounds(const ReplayInvocation& invocation, const std::vector<ReplayRound>& rounds);
     aclptiResult ReplaySourceCounter(const ReplayInvocation& invocation, std::size_t firstRound);
     aclptiResult ReplayRoofline(const ReplayInvocation& invocation, std::size_t firstRound);
     aclptiResult ReplaySimtWarp(const ReplayInvocation& invocation);
