@@ -128,15 +128,15 @@ TEST(SummaryMetrics, SelectedOverheadWithoutCaptureWritesOneDegradedRowAndNoCsv)
     EXPECT_TRUE(degraded);
     EXPECT_EQ(sink.names, std::vector<std::string>{"summary.jsonl"});
     const auto& summary = sink.content;
-    const std::string overhead = "{\"category\":\"OpOverhead\",\"Task Start\":\"NA\",\"Block Start\":\"NA\","
-                                 "\"Kernel Start\":\"NA\",\"First Instr Start\":\"NA\"}\n";
+    const std::string overhead = "{\"category\":\"OpOverhead\",\"Task Start(ns)\":\"NA\",\"Block Start(ns)\":\"NA\","
+                                 "\"Kernel Start(ns)\":\"NA\",\"MTE2/VF_SIMT Start(ns)\":\"NA\"}\n";
     EXPECT_EQ(summary.find(overhead), 0U);
     EXPECT_EQ(summary.find("OpOverhead", overhead.size()), std::string::npos);
     EXPECT_NE(summary.find("\"category\":\"PerformanceHints\""), std::string::npos);
     EXPECT_NE(summary.find("\"category\":\"OpInfoSummary\""), std::string::npos);
 }
 
-TEST(SummaryMetrics, OverheadTimestampsKeepUnsignedPrecisionAndRespectPerReportSelection)
+TEST(SummaryMetrics, OverheadUsesRelativeNanosecondsAndRespectsPerReportSelection)
 {
     constexpr uint64_t taskStart = 9223372036854775809ULL;
     constexpr uint64_t replayId = 3;
@@ -159,15 +159,26 @@ TEST(SummaryMetrics, OverheadTimestampsKeepUnsignedPrecisionAndRespectPerReportS
     result.overheadData->replayId = replayId;
     result.overheadData->deviceId = deviceId;
     result.overheadData->records = {{0, 2, taskStart + 20, taskStart + 30}};
-    const auto summary = Render(result, {}, {"OverheadStat"});
+    ReportConfig config;
+    config.syscntFrequencyHz = 400'000'000.0;
+    const auto summary = Render(result, {}, {"OverheadStat"}, config);
     ASSERT_EQ(summary.records.size(), 3U);
     const auto& overhead = summary.records.front();
     EXPECT_EQ(overhead.size(), 5U);
     EXPECT_EQ(overhead.at("category").as_string(), "OpOverhead");
-    EXPECT_EQ(overhead.at("Task Start").as_uint64(), taskStart);
-    EXPECT_EQ(overhead.at("Block Start").as_uint64(), taskStart + 10);
-    EXPECT_EQ(overhead.at("Kernel Start").as_uint64(), taskStart + 20);
-    EXPECT_EQ(overhead.at("First Instr Start").as_uint64(), taskStart + 30);
+    EXPECT_EQ(overhead.at("Task Start(ns)").as_int64(), 0);
+    EXPECT_EQ(overhead.at("Block Start(ns)").as_int64(), 25);
+    EXPECT_EQ(overhead.at("Kernel Start(ns)").as_int64(), 50);
+    EXPECT_EQ(overhead.at("MTE2/VF_SIMT Start(ns)").as_int64(), 75);
+    const auto unavailable = Render(result, {}, {"OverheadStat"}).records.front();
+    EXPECT_EQ(unavailable.at("Task Start(ns)").as_int64(), 0);
+    EXPECT_EQ(unavailable.at("Block Start(ns)").as_string(), "NA");
+    EXPECT_EQ(unavailable.at("Kernel Start(ns)").as_string(), "NA");
+    EXPECT_EQ(unavailable.at("MTE2/VF_SIMT Start(ns)").as_string(), "NA");
+    replay.taskLogs.erase(replay.taskLogs.begin());
+    const auto missingStart = Render(result, {}, {"OverheadStat"}, config).records.front();
+    EXPECT_EQ(missingStart.at("Task Start(ns)").as_string(), "NA");
+    EXPECT_EQ(missingStart.at("Block Start(ns)").as_string(), "NA");
     EXPECT_EQ(Render(result, {}, {"Memory"}).text.find("OpOverhead"), std::string::npos);
 }
 

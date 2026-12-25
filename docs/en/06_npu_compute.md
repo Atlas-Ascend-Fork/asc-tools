@@ -314,7 +314,7 @@ A report can contain the following files:
 
 `summary.jsonl` stores Roofline data in a record whose `category` is `Roofline`. For field definitions and plotting formulas, see [Roofline data](appendix/npu_compute_performance_data/summary_jsonl.md#roofline).
 
-`OverheadStat` adds one instrumented replay for each selected kernel invocation. The default `basic` set includes this Section. To collect it alone, run `npu-compute --section OverheadStat ./app`. Each summary contains one `OpOverhead` record. For field definitions and time units, see [Kernel launch overhead](appendix/npu_compute_performance_data/summary_jsonl.md#opoverhead).
+`OverheadStat` adds one instrumented replay for each selected kernel invocation. The default `basic` set includes this Section. To collect it alone, run `npu-compute --section OverheadStat ./app`. Each summary contains one `OpOverhead` record with times in nanoseconds relative to the start of task scheduling. For field definitions and time units, see [Kernel launch overhead](appendix/npu_compute_performance_data/summary_jsonl.md#opoverhead).
 
 `NA` in a CSV means that no valid value was collected for that metric; other metrics remain available.
 ### Unpacking a Report
@@ -397,6 +397,7 @@ Each collection command profiles one Kernel in one process. The target program m
 <a name="collecting-a-simt-warp-timeline"></a>
 
 - The `Occupancy` Section collects the SIMT Warp activity timeline. If the tool confirms that the operator has no SIMT instructions, it skips Warp collection and can exit successfully even when this is the only Section selected. If the operator may contain SIMT instructions and the tool obtains no valid Warp records, collection fails when this is the only Section selected. With other Sections selected, the tool reports that the Warp report is missing and retains the other successful results.
+- `OverheadStat` measurements of kernel launch overhead are inaccurate for SIMT-only kernels.
 - The `Pipeline` and `PmSampling` Sections share a hardware resource constraint. On the same device, at most one process can collect either Section at a time. When multiple processes collect either Section concurrently, one process normally produces output and the others may fail. `PmSampling` collection may also produce incomplete samples.
 - Due to current limitations, some pipeline data may be lost when collecting the `Pipeline` Section. Check the logs for related errors.
 - The `PmSampling` Section helps analyze stalls in SIMT instructions during operator execution. Hardware sampling is periodic. If the SIMT code in an operator runs for too short a time, it may finish between sampling instants, leaving no valid samples and an empty `PcSampling` table. The tool retains successful results from other Sections.

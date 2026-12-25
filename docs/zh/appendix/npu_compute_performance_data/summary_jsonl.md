@@ -101,20 +101,20 @@ CSV和JSONL中的命中率、缺失率和带宽使用率按无量纲比值输出
 
 | 字段 | 含义 |
 | :--- | :--- |
-| `Task Start` | STARS 开始调度目标任务的时点。 |
-| `Block Start` | 选中 Block 对应的 AI Core 开始初始化的时点。 |
-| `Kernel Start` | 选中 Block 对应的子核取回首条指令的时点。 |
-| `First Instr Start` | 同一子核开始执行首条 MTE2 或 VF SIMT 指令的时点。 |
+| `Task Start(ns)` | STARS 开始调度任务的时点，作为时间零点，值为 0。 |
+| `Block Start(ns)` | 从开始调度到选中 Block 对应的 AI Core 开始初始化的时间。 |
+| `Kernel Start(ns)` | 从开始调度到选中 Block 对应的子核取回首条指令的时间。 |
+| `MTE2/VF_SIMT Start(ns)` | 从开始调度到同一子核开始执行首条 MTE2 或 VF SIMT 指令的时间，即头开销。 |
 
-有效值以十进制无符号 JSON 整数保存，单位为设备系统计数器的原始 tick。使用支持无损读取 64 位整数的解析器。计算头开销时，先用 `First Instr Start` 减去 `Task Start`，再按该设备的系统计数器频率换算。
+工具按 Block 开始初始化、取回首条指令、开始执行目标指令的顺序比较有效候选，前一项相同时比较下一项，选择最早的一组。各字段均以任务开始调度为基准，按设备系统计数器频率换算为纳秒，四舍五入到整数。
 
-工具按 `Block Start`、`Kernel Start`、`First Instr Start` 的顺序比较有效候选，选取时点最早的一组。无有效候选时保留可信的 `Task Start` 和最早可信的 `Block Start`，其余字段写为字符串 `"NA"`。
+无法确定任务开始时间时，四个字段均为 `"NA"`。缺少计数器频率时，仅保留时间零点。没有完整匹配时，保留可确定的任务开始时间和最早的有效 Block 开始时间，其余字段为 `"NA"`。纯 SIMT 场景下，头开销采集结果不准确。
 
 ```json
-{"category":"OpOverhead","Task Start":100,"Block Start":115,"Kernel Start":125,"First Instr Start":155}
+{"category":"OpOverhead","Task Start(ns)":0,"Block Start(ns)":15,"Kernel Start(ns)":25,"MTE2/VF_SIMT Start(ns)":55}
 ```
 
-本例中，核函数的头开销为 `155 - 100 = 55` 个 tick。
+本例中，核函数的头开销为 55 ns。
 
 ## OpInfoSummary字段
 

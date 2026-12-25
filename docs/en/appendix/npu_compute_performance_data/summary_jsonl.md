@@ -97,20 +97,20 @@ With `OverheadStat` enabled, the tool writes one `OpOverhead` record to `summary
 
 | Field | Meaning |
 | :--- | :--- |
-| `Task Start` | When STARS starts scheduling the task. |
-| `Block Start` | When the AI Core for the selected block begins initialization. |
-| `Kernel Start` | When the selected subcore fetches its first instruction. |
-| `First Instr Start` | When the same subcore starts executing the first MTE2 or VF SIMT instruction identified by instrumentation during that launch. |
+| `Task Start(ns)` | The time when STARS starts scheduling the task. This is the reference point and has a value of 0. |
+| `Block Start(ns)` | Time from the start of scheduling until the AI Core for the selected block begins initialization. |
+| `Kernel Start(ns)` | Time from the start of scheduling until the selected subcore fetches its first instruction. |
+| `MTE2/VF_SIMT Start(ns)` | Time from the start of scheduling until the same subcore starts executing its first MTE2 or VF SIMT instruction. This value is the kernel launch overhead. |
 
-Valid timestamps are unsigned decimal JSON integers in raw ticks of the device system counter. Use a parser that preserves 64-bit integers exactly. To calculate kernel launch overhead in seconds, subtract `Task Start` from `First Instr Start`, then divide the difference by the device system counter frequency in Hz.
+The tool selects the earliest valid block initialization time, breaking ties by instruction fetch time and then by target instruction execution time. It converts each offset from the start of scheduling to nanoseconds using the device system counter frequency and rounds to the nearest integer.
 
-The tool selects the valid candidate with the earliest `Block Start`. It breaks ties by choosing the earliest `Kernel Start`, then the earliest `First Instr Start`. If no candidate is valid, the tool keeps the valid `Task Start` and the earliest valid `Block Start` when available and writes the string `"NA"` for all remaining timestamps.
+If the task start is unknown, all four fields are `"NA"`. If the counter frequency is unavailable, only the reference point is retained. Without a complete match, the tool retains the task start and earliest valid block start when available and writes `"NA"` for the other fields. Measurements are inaccurate for SIMT-only kernels.
 
 ```json
-{"category":"OpOverhead","Task Start":100,"Block Start":115,"Kernel Start":125,"First Instr Start":155}
+{"category":"OpOverhead","Task Start(ns)":0,"Block Start(ns)":15,"Kernel Start(ns)":25,"MTE2/VF_SIMT Start(ns)":55}
 ```
 
-In this example, the kernel launch overhead is `155 - 100 = 55` ticks.
+In this example, the kernel launch overhead is 55 ns.
 
 ## OpInfoSummary fields
 

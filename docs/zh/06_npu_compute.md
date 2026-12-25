@@ -322,7 +322,7 @@ npu-compute: directory= <parent-directory>/report_<timestamp-ms>_<8-lowercase-he
 
 `Roofline`数据保存在`summary.jsonl`中`category`为`Roofline`的记录里。字段含义和绘图方法见[Roofline数据说明](appendix/npu_compute_performance_data/summary_jsonl.md#roofline)。
 
-`OverheadStat`为每次选中的业务核函数调用增加一次插桩重放。可用 `npu-compute --section OverheadStat ./app` 单独采集。默认集合`basic`已包含该项。每份摘要包含一条`OpOverhead`记录，字段与时间单位见[头开销数据说明](appendix/npu_compute_performance_data/summary_jsonl.md#opoverhead)。
+`OverheadStat`为每次选中的业务核函数调用增加一次插桩重放。可用 `npu-compute --section OverheadStat ./app` 单独采集。默认集合`basic`已包含该项。每份摘要包含一条 `OpOverhead` 记录，各时点均以任务开始调度为零点，单位为纳秒。详情见[头开销数据说明](appendix/npu_compute_performance_data/summary_jsonl.md#opoverhead)。
 
 CSV中的`NA`表示该项指标未采集到有效值，其他指标仍可正常查看。
 ### 报告解包
@@ -405,6 +405,7 @@ npu-compute --import ./reports/profile.npu-rep --export ./restored
 <a name="采集simt-warp时间线"></a>
 
 - `Occupancy` Section用于采集SIMT Warp活动时间线。确认算子不含SIMT指令时，工具正常跳过Warp采集，单独选择该Section也可成功退出。如果算子可能包含SIMT指令但未获得有效Warp记录，单独采集该Section会失败。与其他Section同采时，工具提示Warp报告缺失并保留其他成功结果。
+- 纯 SIMT 核函数的 `OverheadStat` 头开销采集结果不准确。
 - `Pipeline` 和 `PmSampling` Section 受同一硬件资源限制。同一NPU上，同一时刻最多一个进程可以采集这两个Section中的任意一个。多个进程并发采集时，通常只有一个进程能正常输出，其余进程可能采集失败；`PmSampling` 还可能出现采样数据缺失。
 - 受当前采集能力限制，采集`Pipeline` Section时可能丢失部分流水数据，相关错误信息可在日志中查看。
 - `PmSampling` Section用于分析SIMT指令的阻塞情况。硬件按周期采样，SIMT代码执行时间过短时可能错过采样时刻，导致`PcSampling`表为空。工具仍会保留其他Section的成功结果。

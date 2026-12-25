@@ -85,7 +85,6 @@ private:
     std::size_t enabled_hardware_callback_count_ = 0;
     bool csv_device_info_loaded_ = false;
     KernelMetadata report_metadata_;
-    double syscnt_frequency_hz_ = 0.0;
     bool pm_sampling_enabled_ = false;
     std::uint64_t pm_sampling_completed_ = 0;
     std::uint64_t pm_sampling_failures_ = 0;

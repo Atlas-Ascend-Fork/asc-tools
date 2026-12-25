@@ -315,10 +315,24 @@ bool Roofline(
     return complete;
 }
 
-void WriteOverheadTimestamp(std::ostream& output, const std::optional<uint64_t>& ticks)
+std::optional<uint64_t> RelativeNanoseconds(
+    std::optional<uint64_t> timestamp, std::optional<uint64_t> origin, double frequencyHz)
 {
-    if (ticks) {
-        output << *ticks;
+    if (!timestamp || !origin || *timestamp < *origin || !std::isfinite(frequencyHz) || frequencyHz <= 0) {
+        return std::nullopt;
+    }
+    constexpr long double nsPerSecond = 1'000'000'000.0L;
+    const auto ns = std::round(static_cast<long double>(*timestamp - *origin) * nsPerSecond / frequencyHz);
+    if (ns >= 0x1p64L) {
+        return std::nullopt;
+    }
+    return static_cast<uint64_t>(ns);
+}
+
+void WriteOverheadTimestamp(std::ostream& output, std::optional<uint64_t> ns)
+{
+    if (ns) {
+        output << *ns;
     } else {
         output << "\"NA\"";
     }
@@ -364,21 +378,29 @@ void LogOverheadSummary(const aclptiProfilingDataResult& result, const OverheadS
     }
 }
 
-void WriteOverheadSummary(std::ostream& output, const aclptiProfilingDataResult& result, bool* degraded)
+void WriteOverheadSummary(
+    std::ostream& output, const aclptiProfilingDataResult& result, double frequencyHz, bool* degraded)
 {
-    const auto summary = BuildOverheadSummary(result);
+    auto summary = BuildOverheadSummary(result);
+    const auto block = RelativeNanoseconds(summary.blockStart, summary.taskStart, frequencyHz);
+    const auto kernel = RelativeNanoseconds(summary.kernelStart, summary.taskStart, frequencyHz);
+    const auto instruction = RelativeNanoseconds(summary.firstInstrStart, summary.taskStart, frequencyHz);
+    if (!summary.degraded && (!block || !kernel || !instruction)) {
+        summary.degraded = true;
+        summary.diagnostics.reason = "Cannot convert overhead timestamps to relative nanoseconds";
+    }
     if (summary.degraded && degraded != nullptr) {
         *degraded = true;
     }
     LogOverheadSummary(result, summary);
-    output << "{\"category\":\"OpOverhead\",\"Task Start\":";
-    WriteOverheadTimestamp(output, summary.taskStart);
-    output << ",\"Block Start\":";
-    WriteOverheadTimestamp(output, summary.blockStart);
-    output << ",\"Kernel Start\":";
-    WriteOverheadTimestamp(output, summary.kernelStart);
-    output << ",\"First Instr Start\":";
-    WriteOverheadTimestamp(output, summary.firstInstrStart);
+    output << "{\"category\":\"OpOverhead\",\"Task Start(ns)\":";
+    WriteOverheadTimestamp(output, summary.taskStart ? std::optional<uint64_t>(0) : std::nullopt);
+    output << ",\"Block Start(ns)\":";
+    WriteOverheadTimestamp(output, block);
+    output << ",\"Kernel Start(ns)\":";
+    WriteOverheadTimestamp(output, kernel);
+    output << ",\"MTE2/VF_SIMT Start(ns)\":";
+    WriteOverheadTimestamp(output, instruction);
     output << "}\n";
 }
 
@@ -429,7 +451,7 @@ aclptiResult WriteSelectedSummary(
             continue;
         }
         if (section == "OverheadStat") {
-            WriteOverheadSummary(output, result, degraded);
+            WriteOverheadSummary(output, result, config.syscntFrequencyHz, degraded);
             continue;
         }
         if (section == "Roofline") {

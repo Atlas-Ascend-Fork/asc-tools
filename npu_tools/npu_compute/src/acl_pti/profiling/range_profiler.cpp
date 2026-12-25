@@ -912,7 +912,8 @@ aclptiResult RangeProfiler::ReplayOverheadRound(
     overhead.status = ACLPTI_ERROR_PROFILING_FAILED;
     std::string error;
     aclptiResult restoreStatus = ACLPTI_SUCCESS;
-    const OverheadReplay replay = [&](aclrtFuncHandle function) -> OverheadReplayResult {
+    const OverheadReplay replay = [this, &invocation, &replayRound, round, &config,
+                                   &restoreStatus](aclrtFuncHandle function) -> OverheadReplayResult {
         restoreStatus = RestoreReplayInputs(invocation, round);
         if (restoreStatus != ACLPTI_SUCCESS) {
             return {restoreStatus, true};

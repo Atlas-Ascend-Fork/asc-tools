@@ -1125,7 +1125,7 @@ aclptiResult NpuComputeRuntime::ProcessPipelineReplay(
 aclptiResult NpuComputeRuntime::ProcessPipelineData(const aclptiProfilingDataResult& result, const ReportConfig& config)
 {
     const BiuClockConfig clocks{
-        syscnt_frequency_hz_, config.aicFrequencyMhz * HZ_PER_MHZ, config.aivFrequencyMhz * HZ_PER_MHZ,
+        config.syscntFrequencyHz, config.aicFrequencyMhz * HZ_PER_MHZ, config.aivFrequencyMhz * HZ_PER_MHZ,
         "halGetDeviceInfo device oscillator and device AI-core frequencies"};
     if (!std::isfinite(clocks.aicFrequencyHz) || !std::isfinite(clocks.aivFrequencyHz)) {
         return ACLPTI_ERROR_INVALID_PARAMETER;
@@ -1345,9 +1345,12 @@ void NpuComputeRuntime::CaptureReportEnvironment()
         LoadCsvDeviceInfo(&csv_config_, reportDevice);
         report_metadata_ = CollectReportMetadata(reportDevice);
         int32_t logicDeviceId = -1;
-        if (pipeline_enabled_ && device >= 0 && ResolveLogicDeviceId(device, logicDeviceId) == ACL_SUCCESS) {
+        const auto& sections = section_config_.Sections();
+        const bool overhead = std::find(sections.begin(), sections.end(), "OverheadStat") != sections.end();
+        if ((pipeline_enabled_ || overhead) && device >= 0 &&
+            ResolveLogicDeviceId(device, logicDeviceId) == ACL_SUCCESS) {
             DynamicHardwareDeviceApi api(false);
-            (void)api.GetSyscntFrequencyHz(logicDeviceId, &syscnt_frequency_hz_);
+            (void)api.GetSyscntFrequencyHz(logicDeviceId, &csv_config_.syscntFrequencyHz);
         }
         csv_device_info_loaded_ = true;
     }
