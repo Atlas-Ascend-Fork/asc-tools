@@ -16,6 +16,7 @@
 #include <link.h>
 #include <string.h>
 #include "securec.h"
+#include "dlog_pub.h"
 #include "acl/acl.h"
 #include "acl/acl_prof.h"
 #include "stub_def.h"
@@ -160,7 +161,7 @@ aclError aclrtMalloc(void** devPtr, size_t size, aclrtMemMallocPolicy policy)
 {
     (void)policy;
     if (size == 0 || devPtr == nullptr) {
-        printf("[ERROR] The parameter is invalid.\n");
+        dlog_error(static_cast<int32_t>(ASCENDCKERNEL), "The parameter is invalid.\n");
         return ACL_ERROR_INVALID_PARAM;
     }
     *devPtr = AscendC::GmAlloc(size);
@@ -170,7 +171,7 @@ aclError aclrtMalloc(void** devPtr, size_t size, aclrtMemMallocPolicy policy)
 aclError aclrtFree(void* devPtr)
 {
     if (devPtr == nullptr) {
-        printf("[ERROR] The parameter is invalid.\n");
+        dlog_error(static_cast<int32_t>(ASCENDCKERNEL), "The parameter is invalid.\n");
         return ACL_ERROR_INVALID_PARAM;
     }
     AscendC::GmFree(devPtr);
@@ -180,7 +181,7 @@ aclError aclrtFree(void* devPtr)
 aclError aclrtMallocHost(void** hostPtr, size_t size)
 {
     if (size == 0 || hostPtr == nullptr) {
-        printf("[ERROR] The parameter is invalid.\n");
+        dlog_error(static_cast<int32_t>(ASCENDCKERNEL), "The parameter is invalid.\n");
         return ACL_ERROR_INVALID_PARAM;
     }
     *hostPtr = AscendC::GmAlloc(size);
@@ -190,7 +191,7 @@ aclError aclrtMallocHost(void** hostPtr, size_t size)
 aclError aclrtFreeHost(void* hostPtr)
 {
     if (hostPtr == nullptr) {
-        printf("[ERROR] The parameter is invalid.\n");
+        dlog_error(static_cast<int32_t>(ASCENDCKERNEL), "The parameter is invalid.\n");
         return ACL_ERROR_INVALID_PARAM;
     }
     AscendC::GmFree(hostPtr);
@@ -200,11 +201,13 @@ aclError aclrtFreeHost(void* hostPtr)
 aclError aclrtMemset(void* devPtr, size_t maxCount, int32_t value, size_t count)
 {
     if (devPtr == nullptr) {
-        printf("[ERROR] The parameter is invalid.\n");
+        dlog_error(static_cast<int32_t>(ASCENDCKERNEL), "The parameter is invalid.\n");
         return ACL_ERROR_INVALID_PARAM;
     }
     if (count > maxCount) {
-        printf("[ERROR] aclrtMemset: count %zu is outside the valid range [0, %zu] (maxCount).\n", count, maxCount);
+        dlog_error(
+            static_cast<int32_t>(ASCENDCKERNEL),
+            "aclrtMemset: count %zu is outside the valid range [0, %zu] (maxCount).\n", count, maxCount);
     }
     auto ret = memset_s(devPtr, maxCount, value, count);
     if (ret != EOK) {
@@ -223,7 +226,7 @@ aclError aclrtMemcpy(void* dst, size_t destMax, const void* src, size_t count, a
 {
     (void)kind;
     if (dst == nullptr || src == nullptr) {
-        printf("[ERROR] The parameter is invalid.\n");
+        dlog_error(static_cast<int32_t>(ASCENDCKERNEL), "The parameter is invalid.\n");
         return ACL_ERROR_INVALID_PARAM;
     }
     auto ret = memcpy_s(dst, destMax, src, count);
@@ -245,7 +248,7 @@ aclError aclrtMemcpy2d(
 {
     (void)kind;
     if (dst == nullptr || src == nullptr || width > spitch) {
-        printf("[ERROR] The parameter is invalid.\n");
+        dlog_error(static_cast<int32_t>(ASCENDCKERNEL), "The parameter is invalid.\n");
         return ACL_ERROR_INVALID_PARAM;
     }
     auto* dstBytes = static_cast<char*>(dst);
@@ -286,15 +289,18 @@ aclError aclrtBinaryLoadFromData(
     (void)options;
     (void)binHandle;
     if (data == nullptr || length == 0) {
-        printf(
-            "[ERROR] During binary load, get invalid elfData or data length, may be caused by a compilation error.\n");
+        dlog_error(
+            static_cast<int32_t>(ASCENDCKERNEL),
+            "During binary load, get invalid elfData or data length, may be caused by a compilation error.\n");
         return ACL_ERROR_INVALID_PARAM;
     }
 
     try {
         AscendC::RegisterKernelElf(reinterpret_cast<const uint8_t*>(data), length);
     } catch (const std::exception& e) {
-        printf("[ERROR] During binary load, failed to register kernel elf data: %s\n", e.what());
+        dlog_error(
+            static_cast<int32_t>(ASCENDCKERNEL), "During binary load, failed to register kernel elf data: %s\n",
+            e.what());
         return ACL_ERROR_INVALID_PARAM;
     }
     return ACL_SUCCESS;
@@ -312,8 +318,9 @@ static int callback(struct dl_phdr_info* info, size_t size, void* data)
     (void)data;
     std::string soName = std::string(info->dlpi_name);
     if (soName.find("libascendcl.so") != std::string::npos) {
-        printf(
-            "[ERROR] CPU debug supports only these ACL interfaces: "
+        dlog_error(
+            static_cast<int32_t>(ASCENDCKERNEL),
+            "CPU debug supports only these ACL interfaces: "
             "[aclprofInit, aclprofSetConfig, aclprofStart, aclprofStop, aclprofFinalize, aclInit, aclFinalize, "
             "aclrtGetVersion, aclDataTypeSize, aclFloat16ToFloat, aclFloatToFloat16, aclrtSetDevice, aclrtResetDevice, "
             "aclrtCreateStream, aclrtCreateStreamWithConfig, aclrtDestroyStream, aclrtDestroyStreamForce, "
@@ -327,7 +334,7 @@ static int callback(struct dl_phdr_info* info, size_t size, void* data)
 
 __attribute__((constructor)) void check_interface()
 {
-    printf("[%s][%s:%d]\n", __FILE__, __FUNCTION__, __LINE__);
+    dlog_debug(static_cast<int32_t>(ASCENDCKERNEL), "[%s][%s:%d]\n", __FILE__, __FUNCTION__, __LINE__);
     dl_iterate_phdr(callback, nullptr);
 }
 } // namespace

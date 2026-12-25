@@ -32,6 +32,7 @@ target_link_libraries(cpudebug_acl_stub PRIVATE
   $<BUILD_INTERFACE:intf_pub>
   $<BUILD_INTERFACE:acl_rt_headers>
   cpudebug_stubreg
+  unified_dlog
   c_sec
 )
 
