@@ -704,9 +704,9 @@ TEST(NpuComputeCli, HelpGroupsOptionsByUsage)
                    "                                  In application mode, select only --section Communication.\n\n"),
         std::string::npos);
     EXPECT_NE(
-        usage.find("Accepted values: all, none. Default: none.\n"
-                   "                                  all enables L2 cache flushing before supported replay passes.\n"
-                   "                                  none disables L2 cache flushing.\n\n"),
+        usage.find("Accepted values: all, none. Default: all.\n"
+                   "                                  Kernel mode: all flushes L2 before replay, none skips it.\n"
+                   "                                  Application mode accepts both values without flushing L2.\n\n"),
         std::string::npos);
     EXPECT_NE(usage.find("npu-compute --section Memory --section L2Cache ./app\n"), std::string::npos);
     EXPECT_NE(usage.find("--import <report-file> [--export <directory>]"), std::string::npos);
@@ -726,9 +726,9 @@ TEST(NpuComputeCli, CacheControlModesAndApplicationBoundary)
     CliConfig config;
     std::vector<std::string> errors;
     ASSERT_TRUE(Parse({"npu-compute", "./app"}, &config, &errors));
-    EXPECT_EQ(config.cache_control, npucompute::cli::CacheControl::None);
+    EXPECT_EQ(config.cache_control, npucompute::cli::CacheControl::All);
     EXPECT_FALSE(config.cache_control_specified);
-    EXPECT_EQ(npucompute::cli::LoadCollectionConfig(config).cacheControlMode, npucompute::ipc::kCacheControlModeNone);
+    EXPECT_EQ(npucompute::cli::LoadCollectionConfig(config).cacheControlMode, npucompute::ipc::kCacheControlModeAll);
     for (const std::string mode : {"all", "none"}) {
         for (const auto& option :
              std::vector<std::vector<std::string>>{{"--cache-control", mode}, {"--cache-control=" + mode}}) {
@@ -746,9 +746,14 @@ TEST(NpuComputeCli, CacheControlModesAndApplicationBoundary)
             EXPECT_EQ(config.program_arguments, std::vector<std::string>{"--cache-control=app-owned"});
         }
     }
+    ASSERT_TRUE(Parse(
+        {"npu-compute", "--cache-control=none", "--replay-mode", "application", "--section", "Communication", "./app"},
+        &config, &errors));
+    EXPECT_TRUE(config.cache_control_specified);
+    EXPECT_EQ(npucompute::cli::LoadCollectionConfig(config).cacheControlMode, npucompute::ipc::kCacheControlModeNone);
     ASSERT_TRUE(Parse({"npu-compute", "./app", "--cache-control=none"}, &config, &errors));
     EXPECT_FALSE(config.cache_control_specified);
-    EXPECT_EQ(config.cache_control, npucompute::cli::CacheControl::None);
+    EXPECT_EQ(config.cache_control, npucompute::cli::CacheControl::All);
 }
 
 TEST(NpuComputeCli, CacheControlRejectsInvalidValuesAndCombinations)
@@ -877,20 +882,23 @@ TEST(NpuComputeCli, NoPackRejectsLegacyDiskOptionAndPreservesAppArguments)
     EXPECT_EQ(config.program_arguments, (std::vector<std::string>{"--disk", "--no-pack"}));
 }
 
-TEST(NpuComputeCli, ApplicationRequiresExplicitCommunicationAndRejectsKernelOptions)
+TEST(NpuComputeCli, ApplicationRequiresExplicitCommunication)
 {
     CliConfig config;
     std::vector<std::string> errors;
     ASSERT_TRUE(Parse(
         {"npu-compute", "--replay-mode", "application", "--section", "Communication", "./app"}, &config, &errors));
     EXPECT_EQ(npucompute::cli::ReplayModeName(config.replay_mode), "application");
+    EXPECT_FALSE(config.cache_control_specified);
+    EXPECT_EQ(config.cache_control, npucompute::cli::CacheControl::All);
+    EXPECT_EQ(npucompute::cli::LoadCollectionConfig(config).cacheControlMode, npucompute::ipc::kCacheControlModeAll);
     EXPECT_EQ(config.sections, std::vector<std::string>{"Communication"});
     for (const std::vector<std::string>& options :
          {std::vector<std::string>{"--replay-mode", "application"},
           {"--section", "Communication"},
           {"--replay-mode", "application", "--section", "Memory"},
           {"--replay-mode", "application", "--section", "Communication", "--set", "basic"},
-          {"--replay-mode", "application", "--section", "Communication", "--cache-control", "none"}}) {
+          {"--replay-mode", "application", "--section", "Communication", "--cache-control", "invalid"}}) {
         std::vector<std::string> arguments{"npu-compute"};
         arguments.insert(arguments.end(), options.begin(), options.end());
         arguments.emplace_back("./app");

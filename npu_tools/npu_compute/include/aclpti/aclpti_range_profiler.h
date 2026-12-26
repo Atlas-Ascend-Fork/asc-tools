@@ -48,7 +48,8 @@ typedef struct aclptiRangeProfilerSetConfigParams {
 } aclptiRangeProfilerSetConfigParams;
 
 // Configures the mode selected during initialization. Application mode supports Communication only,
-// ALL blocks and NONE cache control, without pipeline/PC sampling; configuration freezes on the first start attempt.
+// ALL blocks and no pipeline/PC sampling. It accepts both cache control modes without flushing L2.
+// Configuration freezes on the first start attempt.
 ACLPTI_EXPORT aclptiResult aclptiRangeProfilerSetConfig(aclptiRangeProfilerSetConfigParams* pParams);
 
 #ifdef __cplusplus

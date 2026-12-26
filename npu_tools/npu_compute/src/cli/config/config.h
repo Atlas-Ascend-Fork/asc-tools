@@ -37,7 +37,7 @@ struct CliConfig {
     std::vector<std::string> sections;
     ReplayMode replay_mode = ReplayMode::Kernel;
     bool replay_mode_specified = false;
-    CacheControl cache_control = CacheControl::None;
+    CacheControl cache_control = CacheControl::All;
     bool cache_control_specified = false;
     std::optional<std::string> import_path;
     std::optional<std::string> export_path;

@@ -79,8 +79,7 @@ aclptiResult ValidateCommunicationConfig(const aclptiRangeProfilerSetConfigParam
         return ACLPTI_ERROR_INVALID_PARAMETER;
     }
     if (params->numSections != 1 || std::strcmp(params->sections[0], "Communication") != 0 ||
-        params->blockResult != ACLPTI_BLOCK_RESULT_ALL || params->cacheControl != ACLPTI_CACHE_CONTROL_NONE ||
-        params->collectPipeline || params->collectPcSampling) {
+        params->blockResult != ACLPTI_BLOCK_RESULT_ALL || params->collectPipeline || params->collectPcSampling) {
         return ACLPTI_ERROR_NOT_SUPPORTED;
     }
     return ACLPTI_SUCCESS;

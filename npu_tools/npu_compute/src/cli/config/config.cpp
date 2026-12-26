@@ -110,9 +110,6 @@ void ValidateReplayOptions(const CliConfig& config, std::vector<std::string>* er
         if (config.sections != std::vector<std::string>{"Communication"}) {
             AddError("application replay requires exactly --section Communication.", errors);
         }
-        if (config.cache_control_specified) {
-            AddError("--cache-control is supported only in kernel replay mode.", errors);
-        }
     } else if (std::find(config.sections.begin(), config.sections.end(), "Communication") != config.sections.end()) {
         AddError("Communication requires --replay-mode application.", errors);
     }
@@ -277,10 +274,10 @@ void RegisterCacheOption(OptionRegistryBuilder& builder)
                                 "unsupported cache control mode '" + value + "'. Supported values: all, none.");
         }
     };
-    cache.help = "Control L2 cache handling for kernel replay.\n"
-                 "Accepted values: all, none. Default: none.\n"
-                 "all enables L2 cache flushing before supported replay passes.\n"
-                 "none disables L2 cache flushing.";
+    cache.help = "Control L2 cache flushing during replay.\n"
+                 "Accepted values: all, none. Default: all.\n"
+                 "Kernel mode: all flushes L2 before replay, none skips it.\n"
+                 "Application mode accepts both values without flushing L2.";
     builder.Add(std::move(cache));
 }
 

@@ -77,7 +77,7 @@ struct Config {
     std::vector<std::string> sections;
     std::string replayMode = "kernel";
     uint64_t featureFlags = 0;
-    uint32_t cacheControlMode = kCacheControlModeNone;
+    uint32_t cacheControlMode = kCacheControlModeAll;
 };
 struct Hello {
     uint32_t pid = 0;

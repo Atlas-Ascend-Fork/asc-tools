@@ -247,6 +247,26 @@ def application_command(cli, probe, output, scenario, pack=False):
 
 
 @pytest.mark.parametrize(
+    "options", [[], ["--cache-control", "all"], ["--cache-control=none"]]
+)
+def test_application_cache_control_runs_target_once(
+    tmp_path, application_binaries, options
+):
+    cli, probe = application_binaries
+    command = application_command(cli, probe, tmp_path, "reset-finalize")
+    result = subprocess.run(
+        [cli, *options, *command[1:]],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert output.count("application-probe:ok") == 1, output
+
+
+@pytest.mark.parametrize(
     "scenario,exit_code,complete_reports,pack",
     [
         ("fork-finalize", 0, 2, False),

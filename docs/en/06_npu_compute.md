@@ -120,7 +120,7 @@ npu-compute [options] [--] <program> [program-arguments]
 | `--section <section-name>` | Yes | Selects a Section to collect.<br>Specify a case-sensitive Section name. Run `npu-compute --list-sections` or see [Metrics](#metrics) for supported names. Repeat `--section` for each group, as in `--section Memory --section L2Cache`. |
 | `--set <set-name>` | Yes | Selects a predefined Set of Sections to collect. This is equivalent to selecting each Section in the Set with `--section`.<br>Accepted values: `basic`, `full`. Names are case-sensitive.<br>In `kernel` mode, `basic` is the default if neither `--set` nor `--section` is specified. |
 | `--replay-mode <mode>` | No | Selects how the tool replays the workload.<br>Accepted values: `kernel`, `application`. Default: `kernel`.<br>In `application` mode, select only `--section Communication`. See [Replay Modes](#replay-modes). |
-| `--cache-control <mode>` | No | Controls L2 cache handling for `kernel` replay.<br>Accepted values: `all`, `none`. Default: `none`.<br>`all` enables L2 cache flushing before supported replay passes.<br>`none` disables L2 cache flushing. See [Controlling the L2 Cache](#controlling-the-l2-cache). |
+| `--cache-control <mode>` | No | Controls L2 cache flushing before replay. The default is `all`. Specify `none` to skip L2 cache flushing.<br>`application` mode accepts both values without flushing L2. See [Controlling the L2 Cache](#controlling-the-l2-cache). |
 | `--no-pack` | No | Writes raw results to a unique result subdirectory without creating a `.npu-rep` report. |
 | `-o <output-path>`, `--export <output-path>` | No | Sets where collection results are saved.<br>See [Output Path Rules](#output-path-rules) for report path and directory requirements. |
 
@@ -162,11 +162,11 @@ Set `--replay-mode` according to the selected Section. Select `--replay-mode app
 
 ### Controlling the L2 Cache
 
-`--cache-control` applies only to `kernel` mode. Use `all` to enable L2 cache flushing before Kernel replay passes that support it. The default is `none`. Flushing reduces differences in the initial cache state across passes.
+`--cache-control` takes effect only in `kernel` mode and defaults to `all`. With `all`, the tool flushes the L2 cache before each supported replay pass to reduce differences in the initial cache state across passes. With `--cache-control none`, the tool skips L2 cache flushing.
 
-Flushing the L2 cache with `--cache-control all` requires HDK 25.6.RC3.1 or later.
+In `application` mode, the tool currently launches the target application once. Neither setting triggers an L2 cache flush.
 
-If the flush API is unavailable, the tool continues with the existing cache state. If the API returns an error, the tool records a warning in the collection log and continues.
+L2 cache flushing requires CANN RTC to compile the cleaning kernel. Collection stops if the tool fails to prepare or run the kernel.
 
 ### Collection Examples
 
@@ -225,10 +225,10 @@ Run `./run.sh` with Bash.
 npu-compute --section PipeUtilization bash ./run.sh
 ```
 
-**L2 cache flushing before replay:**
+**Disable L2 cache flushing before replay**
 
 ```bash
-npu-compute --cache-control all --section L2Cache ./application
+npu-compute --cache-control none --section L2Cache ./application
 ```
 
 ### Report Output

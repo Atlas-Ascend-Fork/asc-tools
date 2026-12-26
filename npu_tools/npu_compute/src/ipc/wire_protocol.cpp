@@ -252,14 +252,9 @@ void ValidateConfig(const Config& config)
         Check(IsSupportedSection(section), "unknown section");
         Check(seen.insert(section).second, "duplicate section");
     }
-    Check(
-        seen.count("Communication") == 0 ||
-            (IsCommunicationMode(config.sections) && config.cacheControlMode == kCacheControlModeNone),
-        "Communication must be selected alone without cache flushing");
     Check(config.replayMode == "kernel" || config.replayMode == "application", "unsupported replay mode");
     if (config.replayMode == "application") {
-        Check(config.sections == std::vector<std::string>{"Communication"}, "application requires Communication only");
-        Check(config.cacheControlMode == kCacheControlModeNone, "application does not support cache control");
+        Check(IsCommunicationMode(config.sections), "application requires Communication only");
     } else {
         Check(seen.count("Communication") == 0, "Communication requires application replay");
     }

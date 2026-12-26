@@ -18,8 +18,8 @@ npu-compute --import <report> [--export <path>]
 | `--list-sections` | 列出当前版本的 Section。 |
 | `--set <name>` | 选择预定义的指标组集合。 |
 | `--section <name>` | 选择单个指标组。 |
-| `--replay-mode <mode>` | 默认为 `kernel`。使用 `application` 时，显式选择 `Communication` 作为唯一 Section，省略 Set 和 `--cache-control`。 |
-| `--cache-control <mode>` | 仅用于 Kernel 模式。默认 `none`，`all` 在每轮重放前尝试清理 L2。 |
+| `--replay-mode <mode>` | 默认为 `kernel`。使用 `application` 时，显式选择 `Communication` 作为唯一 Section，省略 Set。 |
+| `--cache-control <mode>` | 两种模式均默认 `all`。`kernel` 模式在支持清理的重放前清理 L2 缓存，可显式指定 `none` 禁用。`application` 模式接受两个值，当前均不清理缓存。 |
 | `--no-pack` | 直接保留采集文件目录，不生成 `.npu-rep`。 |
 | `-i`、`--import <report>` | 解包已有 `.npu-rep`，可配合 `--export` 指定已有父目录。 |
 | `-o`、`--export <path>` | 指定报告文件路径或结果父目录，见下文。 |
@@ -55,7 +55,7 @@ npu-compute --section Memory --section L2Cache bash run.sh
 省略 `--export` 时使用当前目录。父目录须已存在，已有报告不会被覆盖。
 
 ```bash
-npu-compute --cache-control all --section L2Cache --export ./cache.npu-rep ./add_custom
+npu-compute --cache-control none --section L2Cache --export ./cache.npu-rep ./add_custom
 npu-compute --replay-mode application --section Communication --no-pack --export ./results ./application
 npu-compute --import ./cache.npu-rep --export ./unpacked-results
 ```

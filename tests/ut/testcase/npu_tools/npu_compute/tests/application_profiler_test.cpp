@@ -220,9 +220,6 @@ TEST_F(ApplicationProfilerTest, RejectsMalformedAndUnsupportedConfiguration)
         EXPECT_EQ(profiler.SetConfig(&params), ACLPTI_ERROR_NOT_SUPPORTED);
     }
     params = valid;
-    params.cacheControl = ACLPTI_CACHE_CONTROL_ALL;
-    EXPECT_EQ(profiler.SetConfig(&params), ACLPTI_ERROR_NOT_SUPPORTED);
-    params = valid;
     params.collectPipeline = true;
     EXPECT_EQ(profiler.SetConfig(&params), ACLPTI_ERROR_NOT_SUPPORTED);
     params = valid;
@@ -236,7 +233,11 @@ TEST_F(ApplicationProfilerTest, RejectsMalformedAndUnsupportedConfiguration)
     params.collectPcSampling = true;
     EXPECT_EQ(profiler.SetConfig(&params), ACLPTI_ERROR_NOT_SUPPORTED);
     EXPECT_TRUE(starts.empty());
-    EXPECT_EQ(profiler.SetConfig(&valid), ACLPTI_SUCCESS);
+    for (const auto mode : {ACLPTI_CACHE_CONTROL_ALL, ACLPTI_CACHE_CONTROL_NONE}) {
+        params = valid;
+        params.cacheControl = mode;
+        EXPECT_EQ(profiler.SetConfig(&params), ACLPTI_SUCCESS);
+    }
     EXPECT_EQ(profiler.Shutdown(), ACLPTI_SUCCESS);
 }
 

@@ -224,6 +224,20 @@ def test_default_basic_is_sent_to_application(tmp_path):
     }
 
 
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ([], "all"),
+        (["--cache-control", "all"], "all"),
+        (["--cache-control=none"], "none"),
+    ],
+)
+def test_kernel_cache_control_is_sent_to_application(tmp_path, options, expected):
+    result = run_cli(*options, *fixture_command(), cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert f"cache_control={expected}" in result.stdout.splitlines()
+
+
 def test_list_sections_outputs_only_ids_in_alphabetical_order():
     result = run_cli("--list-sections")
 
@@ -650,10 +664,10 @@ def test_help_groups_options_by_usage():
         "                                  In application mode, select only --section Communication.\n\n"
     ) in collection
     assert (
-        "Control L2 cache handling for kernel replay.\n"
-        "                                  Accepted values: all, none. Default: none.\n"
-        "                                  all enables L2 cache flushing before supported replay passes.\n"
-        "                                  none disables L2 cache flushing.\n\n"
+        "Control L2 cache flushing during replay.\n"
+        "                                  Accepted values: all, none. Default: all.\n"
+        "                                  Kernel mode: all flushes L2 before replay, none skips it.\n"
+        "                                  Application mode accepts both values without flushing L2.\n\n"
     ) in collection
     assert "With --no-pack, specify an existing parent directory.\n\n" in collection
     assert "Specify the path to an existing .npu-rep report.\n\n" in unpacking

@@ -128,7 +128,7 @@ npu-compute [options] [--] <program> [program-arguments]
 | `--section <section-name>` | 是 | 选择要采集的指标组。<br>指定区分大小写的指标组名称。运行 `npu-compute --list-sections` 或查看[性能指标](#性能指标)获取支持的名称。选择多个指标组时分别指定，例如 `--section Memory --section L2Cache`。 |
 | `--set <set-name>` | 是 | 选择要采集的预定义指标组集合。等价于分别用 `--section` 选择集合中的各指标组。<br>可选值：`basic`、`full`。名称区分大小写。<br>在 `kernel` 模式下，省略 `--set` 和 `--section` 时默认使用 `basic`。 |
 | `--replay-mode <mode>` | 否 | 选择采集时的重放方式。<br>可选值：`kernel`、`application`。默认值：`kernel`。<br>使用 `application` 模式时，仅选择 `--section Communication`。详见[重放模式](#重放模式)。 |
-| `--cache-control <mode>` | 否 | 控制 `kernel` 模式下的 L2 缓存处理。<br>可选值：`all`、`none`。默认值：`none`。<br>`all` 在支持缓存清理的重放轮次开始前启用 L2 缓存清理。<br>`none` 禁用 L2 缓存清理。详见[控制 L2 缓存](#控制l2缓存)。 |
+| `--cache-control <mode>` | 否 | 控制重放前的 L2 缓存清理。默认值为 `all`，指定 `none` 时不清理 L2 缓存。<br>`application` 模式接受这两个值，当前不执行清理。详见[控制 L2 缓存](#控制l2缓存)。 |
 | `--no-pack` | 否 | 将原始结果写入唯一的结果子目录，不生成 `.npu-rep` 报告。 |
 | `-o <output-path>`、`--export <output-path>` | 否 | 设置采集结果的输出位置。<br>报告路径和目录要求见[输出路径规则](#输出路径规则)。 |
 
@@ -170,11 +170,11 @@ npu-compute --import <report-file> [--export <directory>]
 
 ### 控制L2缓存
 
-`--cache-control`仅适用于`kernel`模式。`all`为支持缓存清理的Kernel重放轮次启用L2缓存清理，默认值为`none`。清理在重放轮次开始前执行，用于减少各轮缓存初始状态的差异。
+`--cache-control` 仅在 `kernel` 模式下生效，默认值为 `all`。使用 `all` 时，工具在每轮支持清理的重放开始前清理 L2 缓存，以减少各轮缓存初始状态的差异。显式指定 `--cache-control none` 时，工具不清理 L2 缓存。
 
-使用`--cache-control all`清理L2缓存需要HDK 25.6.RC3.1或更高版本。
+`application` 模式下，工具当前只启动一次目标应用。指定 `all` 或 `none` 均不触发 L2 缓存清理。
 
-L2缓存清理接口不可用时，工具跳过清理并继续采集。接口返回错误时，工具在采集日志中记录告警并继续采集。
+清理 L2 缓存需要通过 CANN RTC 编译清理算子。清理算子准备或执行失败时，工具会停止采集。
 
 ### 采集示例
 
@@ -233,10 +233,10 @@ npu-compute --section PipeUtilization ./application --input input.bin
 npu-compute --section PipeUtilization bash ./run.sh
 ```
 
-**重放前清理L2缓存：**
+**禁用重放前的 L2 缓存清理**
 
 ```bash
-npu-compute --cache-control all --section L2Cache ./application
+npu-compute --cache-control none --section L2Cache ./application
 ```
 
 ### 报告输出

@@ -16,8 +16,6 @@
 #include "replay_memory.h"             // ReplayMemory
 #include "simt_warp_source_registry.h" // SimtWarpBinarySource
 
-#include <cstddef>
-#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>

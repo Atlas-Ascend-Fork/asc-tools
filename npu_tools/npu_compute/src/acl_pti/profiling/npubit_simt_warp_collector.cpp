@@ -18,6 +18,8 @@
 
 #include <algorithm>
 #include <securec.h>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <acl/error_codes/rt_error_codes.h>

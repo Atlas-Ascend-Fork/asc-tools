@@ -234,6 +234,9 @@ int main(int argc, char** argv)
                 std::printf("%s%s", index == 0 ? "" : ",", hello.config.sections[index].c_str());
             }
             std::printf("\nreplay=%s\n", hello.config.replayMode.c_str());
+            std::printf(
+                "cache_control=%s\n",
+                hello.config.cacheControlMode == npucompute::ipc::kCacheControlModeAll ? "all" : "none");
             for (const auto& argument : applicationArguments) {
                 std::printf("argument=");
                 for (unsigned char byte : argument) {

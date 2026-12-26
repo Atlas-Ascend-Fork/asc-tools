@@ -61,7 +61,7 @@ TEST(NpuComputeIpcProtocol, Codecs)
     auto bytes = EncodeConfig(config);
     const auto decoded = DecodeConfig(bytes);
     Check(decoded.sections == config.sections);
-    Check(decoded.cacheControlMode == npucompute::ipc::kCacheControlModeNone);
+    Check(decoded.cacheControlMode == npucompute::ipc::kCacheControlModeAll);
     auto withWarp = config;
     withWarp.sections.push_back("Occupancy");
     Check(DecodeConfig(EncodeConfig(withWarp)).sections == withWarp.sections);
@@ -344,14 +344,16 @@ TEST(NpuComputeIpcProtocol, ApplicationConfigAndResultRoundTrip)
     EXPECT_EQ(decoded.sections, config.sections);
     EXPECT_EQ(decoded.replayMode, "application");
     EXPECT_EQ(decoded.featureFlags, 0U);
-    EXPECT_EQ(decoded.cacheControlMode, kCacheControlModeNone);
+    EXPECT_EQ(decoded.cacheControlMode, kCacheControlModeAll);
+    config.cacheControlMode = kCacheControlModeNone;
+    EXPECT_EQ(DecodeConfig(EncodeConfig(config)).cacheControlMode, kCacheControlModeNone);
     Result result;
     result.sections = config.sections;
     EXPECT_NO_THROW(DecodeResult(EncodeResult(result)));
     config.sections.push_back("Memory");
     Reject([&] { EncodeConfig(config); });
     config.sections = {"Communication"};
-    config.cacheControlMode = kCacheControlModeAll;
+    config.cacheControlMode = 2U;
     Reject([&] { EncodeConfig(config); });
 }
 
