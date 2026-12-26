@@ -877,7 +877,8 @@ aclptiResult RangeProfiler::ReplayProfilingRound(
         pcSampling ? invocation.binaryRegistry.FindPmSamplingFunction(invocation.originalFunction) : nullptr;
     const bool samplingInstrumented =
         pcSampling && invocation.binaryRegistry.NeedsPmSamplingProbeBuffer(samplingFunction);
-    const auto function = pipeline ? invocation.binaryRegistry.FindInstrumentedFunction(invocation.originalFunction) :
+    const auto function = pipeline ? invocation.binaryRegistry.FindInstrumentedFunction(
+                                         invocation.originalFunction, &config.prepareInfo.traceRegionNames) :
                                      (pcSampling ? samplingFunction : invocation.originalFunction);
     if (samplingInstrumented) {
         // Warm the same code that will be sampled, without recording warmup samples.

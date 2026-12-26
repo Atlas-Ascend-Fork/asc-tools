@@ -1094,6 +1094,32 @@ TEST(NpuComputePtiDataModule, ReplayDeviceIsInferredFromRawData)
     ASSERT_TRUE(replay.stats.failedRecordCount == 1);
 }
 
+TEST(NpuComputePtiDataModule, PipelineRegionNamesBelongToThePreparedReplay)
+{
+    ResultSink sink;
+    auto& module = data::ProfilingDataManager::Instance();
+    ASSERT_EQ(module.Initialize([&sink](const auto& result) { return sink.Accept(result); }), ACLPTI_SUCCESS);
+    const auto key = std::make_pair(aclptiBiuPipe::Vector, uint16_t{3});
+    for (const uint64_t id : {1U, 2U}) {
+        data::ReplayPrepareInfo info{id, PmuEvents({}), data::ReplayKind::Pipeline};
+        if (id == 1U) {
+            info.traceRegionNames =
+                std::make_shared<const aclptiTraceRegionNames>(aclptiTraceRegionNames{{key, "reduce_sum"}});
+        }
+        ASSERT_EQ(module.PrepareReplay(info), ACLPTI_SUCCESS);
+        info.traceRegionNames.reset();
+        ASSERT_EQ(
+            module.RecordReplayStatus({id, ACLPTI_ERROR_RESULT_UNRELIABLE}).status, ACLPTI_ERROR_RESULT_UNRELIABLE);
+        ASSERT_EQ(module.ReleaseReplay(id), ACLPTI_SUCCESS);
+    }
+    ASSERT_EQ(module.Shutdown(), ACLPTI_SUCCESS);
+    const auto result = sink.Wait();
+    ASSERT_NE(result, nullptr);
+    ASSERT_NE(result->pipelineData.at(1).traceRegionNames, nullptr);
+    EXPECT_EQ(result->pipelineData.at(1).traceRegionNames->at(key), "reduce_sum");
+    EXPECT_EQ(result->pipelineData.at(2).traceRegionNames, nullptr);
+}
+
 TEST(NpuComputePtiDataModule, PipelineReplayWithoutRawDataKeepsUnknownDevice)
 {
     ResultSink sink;

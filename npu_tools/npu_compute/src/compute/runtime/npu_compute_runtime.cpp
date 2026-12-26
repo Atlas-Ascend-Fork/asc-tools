@@ -1155,7 +1155,8 @@ aclptiResult NpuComputeRuntime::ProcessPipelineReplay(
     }
     const std::string fragmentName = "result-" + std::to_string(pipeline_result_sequence_) + "-device-" +
                                      std::to_string(replay.deviceId) + "-replay-" + std::to_string(replayId) + ".bin";
-    PipeTraceFragmentInfo fragment{pipeline_result_sequence_, replayId, replay.deviceId, fragmentName, clocks, {}};
+    PipeTraceFragmentInfo fragment{pipeline_result_sequence_, replayId, replay.deviceId, fragmentName, clocks, {},
+                                   replay.traceRegionNames};
     const auto path = pipeline_process_directory_ / fragmentName;
     const auto status = StageRawPipeline(path, replay.channels, fragment.channels);
     if (status == ACLPTI_SUCCESS) {

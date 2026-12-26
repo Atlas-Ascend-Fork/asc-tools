@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <new>
@@ -23,6 +24,18 @@ namespace {
 constexpr std::size_t kPmSamplingProbeBufferBytes = 32;
 constexpr int kDecimalBase = 10;
 std::atomic<ReplayRuntime*> activeRuntime{nullptr};
+
+void ReportStoppedReplay()
+{
+    constexpr char message[] = "Profiling has stopped. Only one kernel launch is supported per kernel replay session. "
+                               "Profile each kernel launch separately.";
+    ASCTOOL_ERROR(
+        "[aclpti] npu-compute: %s code=%u", message,
+        static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_PROFILING_FAILED)));
+    if (std::fprintf(stderr, "[ERROR] npu-compute: %s\n", message) < 0) {
+        ASCTOOL_WARNING("[aclpti] Failed to write the kernel replay diagnostic to stderr.");
+    }
+}
 } // namespace
 
 std::int32_t ReplayRuntime::ReadSourceCounterSyncTimeoutMs()
@@ -194,6 +207,7 @@ aclptiResult ReplayRuntime::ReplayKernel(
     aclrtFuncHandle originalFunction, const ReplayLaunchFunction& launchFunction, aclrtStream stream)
 {
     if (!ProfilingAvailable()) {
+        ReportStoppedReplay();
         return ACLPTI_ERROR_PROFILING_FAILED;
     }
     const aclptiResult status = rangeProfiler_.ReplayKernel(

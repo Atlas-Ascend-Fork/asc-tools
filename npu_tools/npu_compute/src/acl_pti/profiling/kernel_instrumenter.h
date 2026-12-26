@@ -10,13 +10,18 @@
 #ifndef NPU_TOOLS_NPU_COMPUTE_SRC_ACL_PTI_PROFILING_KERNEL_INSTRUMENTER_H
 #define NPU_TOOLS_NPU_COMPUTE_SRC_ACL_PTI_PROFILING_KERNEL_INSTRUMENTER_H
 
+#include "aclpti/aclpti_data.h"
 #include "pm_sampling_instruction_map.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace aclpti::profiling {
+
+// Returns the unambiguous (pipe, 10-bit trace ID) names owned by this device ELF, or nullptr.
+std::shared_ptr<const aclptiTraceRegionNames> ReadTraceRegionNames(const void* data, std::size_t size);
 
 // Runs the kernel-end (Pipeline) toolchain and returns a complete instrumented ELF image.
 // If requested, returns the exact --tune-argsize offset on success, or zero on failure.

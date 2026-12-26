@@ -20,8 +20,8 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <string>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace npucompute {
@@ -40,7 +40,7 @@ struct BiuClockConfig {
     std::string source;
 };
 
-enum class BiuPipe : uint8_t { Scalar, Vector, Cube, Mte1, Mte2, Mte3, Fixp };
+using BiuPipe = aclptiBiuPipe;
 
 struct BiuTraceEvent {
     BiuChannelKey channel;
@@ -51,6 +51,8 @@ struct BiuTraceEvent {
     double startUs = 0.0;
     double durationUs = 0.0;
     bool isDfx = false;
+    std::optional<uint16_t> traceId{};
+    std::optional<uint16_t> markStamp{}; // Raw START/STOP retained only for unmatched boundaries.
 };
 
 using BiuTraceEventSink = std::function<aclptiResult(const BiuTraceEvent&)>;
@@ -86,6 +88,7 @@ struct BiuPipelineReplay {
     aclptiResult status = ACLPTI_SUCCESS;
     aclptiBiuFormat format = aclptiBiuFormat::Unknown;
     std::map<aclptiPipelineKey, std::vector<uint32_t>> channels;
+    std::shared_ptr<const aclptiTraceRegionNames> traceRegionNames{};
     // Word positions that cannot be crossed by a record, clock or open event state.
     std::map<aclptiPipelineKey, std::vector<std::size_t>> channelBreaks;
 };
@@ -101,6 +104,7 @@ aclptiResult ParsePipelineReplay(
 bool ValidBiuEventTime(double startUs, double durationUs);
 std::string BiuTraceProcessId(const BiuChannelKey& channel);
 const char* BiuTracePipeName(BiuPipe pipe);
+std::optional<std::string> BiuTraceArgs(const BiuTraceEvent& event);
 const char* BiuTracePipeColor(BiuPipe pipe);
 
 class PipeTraceWriter {
@@ -144,6 +148,7 @@ struct PipeTraceFragmentInfo {
     std::string file;
     BiuClockConfig clocks;
     std::vector<BiuRawChannelInfo> channels;
+    std::shared_ptr<const aclptiTraceRegionNames> traceRegionNames{};
 };
 
 aclptiResult CreatePipeTraceProcessStaging(

@@ -20,6 +20,8 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <set>
+#include <tuple>
 #include <string>
 #include <vector>
 
@@ -87,10 +89,10 @@ TEST(NpuComputeBiuPipeline, ParseIntervals)
     ASSERT_TRUE(busyIntervals[0].channel.coreKind == aclptiBiuCoreKind::Aic);
     ASSERT_TRUE(busyIntervals[0].name == "SCALAR");
     ASSERT_TRUE(busyIntervals[0].blockId == 4);
-    ASSERT_TRUE(std::abs(busyIntervals[0].startUs - 0.01) < 1e-12);
+    ASSERT_TRUE(std::abs(busyIntervals[0].startUs) < 1e-12);
     ASSERT_TRUE(std::abs(busyIntervals[0].durationUs - 0.02) < 1e-12);
     ASSERT_TRUE(busyIntervals[1].channel.groupId == 2);
-    ASSERT_TRUE(std::abs(busyIntervals[1].startUs - 1.005) < 1e-12);
+    ASSERT_TRUE(std::abs(busyIntervals[1].startUs - 0.9995) < 1e-12);
     ASSERT_TRUE(std::abs(busyIntervals[1].durationUs - 0.0045) < 1e-12);
     ASSERT_TRUE(stats.payloadBytes == 80);
     ASSERT_TRUE(stats.paddingBytes == 8);
@@ -391,10 +393,10 @@ TEST(NpuComputeBiuPipeline, ResumesOnlyAtOrderedAbsoluteStampAndDropsOpenInterva
     EXPECT_EQ(stats.channelFailures.front().wordOffset, 7U);
     EXPECT_EQ(stats.channelFailures.front().resumeWordOffset, 13U);
     ASSERT_EQ(events.size(), 3U);
-    EXPECT_EQ(events[0].name, "MarkStamp1025");
-    EXPECT_EQ(events[1].name, "MarkStamp3073");
+    EXPECT_EQ(events[0].name, "id:1");
+    EXPECT_EQ(events[1].name, "id:1");
     EXPECT_EQ(events[2].name, "SCALAR");
-    EXPECT_DOUBLE_EQ(events[2].startUs, 104.0);
+    EXPECT_DOUBLE_EQ(events[2].startUs, 93.0);
     EXPECT_DOUBLE_EQ(events[2].durationUs, 2.0);
 }
 
@@ -447,10 +449,10 @@ TEST(NpuComputeBiuPipeline, TransportBoundaryCannotCompleteStampOrOpenIntervals)
             &stats),
         ACLPTI_SUCCESS);
     ASSERT_EQ(events.size(), 3U);
-    EXPECT_EQ(events[0].name, "MarkStamp1025");
-    EXPECT_EQ(events[1].name, "MarkStamp3073");
+    EXPECT_EQ(events[0].name, "id:1");
+    EXPECT_EQ(events[1].name, "id:1");
     EXPECT_EQ(events[2].name, "SCALAR");
-    EXPECT_DOUBLE_EQ(events[2].startUs, 104.0);
+    EXPECT_DOUBLE_EQ(events[2].startUs, 93.0);
     EXPECT_DOUBLE_EQ(events[2].durationUs, 2.0);
     EXPECT_FALSE(stats.channelFailures.empty());
 }
@@ -602,14 +604,300 @@ TEST(NpuComputeBiuPipeline, IncompleteEndMarkSequenceKeepsDfxEvents)
     ASSERT_TRUE(stats.dfxEventCount == 3);
     ASSERT_TRUE(events.size() == 3);
     ASSERT_TRUE(std::find_if(events.begin(), events.end(), [](const auto& event) {
-                    return event.name == "MarkStamp3464";
+                    return event.name == "id:392";
                 }) != events.end());
     ASSERT_TRUE(std::find_if(events.begin(), events.end(), [](const auto& event) {
-                    return event.name == "MarkStamp3481";
+                    return event.name == "id:409";
                 }) != events.end());
     ASSERT_TRUE(std::find_if(events.begin(), events.end(), [](const auto& event) {
                     return event.name == "MarkStamp27";
                 }) != events.end());
+}
+
+TEST(NpuComputeBiuPipeline, LabelsUnpairedBoundariesWithoutChangingPairsOrOrdinaryMarks)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    const std::string escapedName = "tile\"\\\n";
+    replay.traceRegionNames = std::make_shared<const aclptiTraceRegionNames>(
+        aclptiTraceRegionNames{{{aclptiBiuPipe::Vector, 7}, "MarkStamp865"}, {{aclptiBiuPipe::Mte2, 7}, escapedName}});
+    // Both VECTOR starts have the same timestamp. Only the second is paired.
+    replay.channels[{0, aclptiBiuCoreKind::Aic}] = {
+        Stamp(0),
+        Stamp(0),
+        Stamp(0),
+        Stamp(0),
+        DfxWord(1, 0x407, 1),
+        DfxWord(4, 0x407, 0),
+        DfxWord(1, 0x407, 0),
+        DfxWord(1, 0x361, 1),
+        DfxWord(1, 0xc07, 2),
+        DfxWord(1, 0xc07, 1),
+        DfxWord(4, 0xc07, 2),
+        DfxWord(2, 0x407, 1),
+        DfxWord(2, 0xc07, 3),
+        DfxWord(4, 0x368, 1),
+        DfxWord(4, 0x407, 1)};
+    const auto path = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("biu-names-%%%%.json");
+    npucompute::PipeTraceWriter writer;
+    ASSERT_EQ(writer.Begin(path), ACLPTI_SUCCESS);
+    npucompute::BiuParseStats stats;
+    ASSERT_EQ(
+        npucompute::ParsePipelineReplay(
+            1, replay, {1e6, 1e6, 1e6, "test"}, [&writer](const auto& event) { return writer.Append(event); }, &stats),
+        ACLPTI_SUCCESS);
+    ASSERT_EQ(writer.Commit(), ACLPTI_SUCCESS);
+    boost::property_tree::ptree trace;
+    boost::property_tree::read_json(path.string(), trace);
+    boost::filesystem::remove(path);
+
+    using Row = std::tuple<std::string, std::string, double, double, int, std::string>;
+    std::multiset<Row> rows;
+    std::multiset<std::pair<int, std::string>> boundaries;
+    for (const auto& entry : trace.get_child("traceEvents")) {
+        const auto& event = entry.second;
+        if (const auto mark = event.get_optional<int>("args.markstamp")) {
+            boundaries.emplace(*mark, event.get<std::string>("args.trace_type"));
+            EXPECT_EQ(event.get<std::string>("args.trace_name"), event.get<std::string>("name"));
+        }
+        rows.emplace(
+            event.get<std::string>("tid"), event.get<std::string>("name"), event.get<double>("ts"),
+            event.get<double>("dur"), event.get<int>("args.trace_id", -1),
+            event.get<std::string>("args.pipe_type", ""));
+    }
+    const std::multiset<Row> expected{
+        {"VECTOR", "MarkStamp865", 1, 1, 7, "PIPE_V"}, {"VECTOR", "MarkStamp865", 2, 1, -1, ""},
+        {"VECTOR", "MarkStamp865", 1, 3, 7, "PIPE_V"}, {"VECTOR", "MarkStamp865", 5, 1, 7, "PIPE_V"},
+        {"MTE2", escapedName, 1, 6, 7, "PIPE_MTE2"},   {"CUBE", "MarkStamp1031", 8, 1, -1, ""},
+        {"CUBE", "MarkStamp3079", 11, 1, -1, ""},      {"CUBE", "Region7", 8, 3, -1, ""},
+        {"MTE2", "MarkStamp872", 12, 1, -1, ""},       {"MTE2", escapedName, 13, 1, 7, "PIPE_MTE2"}};
+    EXPECT_EQ(rows, expected);
+    const std::multiset<std::pair<int, std::string>> expectedBoundaries{
+        {1031, "START"}, {1031, "START"}, {3079, "STOP"}};
+    EXPECT_EQ(boundaries, expectedBoundaries);
+    EXPECT_EQ(stats.dfxEventCount, expected.size());
+}
+
+TEST(NpuComputeBiuPipeline, PreservesUserStopWhoseIdAlsoStartsTheKernelEndProbe)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    replay.traceRegionNames = std::make_shared<const aclptiTraceRegionNames>(
+        aclptiTraceRegionNames{{{aclptiBiuPipe::Scalar, 0x188}, "tail ID"}});
+    auto& words = replay.channels[{0, aclptiBiuCoreKind::Aic}];
+    words = {Stamp(0), Stamp(0), Stamp(0), Stamp(0), DfxWord(0, 0x588, 1), DfxWord(0, 0xd88, 2)};
+    std::vector<std::string> names;
+    npucompute::BiuParseStats stats;
+    const auto parse = [&]() {
+        names.clear();
+        return npucompute::ParsePipelineReplay(
+            1, replay, {1e6, 1e6, 1e6, "test"},
+            [&names](const auto& event) {
+                names.push_back(event.name);
+                return ACLPTI_SUCCESS;
+            },
+            &stats);
+    };
+    ASSERT_EQ(parse(), ACLPTI_SUCCESS);
+    EXPECT_EQ(names, (std::vector<std::string>{"tail ID"}));
+
+    // A real probe sequence must not consume the preceding unpaired user start.
+    for (uint16_t marker : {0xd99, 0xdaa, 0xdbb, 0xdcc, 0xddd, 0xdee, 0xdff, 0xdff}) {
+        words.push_back(DfxWord(0, marker, 1));
+    }
+    ASSERT_EQ(parse(), ACLPTI_SUCCESS);
+    EXPECT_EQ(names, (std::vector<std::string>{"tail ID"}));
+}
+
+using BlockEvent = std::tuple<uint16_t, std::string, double, double>;
+
+std::multiset<BlockEvent> ParseBlockEvents(const std::vector<uint32_t>& words)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    replay.traceRegionNames = std::make_shared<const aclptiTraceRegionNames>(aclptiTraceRegionNames{
+        {{aclptiBiuPipe::Vector, 7}, "vector tile"}, {{aclptiBiuPipe::Scalar, 0x188}, "tail ID"}});
+    replay.channels[{0, aclptiBiuCoreKind::Aic}] = words;
+    std::multiset<BlockEvent> rows;
+    npucompute::BiuParseStats stats;
+    EXPECT_EQ(
+        npucompute::ParsePipelineReplay(
+            1, replay, {1e6, 1e6, 1e6, "test"},
+            [&rows](const auto& event) {
+                rows.emplace(event.blockId, event.name, event.startUs, event.durationUs);
+                return ACLPTI_SUCCESS;
+            },
+            &stats),
+        ACLPTI_SUCCESS);
+    return rows;
+}
+
+TEST(NpuComputeBiuPipeline, ShiftsAllBusyPipesButKeepsDfxTimestamps)
+{
+    // At 1 MHz the raw Busy interval is [20, 30], and the named region is [9, 19].
+    const auto rows = ParseBlockEvents(
+        {Stamp(0, 1), Stamp(0), Stamp(0), Stamp(0), EventWord(15, 0, 0), DfxWord(1, 0x407, 9), DfxWord(0, 7, 5),
+         DfxWord(1, 0xc07, 5), EventWord(15, 0x7f, 1), EventWord(15, 0, 10)});
+    std::multiset<BlockEvent> expected{{1, "vector tile", 9, 10}, {1, "MarkStamp7", 14, 1}};
+    for (const auto* pipe : {"SCALAR", "VECTOR", "CUBE", "MTE1", "MTE2", "MTE3", "FIXP"}) {
+        expected.emplace(1, pipe, 9, 10);
+    }
+    EXPECT_EQ(rows, expected);
+}
+
+TEST(NpuComputeBiuPipeline, PairsRegionsAcrossAnchorsOnlyOnTheSameBlock)
+{
+    // Blocks 1 and 257 differ in the high byte of the anchor. They interleave with and without END.
+    const auto rows = ParseBlockEvents(
+        {Stamp(0, 1),
+         Stamp(0),
+         Stamp(0),
+         Stamp(0),
+         DfxWord(1, 0x407, 1),
+         Stamp(2, 1),
+         Stamp(0, 1),
+         Stamp(0),
+         Stamp(0),
+         DfxWord(1, 0xc07, 1),
+         DfxWord(1, 0x407, 1),
+         0xefffffffU,
+         0xddddddddU,
+         Stamp(5, 1),
+         Stamp(0),
+         Stamp(0),
+         Stamp(0),
+         DfxWord(1, 0xc07, 1),
+         DfxWord(2, 0x408, 1),
+         Stamp(8, 1),
+         Stamp(0, 1),
+         Stamp(0),
+         Stamp(0),
+         DfxWord(1, 0xc07, 1),
+         DfxWord(2, 0xc08, 1),
+         Stamp(11, 1),
+         Stamp(0),
+         Stamp(0),
+         Stamp(0),
+         DfxWord(2, 0xc08, 1)});
+    const std::multiset<BlockEvent> expected{
+        {1, "vector tile", 1, 5}, {257, "vector tile", 3, 1},  {257, "vector tile", 4, 5}, {1, "MarkStamp1032", 7, 1},
+        {257, "id:8", 10, 1},     {1, "MarkStamp3080", 12, 1}, {1, "Region8", 7, 5}};
+    EXPECT_EQ(rows, expected);
+}
+
+TEST(NpuComputeBiuPipeline, PartialProbesFromDifferentBlocksStayVisible)
+{
+    const auto rows = ParseBlockEvents(
+        {Stamp(0, 1), Stamp(0), Stamp(0), Stamp(0), DfxWord(0, 0xd88, 1), DfxWord(0, 0xd99, 1), DfxWord(0, 0xdaa, 1),
+         DfxWord(0, 0xdbb, 1), 0xefffffffU, Stamp(5, 2), Stamp(0), Stamp(0), Stamp(0), DfxWord(0, 0xdcc, 1),
+         DfxWord(0, 0xddd, 1), DfxWord(0, 0xdee, 1), DfxWord(0, 0xdff, 1)});
+    EXPECT_EQ(rows.size(), 8U);
+    EXPECT_EQ(rows.count({1, "tail ID", 1, 1}), 1U);
+    EXPECT_EQ(rows.count({2, "id:511", 9, 1}), 1U);
+}
+
+TEST(NpuComputeBiuPipeline, CompleteProbeTrimsOnlyItsOwnBlock)
+{
+    const auto rows = ParseBlockEvents(
+        {Stamp(0, 1),
+         Stamp(0),
+         Stamp(0),
+         Stamp(0),
+         DfxWord(1, 0x361, 1),
+         DfxWord(0, 0xd88, 1),
+         DfxWord(0, 0xd99, 1),
+         DfxWord(0, 0xdaa, 1),
+         Stamp(5, 2),
+         Stamp(0),
+         Stamp(0),
+         Stamp(0),
+         DfxWord(1, 0x407, 1),
+         Stamp(7, 1),
+         Stamp(0),
+         Stamp(0),
+         Stamp(0),
+         DfxWord(0, 0xdbb, 1),
+         DfxWord(0, 0xdcc, 1),
+         DfxWord(0, 0xddd, 1),
+         DfxWord(0, 0xdee, 1),
+         DfxWord(0, 0xdff, 1),
+         DfxWord(0, 0xdff, 1),
+         EventWord(15, 0, 1),
+         EventWord(15, 1, 1),
+         EventWord(15, 0, 1),
+         Stamp(20, 2),
+         Stamp(0),
+         Stamp(0),
+         Stamp(0),
+         DfxWord(1, 0xc07, 1),
+         EventWord(15, 0, 1),
+         EventWord(15, 1, 1),
+         EventWord(15, 0, 2)});
+    const std::multiset<BlockEvent> expected{
+        {1, "MarkStamp865", 1, 1}, {2, "vector tile", 6, 15}, {2, "SCALAR", 12, 2}};
+    EXPECT_EQ(rows, expected);
+}
+
+TEST(NpuComputeBiuPipeline, EachCompleteBlockProbeLeavesItsUserStartUnpaired)
+{
+    std::vector<uint32_t> words;
+    for (uint8_t blockId : {1, 2}) {
+        words.insert(words.end(), {Stamp(0, blockId), Stamp(0), Stamp(0), Stamp(0), DfxWord(0, 0x588, 1)});
+        for (uint16_t marker : {0xd88, 0xd99, 0xdaa, 0xdbb, 0xdcc, 0xddd, 0xdee, 0xdff, 0xdff}) {
+            words.push_back(DfxWord(0, marker, 1));
+        }
+        words.push_back(0xefffffffU);
+    }
+    const std::multiset<BlockEvent> expected{{1, "tail ID", 1, 1}, {2, "tail ID", 1, 1}};
+    EXPECT_EQ(ParseBlockEvents(words), expected);
+}
+
+TEST(NpuComputeBiuPipeline, EmitsChromeReservedColorsForPipeAndRegionEvents)
+{
+    npucompute::BiuPipelineReplay replay;
+    replay.deviceId = 0;
+    replay.format = aclptiBiuFormat::Chip6;
+    auto& words = replay.channels[{0, aclptiBiuCoreKind::Aic}];
+    words = {Stamp(0), Stamp(0), Stamp(0), Stamp(0), EventWord(15, 0, 1), EventWord(15, 0x7f, 1), EventWord(15, 0, 1)};
+    for (uint16_t id = 0; id < 12; ++id) {
+        words.push_back(DfxWord(1, 0x400U | id, 1));
+        words.push_back(DfxWord(1, 0xc00U | id, 1));
+    }
+    // Chrome trace-viewer's reserved color scheme shared across versions.
+    const std::set<std::string> chromeColors{
+        "thread_state_uninterruptible",
+        "thread_state_iowait",
+        "thread_state_running",
+        "thread_state_runnable",
+        "thread_state_sleeping",
+        "thread_state_unknown",
+        "background_memory_dump",
+        "light_memory_dump",
+        "detailed_memory_dump",
+        "good",
+        "bad",
+        "terrible",
+        "rail_response",
+        "rail_animation",
+        "rail_idle",
+        "rail_load",
+        "startup",
+        "heap_dump_object_type",
+        "cq_build_attempt_passed"};
+    npucompute::BiuParseStats stats;
+    ASSERT_EQ(
+        npucompute::ParsePipelineReplay(
+            1, replay, {1e6, 1e6, 1e6, "test"},
+            [&chromeColors](const auto& event) {
+                EXPECT_TRUE(event.color.empty() || chromeColors.count(event.color) != 0) << event.color;
+                return ACLPTI_SUCCESS;
+            },
+            &stats),
+        ACLPTI_SUCCESS);
+    EXPECT_EQ(stats.intervalCount, 7U);
 }
 
 TEST(NpuComputeBiuPipeline, OnlyRequiresUsedCoreClock)

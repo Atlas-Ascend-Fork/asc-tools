@@ -35,54 +35,71 @@ constexpr uint32_t CTRL_SHIFT = 28U;
 constexpr uint32_t EVENTS_SHIFT = 16U;
 constexpr uint32_t CTRL_MASK = 0xfU;
 constexpr uint32_t EVENTS_MASK = 0xfffU;
+// The upper two bits of a BIU region mark encode START or STOP.
+constexpr uint32_t TRACE_REGION_FLAG = 0x400U;
+constexpr uint32_t TRACE_STOP_FLAG = 0x800U;
+constexpr uint32_t TRACE_STOP_MASK = TRACE_REGION_FLAG | TRACE_STOP_FLAG;
+constexpr uint32_t TRACE_ID_MASK = 0x3ffU;
 constexpr uint32_t TIME_MASK = 0xffffU;
 constexpr std::size_t STAMP_WORD_COUNT = 4;
 constexpr std::size_t PIPE_COUNT = 7;
+constexpr uint32_t BUSY_SAMPLE_DELAY_CYCLES = 11U;
 constexpr std::array<uint16_t, 8> END_MARK_SEQUENCE = {0xd88, 0xd99, 0xdaa, 0xdbb, 0xdcc, 0xddd, 0xdee, 0xdff};
+// Chrome trace-viewer treats cname as a reserved palette key.
 constexpr std::array<const char*, 12> REGION_COLORS = {
-    "grass_green",
-    "green",
-    "pink",
-    "yellow",
-    "purple",
-    "blue",
-    "good",
-    "cyan",
-    "red",
+    "thread_state_running",
+    "rail_load",
     "thread_state_uninterruptible",
-    "head_dump_object_type",
+    "startup",
+    "detailed_memory_dump",
+    "rail_response",
+    "good",
+    "background_memory_dump",
+    "terrible",
+    "thread_state_runnable",
+    "heap_dump_object_type",
     "cq_build_attempt_passed",
 };
 
 struct PipeDescriptor {
     const char* name;
     const char* color;
+    const char* traceIdPipe;
 };
 
 constexpr std::array<PipeDescriptor, PIPE_COUNT> PIPE_DESCRIPTORS = {{
-    {"SCALAR", "startup"},
-    {"VECTOR", "rail_idle"},
-    {"CUBE", "rail_response"},
-    {"MTE1", "thread_state_iowait"},
-    {"MTE2", "yellow"},
-    {"MTE3", "rail_animation"},
-    {"FIXP", "thread_state_unknown"},
+    {"SCALAR", "startup", "PIPE_S"},
+    {"VECTOR", "rail_idle", "PIPE_V"},
+    {"CUBE", "rail_response", "PIPE_M"},
+    {"MTE1", "thread_state_iowait", "PIPE_MTE1"},
+    {"MTE2", "thread_state_runnable", "PIPE_MTE2"},
+    {"MTE3", "rail_animation", "PIPE_MTE3"},
+    {"FIXP", "thread_state_unknown", "PIPE_FIX"},
 }};
 
 enum class PipeState : uint8_t { Unknown, Idle, BusyUnknownStart, Busy };
 
-struct RegionStart {
-    double startUs = 0.0;
+struct EndProbe {
+    std::size_t startWord = 0;
+    std::size_t matched = 0;
+
+    void Observe(BiuPipe pipe, uint16_t id, std::size_t wordIndex)
+    {
+        if (pipe == BiuPipe::Scalar && id == END_MARK_SEQUENCE.front()) {
+            startWord = wordIndex;
+            matched = 1;
+        } else if (pipe == BiuPipe::Scalar && matched < END_MARK_SEQUENCE.size() && id == END_MARK_SEQUENCE[matched]) {
+            ++matched;
+        } else if (pipe != BiuPipe::Scalar || matched != END_MARK_SEQUENCE.size() || id != END_MARK_SEQUENCE.back()) {
+            matched = 0;
+        }
+    }
 };
 
-struct EndMarkState {
-    std::size_t eventStartIndex = 0;
-    std::size_t nextExpectedIndex = 0;
-};
-
+// A channel can switch away from and return to a block at any timestamp anchor.
+using BlockEndProbes = std::map<uint16_t, EndProbe>;
 struct ParsedChannelEvents {
     std::vector<BiuTraceEvent> events;
-    std::optional<EndMarkState> endMark;
 };
 
 using StampWords = std::array<uint32_t, STAMP_WORD_COUNT>;
@@ -302,21 +319,22 @@ aclptiResult FindOrigin(
 class ChannelParser {
 public:
     ChannelParser(
-        uint64_t replayId, int32_t deviceId, const aclptiPipelineKey& pipelineKey, const std::vector<uint32_t>& words,
-        uint64_t origin, const BiuClockConfig& clocks, ParsedChannelEvents& parsed, BiuParseStats& stats,
-        const std::vector<std::size_t>* breaks)
+        uint64_t replayId, const BiuPipelineReplay& replay, const aclptiPipelineKey& pipelineKey,
+        const std::vector<uint32_t>& words, uint64_t origin, const BiuClockConfig& clocks, ParsedChannelEvents& parsed,
+        BiuParseStats& stats, const std::vector<std::size_t>* breaks)
         : words_(words),
           reader_(words, origin, breaks),
           clocks_(clocks),
           stats_(stats),
-          channel_{replayId, deviceId, pipelineKey.groupId, pipelineKey.coreKind},
+          channel_{replayId, replay.deviceId, pipelineKey.groupId, pipelineKey.coreKind},
           events_(parsed.events),
-          endMark_(parsed.endMark),
+          regionNames_(replay.traceRegionNames.get()),
           coreFrequency_(ChannelFrequency(clocks, pipelineKey.coreKind))
     {}
 
     aclptiResult Run(std::size_t* failureWord)
     {
+        FindEndProbes();
         while (reader_.Position() < words_.size()) {
             const auto record = reader_.Read();
             wordOffset_ = record.wordOffset;
@@ -331,9 +349,10 @@ public:
                     {{channel_.groupId, channel_.coreKind},
                      record.status,
                      wordOffset_,
-                     TrimEndMarks(),
+                     events_.size(),
                      reader_.Position()});
                 regionStarts_.clear();
+                FindEndProbes();
             } else if (record.kind == RecordKind::Stamp || record.kind == RecordKind::End) {
                 ResetPipes();
             } else if (record.kind == RecordKind::Event) {
@@ -346,13 +365,21 @@ public:
     }
 
 private:
-    std::size_t TrimEndMarks()
+    // Only a complete scalar probe at the tail of this block and transport segment is internal.
+    void FindEndProbes()
     {
-        if (endMark_) {
-            events_.resize(endMark_->eventStartIndex);
-            endMark_.reset();
+        probes_.clear();
+        auto cursor = reader_;
+        while (cursor.Position() < words_.size()) {
+            const auto record = cursor.Read();
+            if (record.kind == RecordKind::Gap) {
+                break;
+            }
+            BiuPipe pipe;
+            if (record.kind == RecordKind::Event && DfxPipeForControl(Ctrl(words_[record.wordOffset]), &pipe)) {
+                probes_[cursor.Block()].Observe(pipe, Events(words_[record.wordOffset]), record.wordOffset);
+            }
         }
-        return events_.size();
     }
 
     void NoteInvalidTime()
@@ -397,6 +424,11 @@ private:
         if (!event.isDfx) {
             ++stats_.intervalCount;
         }
+        const auto probe = probes_.find(reader_.Block());
+        if (probe != probes_.end() && probe->second.matched == END_MARK_SEQUENCE.size() &&
+            wordOffset_ >= probe->second.startWord) {
+            return;
+        }
         events_.push_back(std::move(event));
     }
 
@@ -407,8 +439,18 @@ private:
             return;
         }
         const uint16_t regionId = Events(word);
-        UpdateEndMarks(regionId);
+        const auto previousSize = events_.size();
         ProcessDfxMark(pipe, regionId, now);
+        if (events_.size() == previousSize) {
+            return;
+        }
+        if ((regionId & TRACE_REGION_FLAG) == 0) {
+            return;
+        }
+        events_.back().markStamp = regionId;
+        if ((regionId & TRACE_STOP_MASK) == TRACE_REGION_FLAG) {
+            regionStarts_[{reader_.Block(), pipe, static_cast<uint16_t>(regionId & TRACE_ID_MASK)}] = previousSize;
+        }
         ProcessDfxStop(pipe, regionId, now);
     }
 
@@ -433,9 +475,12 @@ private:
             state = PipeState::Busy;
         } else if ((state == PipeState::Busy || state == PipeState::BusyUnknownStart) && !busy) {
             if (state == PipeState::Busy) {
+                // Correct the sampled Busy interval only. Preserve its width even at the replay origin.
+                const double delayUs = BUSY_SAMPLE_DELAY_CYCLES * MICROSECONDS_PER_SECOND / coreFrequency_;
+                const double startUs = std::max(0.0, starts_[index] - delayUs);
                 AppendEvent(
                     {channel_, static_cast<BiuPipe>(index), reader_.Block(), PIPE_DESCRIPTORS[index].name,
-                     PIPE_DESCRIPTORS[index].color, starts_[index], now - starts_[index], false});
+                     PIPE_DESCRIPTORS[index].color, startUs, now - starts_[index], false});
             }
             state = PipeState::Idle;
         }
@@ -450,46 +495,42 @@ private:
             AppendEvent(
                 {channel_, pipe, reader_.Block(), "MarkStamp" + std::to_string(regionId), "", now, end - now, true});
         }
-        if ((regionId & 0x400U) != 0 && (regionId & 0x800U) == 0) {
-            regionStarts_[{pipe, static_cast<uint16_t>(regionId & 0x3ffU)}] = RegionStart{now};
-        }
     }
 
     void ProcessDfxStop(BiuPipe pipe, uint16_t regionId, double now)
     {
-        if ((regionId & 0xc00U) != 0xc00U) {
+        if ((regionId & TRACE_STOP_MASK) != TRACE_STOP_MASK) {
             return;
         }
-        const uint16_t baseRegionId = regionId & 0x3ffU;
-        const auto key = std::make_pair(pipe, baseRegionId);
-        const auto start = regionStarts_.find(key);
+        const uint16_t baseRegionId = regionId & TRACE_ID_MASK;
+        const auto start = regionStarts_.find({reader_.Block(), pipe, baseRegionId});
         if (start == regionStarts_.end()) {
             return;
         }
-        const char* regionColor = REGION_COLORS[baseRegionId % REGION_COLORS.size()];
-        AppendEvent(BiuTraceEvent{
-            channel_, pipe, reader_.Block(), "Region" + std::to_string(baseRegionId), regionColor,
-            start->second.startUs, now - start->second.startUs, true});
+        BiuTraceEvent& startMark = events_[start->second];
         regionStarts_.erase(start);
-    }
-
-    void UpdateEndMarks(uint16_t regionId)
-    {
-        const auto marker = std::find(END_MARK_SEQUENCE.begin(), END_MARK_SEQUENCE.end(), regionId);
-        if (marker == END_MARK_SEQUENCE.end()) {
-            endMark_.reset();
+        const char* regionColor = REGION_COLORS[baseRegionId % REGION_COLORS.size()];
+        const double duration = now - startMark.startUs;
+        if (!ValidBiuEventTime(startMark.startUs, duration)) {
+            NoteInvalidTime();
             return;
         }
-        const std::size_t markerIndex = static_cast<std::size_t>(std::distance(END_MARK_SEQUENCE.begin(), marker));
-        if (markerIndex == 0U) {
-            endMark_ = EndMarkState{events_.size(), 1};
-        } else if (endMark_ && endMark_->nextExpectedIndex != END_MARK_SEQUENCE.size()) {
-            if (endMark_->nextExpectedIndex == markerIndex) {
-                ++endMark_->nextExpectedIndex;
-            } else {
-                endMark_.reset();
+        startMark.markStamp.reset();
+        events_.back().markStamp.reset();
+        if (regionNames_ != nullptr) {
+            const auto name = regionNames_->find({pipe, baseRegionId});
+            if (name != regionNames_->end() && !name->second.empty()) {
+                startMark.name = name->second;
+                startMark.color = regionColor;
+                startMark.durationUs = duration;
+                startMark.traceId = baseRegionId;
+                events_.pop_back(); // Drop only this matching STOP, whose START now carries the interval.
+                return;
             }
         }
+        events_.push_back(BiuTraceEvent{
+            channel_, pipe, reader_.Block(), "Region" + std::to_string(baseRegionId), regionColor, startMark.startUs,
+            duration, true});
     }
 
     void ResetPipes()
@@ -524,24 +565,41 @@ private:
     BiuParseStats& stats_;
     BiuChannelKey channel_;
     std::vector<BiuTraceEvent>& events_;
-    std::optional<EndMarkState>& endMark_;
+    const aclptiTraceRegionNames* regionNames_;
+    BlockEndProbes probes_;
     double coreFrequency_;
     std::size_t wordOffset_ = 0;
     std::array<PipeState, PIPE_COUNT> states_{};
     std::array<double, PIPE_COUNT> starts_{};
-    std::map<std::pair<BiuPipe, uint16_t>, RegionStart> regionStarts_;
+    std::map<std::tuple<uint16_t, BiuPipe, uint16_t>, std::size_t> regionStarts_;
 };
 
 aclptiResult ParseChannel(
-    uint64_t replayId, int32_t deviceId, const aclptiPipelineKey& pipelineKey, const std::vector<uint32_t>& words,
-    uint64_t origin, const BiuClockConfig& clocks, ParsedChannelEvents* parsed, BiuParseStats* stats,
-    std::size_t* failureWord, const std::vector<std::size_t>* breaks)
+    uint64_t replayId, const BiuPipelineReplay& replay, const aclptiPipelineKey& pipelineKey,
+    const std::vector<uint32_t>& words, uint64_t origin, const BiuClockConfig& clocks, ParsedChannelEvents* parsed,
+    BiuParseStats* stats, std::size_t* failureWord, const std::vector<std::size_t>* breaks)
 {
     if (parsed == nullptr || failureWord == nullptr) {
         return ACLPTI_ERROR_INVALID_PARAMETER;
     }
-    return ChannelParser(replayId, deviceId, pipelineKey, words, origin, clocks, *parsed, *stats, breaks)
-        .Run(failureWord);
+    const auto status =
+        ChannelParser(replayId, replay, pipelineKey, words, origin, clocks, *parsed, *stats, breaks).Run(failureWord);
+    // Include overwritten starts and marks retained on either side of a transport gap.
+    for (auto& event : parsed->events) {
+        if (!event.markStamp) {
+            continue;
+        }
+        const uint16_t id = *event.markStamp & TRACE_ID_MASK;
+        event.traceId = id;
+        event.name = "id:" + std::to_string(id);
+        if (replay.traceRegionNames) {
+            const auto it = replay.traceRegionNames->find({event.pipe, id});
+            if (it != replay.traceRegionNames->end() && !it->second.empty()) {
+                event.name = it->second;
+            }
+        }
+    }
+    return status;
 }
 
 const char* CoreSuffix(aclptiBiuCoreKind kind)
@@ -577,11 +635,6 @@ aclptiResult PublishParsedChannels(
     std::vector<ParsedChannelEvents>& parsedChannels, const BiuTraceEventSink& sink, BiuParseStats* stats)
 {
     for (ParsedChannelEvents& parsed : parsedChannels) {
-        if (parsed.endMark && parsed.endMark->eventStartIndex < parsed.events.size()) {
-            parsed.events.erase(
-                parsed.events.begin() + static_cast<std::ptrdiff_t>(parsed.endMark->eventStartIndex),
-                parsed.events.end());
-        }
         stats->dfxEventCount += static_cast<uint64_t>(
             std::count_if(parsed.events.begin(), parsed.events.end(), [](const auto& event) { return event.isDfx; }));
         for (const BiuTraceEvent& event : parsed.events) {
@@ -615,14 +668,12 @@ aclptiResult ParsePipelineChannels(
         auto status = ValidateChannel(key, clocks);
         if (status == ACLPTI_SUCCESS) {
             status = ParseChannel(
-                replayId, replay.deviceId, key, words, origin, clocks, &parsed, stats, &failureWord,
-                ChannelBreaks(replay, key));
+                replayId, replay, key, words, origin, clocks, &parsed, stats, &failureWord, ChannelBreaks(replay, key));
         }
         if (status == ACLPTI_SUCCESS) {
             hasSuccessfulChannel = true;
         } else {
-            const std::size_t retained =
-                parsed.endMark ? std::min(parsed.events.size(), parsed.endMark->eventStartIndex) : parsed.events.size();
+            const std::size_t retained = parsed.events.size();
             stats->channelFailures.push_back({key, status, failureWord, retained});
             hasRetainedEvents = hasRetainedEvents || retained != 0;
             if (firstError == ACLPTI_SUCCESS) {
@@ -709,6 +760,22 @@ const char* BiuTracePipeName(BiuPipe pipe) { return PIPE_DESCRIPTORS.at(static_c
 
 const char* BiuTracePipeColor(BiuPipe pipe) { return PIPE_DESCRIPTORS.at(static_cast<std::size_t>(pipe)).color; }
 
+std::optional<std::string> BiuTraceArgs(const BiuTraceEvent& event)
+{
+    if (!event.traceId) {
+        return std::nullopt;
+    }
+    const auto& descriptor = PIPE_DESCRIPTORS.at(static_cast<size_t>(event.pipe));
+    std::string args =
+        "{\"trace_id\":" + std::to_string(*event.traceId) + ",\"pipe_type\":" + TraceQuote(descriptor.traceIdPipe);
+    if (event.markStamp) {
+        const char* type = (*event.markStamp & TRACE_STOP_FLAG) != 0 ? "STOP" : "START";
+        args += ",\"markstamp\":" + std::to_string(*event.markStamp) + ",\"trace_type\":" + TraceQuote(type) +
+                ",\"trace_name\":" + TraceQuote(event.name);
+    }
+    return args + "}";
+}
+
 PipeTraceWriter::~PipeTraceWriter() { Abort(); }
 
 aclptiResult PipeTraceWriter::Begin(const boost::filesystem::path& outputPath, std::string* error)
@@ -760,7 +827,7 @@ aclptiResult PipeTraceWriter::Append(const BiuTraceEvent& event)
         trace_->Duration(
             {TraceQuote(BiuTraceProcessId(event.channel)), TraceQuote(descriptor.name), eventName,
              TraceNumber(event.startUs), TraceNumber(event.durationUs),
-             event.color.empty() ? descriptor.color : event.color, std::nullopt});
+             event.color.empty() ? descriptor.color : event.color, BiuTraceArgs(event)});
     } catch (const std::exception&) {
         state_ = State::Failed;
         return ACLPTI_ERROR_TRACE_WRITE;
@@ -893,7 +960,18 @@ aclptiResult WritePipeTraceManifest(
              << ",\"file\":" << TraceQuote(fragment.file)
              << ",\"biuRaw\":{\"syscntFrequencyHz\":" << fragment.clocks.syscntFrequencyHz
              << ",\"aicFrequencyHz\":" << fragment.clocks.aicFrequencyHz
-             << ",\"aivFrequencyHz\":" << fragment.clocks.aivFrequencyHz << ",\"channels\":[";
+             << ",\"aivFrequencyHz\":" << fragment.clocks.aivFrequencyHz;
+        if (fragment.traceRegionNames && !fragment.traceRegionNames->empty()) {
+            json << ",\"traceRegionNames\":[";
+            bool first = true;
+            for (const auto& [key, name] : *fragment.traceRegionNames) {
+                json << (first ? "" : ",") << "{\"pipe\":" << static_cast<unsigned int>(key.first)
+                     << ",\"id\":" << key.second << ",\"name\":" << TraceQuote(name) << "}";
+                first = false;
+            }
+            json << "]";
+        }
+        json << ",\"channels\":[";
         const char* separator = "";
         for (const auto& channel : fragment.channels) {
             json << separator;

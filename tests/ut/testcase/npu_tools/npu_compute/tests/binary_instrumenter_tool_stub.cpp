@@ -200,6 +200,8 @@ void TuneProbe(const std::vector<std::string>& args)
     Require(
         (std::find(args.begin(), args.end(), "--kernel-bounded-pcstb-mode") != args.end()) == simtStart,
         "Only SIMT sampling must preserve business instruction scheduling");
+    Require(std::puts("TUNE-INFO: InstrumentBlockCount") != EOF, "Failed to write tuner output");
+    Require(std::fputs("BOLT-WARNING: test diagnostic\n", stderr) != EOF, "Failed to write tuner diagnostic");
     const char* skipSimtInsertion = std::getenv("NPU_COMPUTE_TEST_SIMT_PROBE_NOT_INSERTED");
     if (simtStart) {
         const bool inserted = skipSimtInsertion == nullptr || skipSimtInsertion[0] == '\0';

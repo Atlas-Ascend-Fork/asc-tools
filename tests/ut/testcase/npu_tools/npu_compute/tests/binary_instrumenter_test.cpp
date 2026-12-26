@@ -35,10 +35,13 @@ namespace {
 
 std::vector<char> MakeElfWithKernelArgumentSizes(
     const std::vector<std::uint32_t>& argumentSizes,
-    const std::vector<std::pair<std::uint32_t, std::uint32_t>>& parameters = {})
+    const std::vector<std::pair<std::uint32_t, std::uint32_t>>& parameters = {}, std::string_view traceNames = {},
+    std::string_view kernelMetadataName = ".ascend.meta.test_kernel")
 {
-    constexpr char sectionNames[] = "\0.shstrtab\0__CCE_KernelArgSize\0.ascend.meta.test_kernel\0";
-    const std::string names(sectionNames, sizeof(sectionNames));
+    constexpr char sectionNames[] = "\0.shstrtab\0__CCE_KernelArgSize\0.ascend.meta.cannbotdslprofile";
+    std::string names(sectionNames, sizeof(sectionNames));
+    const auto kernelNameOffset = names.size();
+    names.append(kernelMetadataName).push_back('\0');
     constexpr std::size_t kNamesSection = 1;
     constexpr std::size_t kArgumentsSection = 2;
     constexpr std::size_t kMetadataSection = 3;
@@ -47,8 +50,11 @@ std::vector<char> MakeElfWithKernelArgumentSizes(
     constexpr std::size_t kParameterWordCount = 9;
     constexpr std::uint16_t kSummaryTag = 16;
     constexpr std::uint16_t kParameterTag = 17;
-    const std::size_t sectionCount =
-        argumentSizes.empty() && parameters.empty() ? kNamesSection + 1 : kMetadataSection + 1;
+    constexpr std::size_t kTraceNamesSection = kMetadataSection + 1;
+    std::size_t sectionCount = argumentSizes.empty() && parameters.empty() ? kNamesSection + 1 : kMetadataSection + 1;
+    if (!traceNames.empty()) {
+        sectionCount = kTraceNamesSection + 1;
+    }
     const std::size_t sectionHeadersOffset = sizeof(Elf64_Ehdr);
     const std::size_t sectionNamesOffset = sectionHeadersOffset + sectionCount * sizeof(Elf64_Shdr);
     const std::size_t argumentSizesOffset = sectionNamesOffset + names.size();
@@ -93,7 +99,7 @@ std::vector<char> MakeElfWithKernelArgumentSizes(
         }
     }
     const std::size_t metadataEnd = metadataOffset + metadata.size();
-    std::vector<char> image(metadataEnd, 0);
+    std::vector<char> image(metadataEnd + traceNames.size(), 0);
 
     Elf64_Ehdr header{};
     std::copy_n(
@@ -133,7 +139,7 @@ std::vector<char> MakeElfWithKernelArgumentSizes(
     }
     if (!metadata.empty()) {
         Elf64_Shdr metadataHeader{};
-        metadataHeader.sh_name = static_cast<Elf64_Word>(names.find(".ascend.meta.test_kernel"));
+        metadataHeader.sh_name = static_cast<Elf64_Word>(kernelNameOffset);
         metadataHeader.sh_type = SHT_NOTE;
         metadataHeader.sh_offset = metadataOffset;
         metadataHeader.sh_size = metadata.size();
@@ -156,6 +162,18 @@ std::vector<char> MakeElfWithKernelArgumentSizes(
         std::copy_n(
             reinterpret_cast<const unsigned char*>(metadata.data()), metadata.size(),
             reinterpret_cast<unsigned char*>(image.data() + metadataOffset));
+    }
+    if (!traceNames.empty()) {
+        Elf64_Shdr traceHeader{};
+        traceHeader.sh_name = static_cast<Elf64_Word>(names.find(".ascend.meta.cannbotdslprofile"));
+        traceHeader.sh_type = SHT_NOTE;
+        traceHeader.sh_offset = metadataEnd;
+        traceHeader.sh_size = traceNames.size();
+        traceHeader.sh_addralign = 1;
+        std::copy_n(
+            reinterpret_cast<const char*>(&traceHeader), sizeof(traceHeader),
+            image.data() + sectionHeadersOffset + kTraceNamesSection * sizeof(Elf64_Shdr));
+        std::copy(traceNames.begin(), traceNames.end(), image.data() + metadataEnd);
     }
     return image;
 }
@@ -331,14 +349,100 @@ void RunIsolatedScenario(
     ASSERT_FALSE(result.timedOut);
     ASSERT_EQ(result.signal, 0) << result.standardOutput << result.standardError;
     ASSERT_EQ(result.exitCode, 0) << result.standardOutput << result.standardError;
-    if (toolsUsed && simtStart) {
-        EXPECT_NE(result.standardError.find("TUNE-INFO: probeFunc:"), std::string::npos);
-        EXPECT_NE(result.standardError.find(simtProbeInserted ? "StubTimes: 1" : "StubTimes: 0"), std::string::npos);
+    EXPECT_EQ(result.standardOutput.find("TUNE-INFO:"), std::string::npos);
+    if (toolsUsed && simtStart && !simtProbeInserted) {
+        EXPECT_NE(result.standardError.find("BOLT-WARNING: test diagnostic"), std::string::npos);
+        EXPECT_NE(result.standardError.find("StubTimes: 0"), std::string::npos);
+    } else {
+        EXPECT_EQ(result.standardError.find("TUNE-INFO:"), std::string::npos);
+        EXPECT_EQ(result.standardError.find("BOLT-WARNING: test diagnostic"), std::string::npos);
     }
     CheckToolCallsAndCleanup(root, toolsUsed, simtStart);
 }
 
 } // namespace
+
+TEST(NpuComputeTraceRegionNames, ReadsPipeSpecificRowsAcrossRepeatedArrays)
+{
+    // A linked device image can contain multiple NUL-separated copies of the same array.
+    const std::string rows = R"([
+        {"pipe_type":"PIPE_S","trace_id":3,"name":"load3d_mmad"},
+        {"pipe_type":"PIPE_V","trace_id":3,"name":"vector"},
+        {"pipe_type":"PIPE_M","trace_id":3,"name":"cube"},
+        {"pipe_type":"PIPE_MTE1","trace_id":3,"name":"l1"},
+        {"pipe_type":"PIPE_MTE2","trace_id":3,"name":"l2"},
+        {"pipe_type":"PIPE_MTE3","trace_id":3,"name":"l3"},
+        {"pipe_type":"PIPE_FIX","trace_id":1023,"name":"\u03bb\"store"}
+    ])";
+    const auto elf = MakeElfWithKernelArgumentSizes({}, {}, rows + '\0' + rows);
+    const auto names = aclpti::profiling::ReadTraceRegionNames(elf.data(), elf.size());
+    ASSERT_NE(names, nullptr);
+    const aclptiTraceRegionNames expected{
+        {{aclptiBiuPipe::Scalar, 3}, "load3d_mmad"},
+        {{aclptiBiuPipe::Vector, 3}, "vector"},
+        {{aclptiBiuPipe::Cube, 3}, "cube"},
+        {{aclptiBiuPipe::Mte1, 3}, "l1"},
+        {{aclptiBiuPipe::Mte2, 3}, "l2"},
+        {{aclptiBiuPipe::Mte3, 3}, "l3"},
+        {{aclptiBiuPipe::Fixp, 1023}, u8"\u03bb\"store"}};
+    EXPECT_EQ(*names, expected);
+}
+
+TEST(NpuComputeTraceRegionNames, SkipsInvalidRowsAndKeepsConflictingKeysUnmapped)
+{
+    const std::string rows = R"([
+        null, {}, {"pipe_type":"OTHER","trace_id":5,"name":"unknown"},
+        {"pipe_type":"PIPE_S","trace_id":-1,"name":"negative"},
+        {"pipe_type":"PIPE_S","trace_id":1024,"name":"large"},
+        {"pipe_type":"PIPE_S","trace_id":3.0,"name":"real"},
+        {"pipe_type":"PIPE_S","trace_id":"3","name":"string ID"},
+        {"pipe_type":"PIPE_S","trace_id":5,"name":1},
+        {"pipe_type":"PIPE_S","trace_id":6,"name":""},
+        {"pipe_type":"PIPE_S","trace_id":7,"name":"ab\u0000cd"},
+        {"pipe_type":"PIPE_S","trace_id":4,"name":"first"},
+        {"pipe_type":"PIPE_M","trace_id":4,"name":"keep"}
+    ])";
+    const std::string conflict = R"([{"pipe_type":"PIPE_S","trace_id":4,"name":"second"}])";
+    const auto elf = MakeElfWithKernelArgumentSizes({}, {}, rows + '\0' + conflict + '\0' + rows + '\0');
+    const auto names = aclpti::profiling::ReadTraceRegionNames(elf.data(), elf.size());
+    ASSERT_NE(names, nullptr);
+    const aclptiTraceRegionNames expected{{{aclptiBiuPipe::Cube, 4}, "keep"}};
+    EXPECT_EQ(*names, expected);
+}
+
+TEST(NpuComputeTraceRegionNames, ReadsAllTenBitIdsAndSkipsAnOversizedLabel)
+{
+    std::ostringstream rows;
+    rows << '[';
+    const std::string label(1024, 'a');
+    for (unsigned id = 0; id < 1024; ++id) {
+        rows << R"({"pipe_type":"PIPE_S","trace_id":)" << id << R"(,"name":")" << label << R"("},)";
+    }
+    rows << R"({"pipe_type":"PIPE_V","trace_id":0,"name":")" << label << R"(a"}])";
+    const auto elf = MakeElfWithKernelArgumentSizes({}, {}, rows.str());
+    const auto names = aclpti::profiling::ReadTraceRegionNames(elf.data(), elf.size());
+    ASSERT_NE(names, nullptr);
+    EXPECT_EQ(names->size(), 1024U);
+    EXPECT_EQ(names->at({aclptiBiuPipe::Scalar, 0}), label);
+    EXPECT_EQ(names->at({aclptiBiuPipe::Scalar, 1023}), label);
+    EXPECT_EQ(names->count({aclptiBiuPipe::Vector, 0}), 0U);
+}
+
+TEST(NpuComputeTraceRegionNames, FallsBackOnAbsentMalformedOrTruncatedData)
+{
+    const auto original = MakeElfWithKernelArgumentSizes({32});
+    EXPECT_EQ(aclpti::profiling::ReadTraceRegionNames(original.data(), original.size()), nullptr);
+    EXPECT_EQ(aclpti::profiling::ReadTraceRegionNames(nullptr, original.size()), nullptr);
+    const std::string valid = R"([{"pipe_type":"PIPE_S","trace_id":0,"name":"keep"}])";
+    const auto invalidUtf8 =
+        std::string(R"([{"pipe_type":"PIPE_M","trace_id":1,"name":")") + static_cast<char>(0xff) + R"("}])";
+    for (const std::string& bytes : {std::string("{}"), valid + '\0' + "[invalid]", invalidUtf8}) {
+        const auto elf = MakeElfWithKernelArgumentSizes({}, {}, bytes);
+        EXPECT_EQ(aclpti::profiling::ReadTraceRegionNames(elf.data(), elf.size()), nullptr);
+    }
+    const auto elf = MakeElfWithKernelArgumentSizes({}, {}, valid);
+    EXPECT_EQ(aclpti::profiling::ReadTraceRegionNames(elf.data(), elf.size() - 1), nullptr);
+}
 
 TEST(NpuComputeBinaryInstrumenter, RejectsMissingArgumentMetadataBeforeInvokingTools)
 {
@@ -356,7 +460,9 @@ TEST(NpuComputeBinaryInstrumenter, ReusesProbeAcrossLinkFailureAndConcurrentInst
 {
     RunIsolatedScenario(true, [] {
         const auto input = MakeElfWithKernelArgumentSizes({40, 31, 16}, {{0, 232}});
-        const auto aggregateInput = MakeElfWithKernelArgumentSizes({}, {{24, 24}, {0, 24}});
+        // This kernel's real TLVs share the JSON section's prefix and are the only source for its argument layout.
+        const auto aggregateInput = MakeElfWithKernelArgumentSizes(
+            {}, {{24, 24}, {0, 24}}, "{broken JSON", ".ascend.meta.cannbotdslprofile_helper");
         std::vector<char> output;
         // The tool stub fails the first link; later calls must reuse the compiled probe.
         ASSERT_FALSE(aclpti::profiling::InstrumentKernelEnd(input.data(), input.size(), output));

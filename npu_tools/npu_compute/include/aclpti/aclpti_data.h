@@ -24,6 +24,7 @@
 #include <tuple>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 enum aclptiCoreType : uint8_t {
@@ -157,6 +158,9 @@ struct aclptiRawDataChunk {
 };
 
 enum class aclptiBiuCoreKind : uint8_t { Aic, Aiv0, Aiv1 };
+enum class aclptiBiuPipe : uint8_t { Scalar, Vector, Cube, Mte1, Mte2, Mte3, Fixp };
+using aclptiTraceRegionNames = std::map<std::pair<aclptiBiuPipe, uint16_t>, std::string>;
+
 enum class aclptiBiuFormat : uint8_t { Unknown = 0, Chip6 = 1 };
 
 struct aclptiPipelineKey {
@@ -219,6 +223,7 @@ struct aclptiPipelineData {
     aclptiReplayStats stats;
     aclptiBiuFormat format = aclptiBiuFormat::Unknown;
     aclptiBiuChannelChunks channels;
+    std::shared_ptr<const aclptiTraceRegionNames> traceRegionNames{};
 };
 
 // The probe displacement is filled after stream synchronization, before result delivery.

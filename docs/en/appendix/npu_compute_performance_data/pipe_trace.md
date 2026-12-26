@@ -22,12 +22,13 @@ The root is a JSON object with Chrome Trace events in `traceEvents`.
 | Field | JSON type | Meaning |
 |---|---|---|
 | `ph` | string | Always `"X"`, which denotes a complete interval. |
-| `name` | string | Interval name, which is a pipeline name, `MarkStamp<regionId>`, or `Region<baseRegionId>`. |
+| `name` | string | Interval name, which is a pipeline name, a user-defined region name, `MarkStamp<regionId>`, or `Region<baseRegionId>`. |
 | `pid` | string | Track group identifier. |
 | `tid` | string | Track identifier within the group. It is the name of the associated pipeline and matches `name` for ordinary events. |
 | `ts` | number | Interval start in microseconds. The value is finite and non-negative. |
 | `dur` | number | Interval duration in microseconds. The value is finite and non-negative. |
-| `cname` | string | Event color, selected by the pipeline or the DFX Region ID. |
+| `cname` | string | Optional reserved Chrome Trace color name. |
+| `args` | object | Named regions contain the numeric `trace_id` and the ELF `pipe_type`, for example `PIPE_M`. |
 
 <a name="pipelines-and-tracks"></a>
 <a name="groups-and-tracks"></a>
@@ -42,7 +43,7 @@ Each track in a group shows busy intervals for its corresponding hardware pipeli
 | VECTOR | rail_idle | Vector pipeline busy interval. |
 | CUBE | rail_response | Cube pipeline busy interval. |
 | MTE1 | thread_state_iowait | MTE1 transfer pipeline busy interval. |
-| MTE2 | yellow | MTE2 transfer pipeline busy interval. |
+| MTE2 | thread_state_runnable | MTE2 transfer pipeline busy interval. |
 | MTE3 | rail_animation | MTE3 transfer pipeline busy interval. |
 | FIXP | thread_state_unknown | Fixpipe pipeline busy interval. |
 
@@ -56,9 +57,17 @@ process<process_ordinal>.result<result_sequence>.device<device_id>.replay<replay
 
 `process_ordinal` is the index of the source process directory in sorted order, and `result_sequence` is the result sequence number. `device_id` and `replay_id` identify the device and replay. `core` is `cubecore`, `veccore0`, or `veccore1`. `group_id` is the hardware sampling group number and ranges from 0 to 5. It cannot be used to infer the logical Block, physical core, or number of cores enabled.
 
+## User-defined TraceID regions
+
+When you run `npu-compute --section Pipeline -- ./app`, the tool reads `.ascend.meta.cannbotdslprofile` from the loaded device ELF. The DSL writes a UTF-8 JSON array of entries with `name`, `pipe_type`, and an integer `trace_id` (0–1023). Identical entries in NUL-separated arrays are deduplicated.
+
+For example, with `{"pipe_type":"PIPE_M","trace_id":3,"name":"load3d_mmad"}`, a sampled START(3) and STOP(3) on the same block and CUBE pipeline produce one `load3d_mmad` interval at the sampled timestamps. Unpaired user marks and ordinary MarkStamp events are visible individually. A missing or malformed table, or a conflicting entry for that key, leaves the numeric interval name, such as `Region3`. The tool uses the collected marks without inserting padding MarkStamp instructions.
+
 ## Time base and interpretation
 
 Each replay has an independent time axis starting at its earliest valid sample timestamp. Both `ts` and `dur` are in microseconds. `displayTimeUnit` controls the viewer display unit. An event ends at `ts + dur`. Use `ts` to determine event order within the same replay. Busy intervals on different pipelines can overlap. Use the Kernel’s own timing records for its total duration. The trace includes busy intervals with both endpoints.
+
+To compensate for sampling delay, each Busy interval is shifted left by 11 cycles of its core. If the shifted start precedes the replay origin, the interval starts at zero and retains its original duration. MarkStamp and TraceID timestamps are unchanged.
 
 ## Example
 

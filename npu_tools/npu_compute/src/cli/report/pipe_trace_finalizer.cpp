@@ -12,6 +12,7 @@
 #include "compute/biu/biu_pipeline.h"
 
 #include <boost/filesystem.hpp>
+#include <boost/json.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/system/error_code.hpp>
@@ -25,12 +26,15 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <fstream>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -39,16 +43,19 @@ namespace npucompute::cli {
 namespace {
 
 struct TraceEvent {
-    std::string color;
+    std::optional<std::string> color;
     double duration = 0.0;
     std::string name;
     std::string phase;
     std::string pid;
     std::string tid;
     double timestamp = 0.0;
+    std::optional<std::string> argsJson;
+    bool isMark = false;
 };
 
 struct RawBiuFragment {
+    std::shared_ptr<const aclptiTraceRegionNames> traceRegionNames;
     BiuClockConfig clocks;
     std::vector<BiuRawChannelInfo> channels;
     uint64_t fileBytes = 0;
@@ -95,7 +102,14 @@ bool ParseUint64(const std::string& value, uint64_t* result)
 bool ReadJson(const boost::filesystem::path& path, boost::property_tree::ptree* root, std::string* error)
 {
     try {
-        boost::property_tree::read_json(path.string(), *root);
+        constexpr std::size_t bytesPerMiB = std::size_t{1024} * 1024U;
+        constexpr std::size_t maxManifestBytes = 64U * bytesPerMiB;
+        std::string content;
+        if (!asctools::security::ReadTextFile(path.string(), content, maxManifestBytes)) {
+            return Fail("read PipeTrace manifest failed: " + path.string(), error);
+        }
+        std::istringstream input(content);
+        boost::property_tree::read_json(input, *root);
         return true;
     } catch (const std::exception& exception) {
         return Fail("parse JSON failed: " + path.string() + ": " + exception.what(), error);
@@ -108,27 +122,65 @@ bool IsSafeFragmentName(const std::string& name)
     return !name.empty() && path == path.filename() && name != "." && name != ".." && name[0] != '.';
 }
 
+auto OpenFragment(const boost::filesystem::path& path)
+{
+    const auto closeFile = [](std::FILE* file) { std::fclose(file); };
+    return std::unique_ptr<std::FILE, decltype(closeFile)>(
+        asctools::security::OpenBinaryFile(path.string(), asctools::security::BinaryFileMode::Read), closeFile);
+}
+
+bool ReadFragmentJson(const boost::filesystem::path& path, boost::json::value& json, std::string* error)
+{
+    const auto input = OpenFragment(path);
+    if (!input) {
+        return Fail("open PipeTrace fragment failed: " + path.string(), error);
+    }
+    boost::json::parse_options options;
+    options.numbers = boost::json::number_precision::precise;
+    boost::json::stream_parser parser({}, options);
+    constexpr std::size_t readChunkBytes = 4096U;
+    std::array<char, readChunkBytes> buffer{};
+    while (const auto count = std::fread(buffer.data(), 1, buffer.size(), input.get())) {
+        parser.write(buffer.data(), count);
+    }
+    if (std::ferror(input.get()) != 0) {
+        return Fail("read PipeTrace fragment failed: " + path.string(), error);
+    }
+    parser.finish();
+    json = parser.release();
+    return true;
+}
+
 bool ReadFragment(const boost::filesystem::path& path, Fragment* fragment, std::string* error)
 {
-    boost::property_tree::ptree root;
-    if (!ReadJson(path, &root, error)) {
-        return false;
-    }
     try {
-        if (root.get<std::string>("displayTimeUnit") != "ns" || root.get<std::string>("profilingType") != "op" ||
-            root.get<int>("schemaVersion") != 1) {
+        boost::json::value json;
+        if (!ReadFragmentJson(path, json, error)) {
+            return false;
+        }
+        const auto& root = json.as_object();
+        if (root.at("displayTimeUnit").as_string() != "ns" || root.at("profilingType").as_string() != "op" ||
+            root.at("schemaVersion").to_number<int>() != 1) {
             return Fail("PipeTrace fragment header is invalid: " + path.string(), error);
         }
-        for (const auto& item : root.get_child("traceEvents")) {
-            const auto& node = item.second;
+        for (const auto& item : root.at("traceEvents").as_array()) {
+            const auto& node = item.as_object();
             TraceEvent event;
-            event.color = node.get<std::string>("cname");
-            event.duration = node.get<double>("dur");
-            event.name = node.get<std::string>("name");
-            event.phase = node.get<std::string>("ph");
-            event.pid = node.get<std::string>("pid");
-            event.tid = node.get<std::string>("tid");
-            event.timestamp = node.get<double>("ts");
+            if (const auto* color = node.if_contains("cname")) {
+                event.color = std::string(color->as_string());
+            }
+            event.duration = node.at("dur").to_number<double>();
+            event.name = std::string(node.at("name").as_string());
+            event.phase = std::string(node.at("ph").as_string());
+            event.pid = std::string(node.at("pid").as_string());
+            event.tid = std::string(node.at("tid").as_string());
+            event.timestamp = node.at("ts").to_number<double>();
+            event.isMark = event.name != event.tid;
+            if (const auto* args = node.if_contains("args")) {
+                event.isMark =
+                    event.isMark || args->as_object().contains("trace_id") || args->as_object().contains("markstamp");
+                event.argsJson = boost::json::serialize(args->as_object());
+            }
             if (event.phase != "X" || event.pid.empty() || event.name.empty() || event.tid.empty() ||
                 !ValidBiuEventTime(event.timestamp, event.duration)) {
                 return Fail("PipeTrace fragment event is invalid: " + path.string(), error);
@@ -168,6 +220,22 @@ bool ReadGapFragments(const boost::property_tree::ptree& node, BiuRawChannelInfo
 
 bool ReadRawBiuMetadata(const boost::property_tree::ptree& node, RawBiuFragment& raw)
 {
+    if (const auto table = node.get_child_optional("traceRegionNames")) {
+        auto names = std::make_shared<aclptiTraceRegionNames>();
+        for (const auto& entry : *table) {
+            const auto pipe = entry.second.get<unsigned int>("pipe");
+            const auto id = entry.second.get<unsigned int>("id");
+            if (pipe > static_cast<unsigned int>(BiuPipe::Fixp) || id > 0x3ffU ||
+                !names
+                     ->emplace(
+                         std::make_pair(static_cast<BiuPipe>(pipe), static_cast<uint16_t>(id)),
+                         entry.second.get<std::string>("name"))
+                     .second) {
+                return false;
+            }
+        }
+        raw.traceRegionNames = std::move(names);
+    }
     raw.clocks.syscntFrequencyHz = node.get<double>("syscntFrequencyHz");
     raw.clocks.aicFrequencyHz = node.get<double>("aicFrequencyHz");
     raw.clocks.aivFrequencyHz = node.get<double>("aivFrequencyHz");
@@ -312,9 +380,7 @@ bool ReadRawBiuChannels(
     std::vector<std::string>* issues)
 {
     const auto& raw = *fragment.rawBiu;
-    const auto closeFile = [](std::FILE* file) { std::fclose(file); };
-    const std::unique_ptr<std::FILE, decltype(closeFile)> input(
-        asctools::security::OpenBinaryFile(path.string(), asctools::security::BinaryFileMode::Read), closeFile);
+    const auto input = OpenFragment(path);
     if (!input) {
         return Fail("open raw BIU artifact failed: " + path.string(), error);
     }
@@ -386,6 +452,7 @@ bool DecodeRawBiuFragment(
     try {
         BiuPipelineReplay replay;
         replay.deviceId = fragment.deviceId;
+        replay.traceRegionNames = fragment.rawBiu->traceRegionNames;
         replay.format = aclptiBiuFormat::Chip6;
         if (!ReadRawBiuChannels(path, fragment, replay, error, issues)) {
             return false;
@@ -396,12 +463,14 @@ bool DecodeRawBiuFragment(
             [&fragment](const BiuTraceEvent& event) {
                 fragment.events.push_back(
                     {event.color.empty() ? BiuTracePipeColor(event.pipe) : event.color, event.durationUs, event.name,
-                     "X", BiuTraceProcessId(event.channel), BiuTracePipeName(event.pipe), event.startUs});
+                     "X", BiuTraceProcessId(event.channel), BiuTracePipeName(event.pipe), event.startUs,
+                     BiuTraceArgs(event), event.isDfx});
                 return ACLPTI_SUCCESS;
             },
             &stats);
         RecordBiuChannelFailures(fragment, stats, issues);
-        if (stats.incompleteIntervalCount != 0) {
+        const char* debug = std::getenv("NPU_COMPUTE_DEBUG");
+        if (stats.incompleteIntervalCount != 0 && debug != nullptr && std::strcmp(debug, "1") == 0) {
             std::fprintf(
                 stderr, "[WARNING] npu-compute: BIU device=%d replay=%llu skipped %llu incomplete intervals\n",
                 fragment.deviceId, static_cast<unsigned long long>(fragment.replayId),
@@ -489,6 +558,78 @@ std::string FinalProcessId(const Fragment& fragment, const std::string& pid, boo
            ".device" + std::to_string(fragment.deviceId) + ".replay" + std::to_string(fragment.replayId) + "." + pid;
 }
 
+struct PipeTracks {
+    std::vector<const TraceEvent*> busy;
+    std::vector<const TraceEvent*> marks;
+};
+
+struct PipeIdentity {
+    const std::string& pidJson;
+    const std::string& pipe;
+};
+
+void WritePipeTracks(TraceWriter& trace, const PipeIdentity& identity, PipeTracks& tracks)
+{
+    const auto& pid = identity.pidJson;
+    const auto& pipe = identity.pipe;
+    const auto pipeTid = TraceQuote(pipe + "_PIPE");
+    const auto markTid = TraceQuote(pipe + "_MARK");
+    std::stable_sort(tracks.busy.begin(), tracks.busy.end(), [](const TraceEvent* lhs, const TraceEvent* rhs) {
+        return lhs->timestamp < rhs->timestamp;
+    });
+    for (const auto* event : tracks.busy) {
+        trace.Duration(
+            {pid, pipeTid, event->name, TraceNumber(event->timestamp), TraceNumber(event->duration), event->color,
+             event->argsJson});
+    }
+    for (const auto* event : tracks.marks) {
+        trace.Duration(
+            {pid, markTid, event->name, TraceNumber(event->timestamp), TraceNumber(event->duration), event->color,
+             event->argsJson});
+    }
+}
+
+void WriteFragmentEvents(TraceWriter& trace, const Fragment& fragment, bool qualifyPid)
+{
+    std::map<std::string, std::map<std::string, PipeTracks>> groups;
+    for (const auto& event : fragment.events) {
+        auto& tracks = groups[event.pid][event.tid];
+        if (event.isMark) {
+            tracks.marks.push_back(&event);
+            continue;
+        }
+        const double end = event.timestamp + event.duration;
+        if (!std::isfinite(end)) {
+            throw std::overflow_error("invalid PipeTrace interval end");
+        }
+        tracks.busy.push_back(&event);
+    }
+    static const std::vector<std::string> cubeOrder = {"FIXP", "SCALAR", "MTE1", "CUBE", "MTE2"};
+    static const std::vector<std::string> vectorOrder = {"MTE2", "SCALAR", "VECTOR", "MTE3"};
+    for (auto& [group, pipes] : groups) {
+        const auto pid = TraceQuote(FinalProcessId(fragment, group, qualifyPid));
+        const auto& order = group.find("veccore") != std::string::npos ? vectorOrder : cubeOrder;
+        size_t index = 1;
+        const auto emit = [&trace, &pid, &index](const std::string& pipe, PipeTracks& tracks) {
+            for (const auto* suffix : {"_PIPE", "_MARK"}) {
+                trace.Metadata(
+                    {pid, TraceQuote(pipe + suffix), "thread_sort_index", "sort_index", std::to_string(index++)});
+            }
+            WritePipeTracks(trace, {pid, pipe}, tracks);
+        };
+        for (const auto& name : order) {
+            const auto it = pipes.find(name);
+            if (it != pipes.end()) {
+                emit(it->first, it->second);
+                pipes.erase(it);
+            }
+        }
+        for (auto& [name, tracks] : pipes) {
+            emit(name, tracks);
+        }
+    }
+}
+
 bool WriteFinalTrace(
     const boost::filesystem::path& collectionDirectory, const std::vector<Fragment>& fragments, std::string* error)
 {
@@ -511,12 +652,7 @@ bool WriteFinalTrace(
         TraceWriter trace(*output, TraceLayout::Pipeline);
         const bool qualifyPid = fragments.size() > 1U;
         for (const Fragment& fragment : fragments) {
-            for (const TraceEvent& event : fragment.events) {
-                const auto pid = FinalProcessId(fragment, event.pid, qualifyPid);
-                trace.Duration(
-                    {TraceQuote(pid), TraceQuote(event.tid), event.name, TraceNumber(event.timestamp),
-                     TraceNumber(event.duration), event.color, std::nullopt});
-            }
+            WriteFragmentEvents(trace, fragment, qualifyPid);
         }
         trace.Finish();
         output->Close();

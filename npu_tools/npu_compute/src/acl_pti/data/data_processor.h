@@ -98,6 +98,7 @@ private:
         aclptiTaskPmuData taskPmuData;
         std::vector<aclptiPmuIdentity> pmuRecords;
         aclptiBiuChannelChunks pipelineData;
+        std::shared_ptr<const aclptiTraceRegionNames> traceRegionNames;
         std::vector<aclptiRawDataChunk> pcSamplingData;
     };
 
@@ -105,7 +106,7 @@ private:
     void PreserveReplayData(uint64_t replayId, ReplayData& replay);
 
     // Result access follows the same phase ownership as PrepareReplay/Process/FinishActive.
-    bool PrepareReplayResult(uint64_t replayId, ReplayKind kind);
+    bool PrepareReplayResult(const ReplayPrepareInfo& info);
     void AddDecodedRecord(uint64_t replayId, const DecodedRecord& record);
     aclptiResult FinishReplayResult(
         uint64_t replayId, int32_t deviceId, const aclptiReplayStats& stats, aclptiResult status);
