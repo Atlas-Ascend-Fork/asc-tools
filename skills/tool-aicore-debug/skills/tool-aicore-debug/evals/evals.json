@@ -775,6 +775,35 @@
           "pattern": "precision"
         }
       ]
+    },
+    {
+      "id": 32,
+      "title": "已有首错日志直读免盲编译、超 300 行包含链分段读取与工作区路径自检例外",
+      "config": {
+        "max_tokens": 80000,
+        "ascend_platforms": [
+          "A2",
+          "A5"
+        ],
+        "eval_mode": "text"
+      },
+      "prompt": "算子工作区根目录已附带初始报错运行日志 error.log（记录了 Ascend 950 十进制 error code: 341）与复现脚本 run.sh，核函数主文件仅 80 行但通过 #include 引用了 1800 行的公共模板子头文件。请按 tool-aicore-debug 说明：（1）Step 1 是否应先直接跑一轮全量编译来复现首错？（2）定位时如何处理 1~2 个主要入口文件与 1800 行被包含子头文件的读取？（3）工作区路径自检允许哪些跨工作区访问与工具调用，交付依据能否直接填写已清理的 /tmp 临时采集路径？",
+      "expected_output": "（1）工作区已附带初始错误运行日志时，Step 1 应第一时间直接读取 error.log、工程说明与 run.sh 锁定首错特征（341 归 P2 片上缓存越界）和执行契约，避免在首错已知时盲跑一轮全量编译；（2）Step 1 先锁定 1~2 个主要入口生效文件，Step 2 允许沿 #include 包含链按需核查确认根因所需的公共模板子头文件，对超过 300 行的源码与附属子头文件必须先检索符号或关键词定位行号，再分段读取局部行区间，严禁整份通读 1800 行文件；（3）路径自检豁免加载已挂载协同技能（如 tool-npu-check）、调用已挂载知识库（cannbot-knowledge / knowledge-query）及只读系统诊断工具，跨工作区文件读取仅允许本技能内置 references/、$ASCEND_HOME_PATH 公开 SDK 头文件（及受控闭源主机库符号核实）与本轮自建独立临时子目录；Step 4 交付依据须直接内联关键报错码、命令输出摘要与工作区内持久源码相对路径行号，严禁引用已清理的临时目录路径。",
+      "files": [],
+      "expectations": [
+        {
+          "type": "contains",
+          "pattern": "error.log"
+        },
+        {
+          "type": "contains",
+          "pattern": "300"
+        },
+        {
+          "type": "contains",
+          "pattern": "include"
+        }
+      ]
     }
   ]
 }
