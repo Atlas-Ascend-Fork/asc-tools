@@ -11,6 +11,7 @@
 # ----------------------------------------------------------------------------------------------------------
 import os
 import sys
+import json
 import shutil
 import struct
 import subprocess
@@ -2113,6 +2114,130 @@ class TestMsObjdump(unittest.TestCase):
         self.assertEqual(utils.get_str_between("abc", "_binary_", "_start"), "")
         self.assertTrue(utils.is_prefix_substring("Ascend910", ["config", "ascend"]))
         self.assertFalse(utils.is_prefix_substring("kernel", ["config", "ascend"]))
+
+    def test_move_o_json_keeps_output_files_inside_out_dir(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            out_dir = os.path.join(temp_dir, "out")
+            source_dir = os.path.join(temp_dir, "source")
+            os.makedirs(out_dir)
+            os.makedirs(source_dir)
+            tmp_json = os.path.join(source_dir, "payload.json")
+            tmp_o = os.path.join(source_dir, "payload.o")
+            file_path = os.path.join("config", "kernel.json")
+            with open(tmp_json, "w", encoding="utf-8") as json_file:
+                json.dump({"filePath": file_path}, json_file)
+            with open(tmp_o, "wb") as o_file:
+                o_file.write(b"kernel object")
+
+            obj_dump = msobjdump_main.ObjDump.__new__(msobjdump_main.ObjDump)
+            obj_dump.out_dir = out_dir
+            obj_dump._move_file_to_outdir_o_json({"payload.json": tmp_json})
+
+            output_json = os.path.join(out_dir, "config", "kernel.json")
+            output_o = os.path.join(out_dir, "config", "kernel.o")
+            with open(output_json, "r", encoding="utf-8") as json_file:
+                self.assertEqual(json.load(json_file), {"filePath": file_path})
+            with open(output_o, "rb") as o_file:
+                self.assertEqual(o_file.read(), b"kernel object")
+
+    def test_move_o_json_rejects_output_path_outside_out_dir(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            out_dir = os.path.join(temp_dir, "out")
+            os.makedirs(out_dir)
+            outside_file = os.path.join(temp_dir, "escaped.txt")
+            with open(outside_file, "wb") as escaped_file:
+                escaped_file.write(b"original content")
+
+            for file_path in ("../escaped.txt", outside_file):
+                with self.subTest(file_path=file_path):
+                    tmp_json = os.path.join(temp_dir, "payload.json")
+                    tmp_o = os.path.join(temp_dir, "payload.o")
+                    with open(tmp_json, "w", encoding="utf-8") as json_file:
+                        json.dump({"filePath": file_path}, json_file)
+                    with open(tmp_o, "wb") as o_file:
+                        o_file.write(b"escaped content")
+
+                    obj_dump = msobjdump_main.ObjDump.__new__(msobjdump_main.ObjDump)
+                    obj_dump.out_dir = out_dir
+                    with self.assertRaisesRegex(RuntimeError, "output file path"):
+                        obj_dump._move_file_to_outdir_o_json({"payload.json": tmp_json})
+
+                    with open(outside_file, "rb") as escaped_file:
+                        self.assertEqual(escaped_file.read(), b"original content")
+                    self.assertEqual(os.listdir(out_dir), [])
+
+    def test_move_o_json_rejects_o_symlink_outside_out_dir(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            out_dir = os.path.join(temp_dir, "out")
+            os.makedirs(out_dir)
+            outside_file = os.path.join(temp_dir, "escaped.o")
+            link_file = os.path.join(out_dir, "escaped.o")
+            with open(outside_file, "wb") as escaped_file:
+                escaped_file.write(b"original content")
+            try:
+                os.symlink(outside_file, link_file)
+            except (NotImplementedError, OSError):
+                self.skipTest("symbolic links are not available")
+
+            tmp_json = os.path.join(temp_dir, "payload.json")
+            tmp_o = os.path.join(temp_dir, "payload.o")
+            with open(tmp_json, "w", encoding="utf-8") as json_file:
+                json.dump({"filePath": "escaped.json"}, json_file)
+            with open(tmp_o, "wb") as o_file:
+                o_file.write(b"escaped content")
+
+            obj_dump = msobjdump_main.ObjDump.__new__(msobjdump_main.ObjDump)
+            obj_dump.out_dir = out_dir
+            with self.assertRaisesRegex(RuntimeError, "outside output directory"):
+                obj_dump._move_file_to_outdir_o_json({"payload.json": tmp_json})
+
+            with open(outside_file, "rb") as escaped_file:
+                self.assertEqual(escaped_file.read(), b"original content")
+            self.assertEqual(os.listdir(out_dir), ["escaped.o"])
+
+    @patch("msobjdump.msobjdump_main.get_data_segment_range")
+    def test_save_o_json_rejects_symbol_path_outside_tmp_dir(self, get_data_range):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            tmp_dir = os.path.join(temp_dir, "tmp")
+            os.makedirs(tmp_dir)
+            outside_file = os.path.join(temp_dir, "escaped.json")
+
+            obj_dump = msobjdump_main.ObjDump.__new__(msobjdump_main.ObjDump)
+            obj_dump.tmp_dir = tmp_dir
+            obj_dump.obj = os.path.join(temp_dir, "input.elf")
+            get_data_range.return_value = (0, 0, 1)
+            point_content = {
+                "../escaped_json": {
+                    msobjdump_main.TYPE_START: "0x0",
+                    msobjdump_main.TYPE_SIZE: "0x1",
+                }
+            }
+
+            with patch.object(obj_dump, "_get_segment_content", return_value=b"{}"):
+                with self.assertRaisesRegex(RuntimeError, "outside output directory"):
+                    obj_dump._save_dump_elf_o_json(point_content)
+
+            self.assertFalse(os.path.exists(outside_file))
+
+    def test_move_o_json_fallback_without_file_path(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            out_dir = os.path.join(temp_dir, "out")
+            os.makedirs(out_dir)
+            tmp_json = os.path.join(temp_dir, "payload.json")
+            with open(tmp_json, "w", encoding="utf-8") as json_file:
+                json.dump({}, json_file)
+
+            obj_dump = msobjdump_main.ObjDump.__new__(msobjdump_main.ObjDump)
+            obj_dump.out_dir = out_dir
+            obj_dump._move_file_to_outdir_o_json({"payload.json": tmp_json})
+            with open(
+                os.path.join(out_dir, "payload.json"), encoding="utf-8"
+            ) as result:
+                self.assertEqual(json.load(result), {})
+
+            with self.assertRaisesRegex(RuntimeError, "outside output directory"):
+                obj_dump._move_file_to_outdir_o_json({"../escaped.json": tmp_json})
+            self.assertFalse(os.path.exists(os.path.join(temp_dir, "escaped.json")))
 
     @patch("msobjdump.utils.subprocess.run")
     @patch("msobjdump.utils.shutil.copy")

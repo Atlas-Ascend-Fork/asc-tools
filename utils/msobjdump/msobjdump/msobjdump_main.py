@@ -1183,13 +1183,44 @@ class ObjDump:
     def _copy_file_o_json_to_out_dir(
         self, src_file: str, json_file: str, copy_files: list
     ):
-        utils.copy_file_src_exist(src_file, os.path.join(self.out_dir, json_file))
-        copy_files.append(src_file)
+        json_dest_file = self._get_output_file_path(json_file)
         tmp_o_file = src_file.replace(".json", ".o")
         o_file = json_file.replace(".json", ".o")
-        if os.path.exists(tmp_o_file):
-            utils.copy_file_src_exist(tmp_o_file, os.path.join(self.out_dir, o_file))
+        o_dest_file = (
+            self._get_output_file_path(o_file) if os.path.exists(tmp_o_file) else None
+        )
+
+        utils.copy_file_src_exist(src_file, json_dest_file)
+        copy_files.append(src_file)
+        if o_dest_file is not None:
+            utils.copy_file_src_exist(tmp_o_file, o_dest_file)
             copy_files.append(tmp_o_file)
+
+    def _get_confined_file_path(self, root_dir: str, file_name: str) -> str:
+        if not isinstance(file_name, str) or not file_name or "\x00" in file_name:
+            raise RuntimeError("[ERROR]: output file path is invalid.")
+        if os.path.isabs(file_name):
+            raise RuntimeError(
+                f"[ERROR]: output file path must be relative: {file_name}"
+            )
+
+        out_dir = os.path.realpath(root_dir)
+        # Resolve existing links before the containment check so they cannot redirect writes.
+        dest_file = os.path.realpath(os.path.join(out_dir, file_name))
+        try:
+            common_path = os.path.commonpath([out_dir, dest_file])
+        except ValueError as error:
+            raise RuntimeError(
+                f"[ERROR]: output file path is invalid or outside output directory: {file_name}"
+            ) from error
+        if common_path != out_dir or dest_file == out_dir:
+            raise RuntimeError(
+                f"[ERROR]: output file path is invalid or outside output directory: {file_name}"
+            )
+        return dest_file
+
+    def _get_output_file_path(self, file_name: str) -> str:
+        return self._get_confined_file_path(self.out_dir, file_name)
 
     def _copy_file_with_file_name_manual(
         self, base_name: str, tmp_file: str, copy_files: list
@@ -1215,7 +1246,7 @@ class ObjDump:
         for base_name, tmp_file in tmp_files.items():
             if tmp_file not in copy_files:
                 utils.copy_file_src_exist(
-                    tmp_file, os.path.join(self.out_dir, base_name)
+                    tmp_file, self._get_output_file_path(base_name)
                 )
 
     def _move_file_to_outdir_ascend_kernel(
@@ -1476,7 +1507,9 @@ class ObjDump:
             )
             obj_size = int(point_content[TYPE_SIZE], HEX_NUM)
             file_name = self._get_file_name_o_json(obj_name)
-            tmp_file = os.path.join(output_dir or self.tmp_dir, file_name)
+            tmp_file = self._get_confined_file_path(
+                output_dir or self.tmp_dir, file_name
+            )
 
             content = self._get_segment_content(obj_start_offset, obj_size, source_file)
             if file_name.endswith(".json"):
