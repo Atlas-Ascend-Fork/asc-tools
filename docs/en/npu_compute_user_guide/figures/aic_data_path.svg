@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 328" width="1080" height="328" role="img" aria-labelledby="title">
+  <title id="title">AIC矩阵输入、计算与结果搬出通路</title>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#536476"/></marker>
+    <marker id="instruction" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#c65a22"/></marker>
+    <style>
+      text { font-family: "DejaVu Sans", sans-serif; font-size: 17px; text-anchor: middle; fill: #172e47 }
+      .group { fill: #f7f9fc; stroke: #b5c5d5 }
+      .storage { fill: #daecff; stroke: #5285c0 }
+      .compute { fill: #c5f2e4; stroke: #199976 }
+      .transfer { fill: #ffebaf; stroke: #d49325 }
+      .data, .control { stroke-width: 2; fill: none; stroke-linejoin: round; stroke: #536476; marker-end: url(#arrow) }
+      .control { stroke: #c65a22; stroke-dasharray: 5 5; marker-end: url(#instruction) }
+    </style>
+  </defs>
+  <rect width="100%" height="100%" fill="white"/>
+  <rect class="storage" x="20" y="32" width="112" height="264" rx="9"/>
+  <text x="76" y="170">GM</text>
+  <rect class="storage" x="177" y="32" width="100" height="264" rx="9"/>
+  <text x="227" y="159">L2</text>
+  <text x="227" y="181">Cache</text>
+  <path class="data" d="M132 100H177"/>
+  <path class="data" d="M177 249H132"/>
+  <rect class="transfer" x="313" y="82" width="86" height="36" rx="18"/>
+  <text x="356" y="106">MTE2</text>
+  <rect class="storage" x="435" y="36" width="86" height="128" rx="9"/>
+  <text x="478" y="106">L1</text>
+  <path class="data" d="M277 100H313"/>
+  <path class="data" d="M399 100H435"/>
+  <rect class="transfer" x="554" y="46" width="88" height="36" rx="18"/>
+  <text x="598" y="70">MTE1</text>
+  <rect class="storage" x="674" y="40" width="78" height="48" rx="9"/>
+  <text x="713" y="70">L0A</text>
+  <path class="data" d="M521 64H554"/>
+  <path class="data" d="M642 64H674"/>
+  <path class="data" d="M752 64H793"/>
+  <rect class="transfer" x="554" y="118" width="88" height="36" rx="18"/>
+  <text x="598" y="142">MTE1</text>
+  <rect class="storage" x="674" y="112" width="78" height="48" rx="9"/>
+  <text x="713" y="142">L0B</text>
+  <path class="data" d="M521 136H554"/>
+  <path class="data" d="M642 136H674"/>
+  <path class="data" d="M752 136H793"/>
+  <rect class="compute" x="793" y="36" width="104" height="128" rx="9"/>
+  <text x="845" y="106">Cube</text>
+  <rect class="storage" x="952" y="36" width="105" height="128" rx="9"/>
+  <text x="1004" y="106">L0C</text>
+  <path class="data" d="M897 87H952"/>
+  <path class="data" d="M952 115H897"/>
+  <rect class="transfer" x="791" y="231" width="108" height="36" rx="18"/>
+  <text x="845" y="255">Fixpipe</text>
+  <path class="data" d="M1004 164V249H899"/>
+  <path class="data" d="M791 249H277"/>
+  <path class="data" d="M816 231V202H478V164"/>
+  <rect class="storage" x="550" y="271" width="100" height="42" rx="9"/>
+  <text x="600" y="298">UB</text>
+  <path class="data" d="M845 267V292H650"/>
+</svg>

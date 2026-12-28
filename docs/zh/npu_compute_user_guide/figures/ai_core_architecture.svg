@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 680" width="1080" height="680" role="img" aria-labelledby="title">
+  <title id="title">AI Core硬件架构与主要数据通路</title>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#536476"/></marker>
+    <marker id="instruction" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#c65a22"/></marker>
+    <style>
+      text { font-family: "DejaVu Sans", sans-serif; font-size: 17px; text-anchor: middle; fill: #172e47 }
+      .group { fill: #f7f9fc; stroke: #b5c5d5 }
+      .storage { fill: #daecff; stroke: #5285c0 }
+      .compute { fill: #c5f2e4; stroke: #199976 }
+      .transfer { fill: #ffebaf; stroke: #d49325 }
+      .data, .control { stroke-width: 2; fill: none; stroke-linejoin: round; stroke: #536476; marker-end: url(#arrow) }
+      .control { stroke: #c65a22; stroke-dasharray: 5 5; marker-end: url(#instruction) }
+    </style>
+  </defs>
+  <rect width="100%" height="100%" fill="white"/>
+  <rect class="group" x="234" y="65" width="824" height="270" rx="9"/>
+  <rect class="group" x="234" y="390" width="824" height="270" rx="9"/>
+  <text x="72" y="39" font-weight="bold">AI Core</text>
+  <text x="280" y="100" font-weight="bold">AIC</text>
+  <text x="280" y="425" font-weight="bold">AIV</text>
+  <rect class="storage" x="191" y="13" width="118" height="34" rx="9"/>
+  <text x="250" y="36">Storage</text>
+  <rect class="compute" x="326" y="13" width="118" height="34" rx="9"/>
+  <text x="385" y="36">Compute</text>
+  <rect class="transfer" x="461" y="13" width="118" height="34" rx="18"/>
+  <text x="520" y="36">Transfer</text>
+  <path class="data" d="M627 30H676"/>
+  <path class="control" d="M795 30H844"/>
+  <text x="727" y="36">Data</text>
+  <text x="935" y="36">Instruction</text>
+  <rect class="storage" x="20" y="65" width="80" height="595" rx="9"/>
+  <text x="60" y="368">GM</text>
+  <rect class="storage" x="136" y="65" width="76" height="595" rx="9"/>
+  <text x="174" y="357">L2</text>
+  <text x="174" y="379">Cache</text>
+  <path class="data" d="M100 348H136"/>
+  <path class="data" d="M136 378H100"/>
+  <rect class="transfer" x="249" y="127" width="86" height="36" rx="18"/>
+  <text x="292" y="151">MTE2</text>
+  <path class="data" d="M212 145H249"/>
+  <path class="data" d="M335 145H376"/>
+  <rect class="transfer" x="249" y="501" width="86" height="36" rx="18"/>
+  <text x="292" y="525">MTE2</text>
+  <path class="data" d="M212 519H249"/>
+  <path class="data" d="M335 519H376"/>
+  <rect class="storage" x="376" y="121" width="104" height="104" rx="9"/>
+  <text x="428" y="179">L1</text>
+  <rect class="transfer" x="514" y="127" width="86" height="36" rx="18"/>
+  <text x="557" y="151">MTE1</text>
+  <rect class="storage" x="634" y="124" width="87" height="42" rx="9"/>
+  <text x="677" y="151">L0A</text>
+  <path class="data" d="M480 145H514"/>
+  <path class="data" d="M600 145H634"/>
+  <path class="data" d="M721 145H767"/>
+  <rect class="transfer" x="514" y="183" width="86" height="36" rx="18"/>
+  <text x="557" y="207">MTE1</text>
+  <rect class="storage" x="634" y="180" width="87" height="42" rx="9"/>
+  <text x="677" y="207">L0B</text>
+  <path class="data" d="M480 201H514"/>
+  <path class="data" d="M600 201H634"/>
+  <path class="data" d="M721 201H767"/>
+  <rect class="compute" x="767" y="121" width="105" height="104" rx="9"/>
+  <text x="819" y="179">Cube</text>
+  <rect class="storage" x="923" y="121" width="99" height="104" rx="9"/>
+  <text x="972" y="179">L0C</text>
+  <path class="data" d="M872 173H923"/>
+  <rect class="transfer" x="923" y="259" width="99" height="36" rx="18"/>
+  <text x="972" y="283">Fixpipe</text>
+  <path class="data" d="M973 225V259"/>
+  <path class="data" d="M973 295V315H212"/>
+  <path class="data" d="M973 315V361H590V493"/>
+  <rect class="storage" x="376" y="493" width="248" height="90" rx="9"/>
+  <text x="500" y="544">Unified Buffer (UB)</text>
+  <path class="data" d="M405 493V444"/>
+  <rect class="transfer" x="362" y="408" width="86" height="36" rx="18"/>
+  <text x="405" y="432">MTE3</text>
+  <path class="data" d="M405 408V225"/>
+  <rect class="transfer" x="249" y="555" width="86" height="36" rx="18"/>
+  <text x="292" y="579">MTE3</text>
+  <path class="data" d="M376 573H335"/>
+  <path class="data" d="M249 573H212"/>
+  <rect class="storage" x="685" y="488" width="182" height="42" rx="9"/>
+  <text x="776" y="515">SIMT registers</text>
+  <path class="data" d="M624 501H685"/>
+  <path class="data" d="M685 517H624"/>
+  <path class="data" d="M867 501H923"/>
+  <path class="data" d="M923 517H867"/>
+  <rect class="storage" x="685" y="546" width="182" height="42" rx="9"/>
+  <text x="776" y="573">SIMD registers</text>
+  <path class="data" d="M624 559H685"/>
+  <path class="data" d="M685 575H624"/>
+  <path class="data" d="M867 559H923"/>
+  <path class="data" d="M923 575H867"/>
+  <rect class="compute" x="923" y="485" width="99" height="106" rx="9"/>
+  <text x="972" y="544">Vector</text>
+  <rect class="storage" x="505" y="253" width="98" height="38" rx="9"/>
+  <text x="554" y="278">ICache</text>
+  <rect class="compute" x="669" y="253" width="104" height="38" rx="9"/>
+  <text x="721" y="278">Scalar</text>
+  <path class="control" d="M212 272H505"/>
+  <path class="control" d="M603 272H669"/>
+  <path class="control" d="M773 272H819V225"/>
+  <rect class="storage" x="505" y="603" width="98" height="38" rx="9"/>
+  <text x="554" y="628">ICache</text>
+  <rect class="compute" x="669" y="603" width="104" height="38" rx="9"/>
+  <text x="721" y="628">Scalar</text>
+  <path class="control" d="M212 622H505"/>
+  <path class="control" d="M603 622H669"/>
+  <path class="control" d="M773 622H972V591"/>
+</svg>
