@@ -159,7 +159,7 @@ npu-check --deadlock-timeout 5 ./my_app
 - `racecheck`在单次launch内可报告多个竞争，发现首个竞争后继续检测其他内存区间；同一内存区间仅报告首次确认的竞争，后续竞争不重复报告。
 - 目标程序必须能在未使用`npu-check`时独立运行。
 - 目标程序必须是可执行文件。
-- 不支持多进程和多线程运行。
+- 支持多进程运行，不支持多线程运行。
 - `racecheck`支持检测`simd vf`中的UB读写与其他流水访存之间的竞争问题。
 - `initcheck`、`racecheck`和`memcheck`均不支持SIMD VF中的`Scatter`和`Gather`（含`GatherB`）检测。
 - 当前`initcheck`和`racecheck`均不支持SIMT访存及其与SIMD之间的数据依赖分析，SIMD与SIMT混合场景的检测结果不能作为整个算子的完整检查结论。

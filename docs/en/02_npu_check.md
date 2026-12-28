@@ -159,7 +159,7 @@ This command sets the operator execution timeout to 5 seconds to help investigat
 - `racecheck` can report multiple races within a single launch and continues checking other memory ranges after finding the first race. Only the first confirmed race for a given memory range is reported; subsequent races in that range are not reported again.
 - The target program must be able to run independently without `npu-check`.
 - The target program must be an executable file.
-- Multi-process and multi-threaded execution are not supported.
+- Multi-process execution is supported; multi-threaded execution is not supported.
 - `racecheck` detects races between UB reads and writes in `simd vf` and memory accesses from other pipelines.
 - `initcheck`, `racecheck`, and `memcheck` do not support `Scatter` or `Gather` (including `GatherB`) in SIMD VFs.
 - Neither `initcheck` nor `racecheck` currently analyzes SIMT memory accesses or data dependencies between SIMT and SIMD. Results from mixed SIMD and SIMT scenarios do not constitute a complete check of the operator.

@@ -35,8 +35,8 @@ argument-hint: "[报错日志/错误码/退出码 + 算子源码路径?]"
 2. **两代芯片差异化诊断流水线**：
    - **`910X` 系列（`910`、`910B` / Atlas A2、`910_93` 即 `910C` / Atlas A3，对应 `dav-c220 / arch22`）**：直接按第 2.2 节 **P1 -> P6** 判定硬件表象，查 `references/index.md` 进入第三节四步流程。
    - **`950` 系列（`Ascend 950PR` / `950DT` / 旧称 Atlas A5，对应 `dav-c310 / dav-3510 / arch35`）三层流水线**：
-     ① **第一层（`tool-npu-check` 精确定位）**：当已获执行权限、宿主已挂载 `tool-npu-check`（且环境具备 `npu-check`），且被测程序为 **C/C++ 独立可执行文件、单进程单线程、`<<<>>>` 或 `aclnn` 单算子单次下发并含 `aclrtSynchronizeStream*`** 时，先加载 `tool-npu-check` 按症状调用 `memcheck`/`synccheck`/`initcheck`/`racecheck`（日志写入临时目录；注意 `memcheck` 仅检测 `GM` 与 `L1/L0A/L0B/L0C` 越界，**不检测 `UB` 内部子缓冲越界**）；
-     ② **第二层（Python/挂起跳过与多模板 `tilingKey` 锁定）**：若入口为 PyTorch/Python 脚本、多进程、核死锁无报告、主控契约问题、无执行权限或未挂载 `tool-npu-check`，如实记录“未执行/不适用”（严禁自动安装或冒称已执行）；面对含多套模板的复杂算子（如 `Conv3D*`、`*Matmul*`、`*Attention*`），先核对 `runtime_kb`、`ASCEND_GLOBAL_LOG_LEVEL=1` 主控切分日志或本工作区自编译产物 `pc start` 符号，**先锁死实际命中的 `tilingKey` 与 `arch35` 模板类再查源码**；
+     ① **第一层（`tool-npu-check` 精确定位）**：当已获执行权限、宿主已挂载 `tool-npu-check`（且环境具备 `npu-check`），且被测程序为 **C/C++ 独立可执行文件、单线程、`<<<>>>` 或 `aclnn` 单算子单次下发并含 `aclrtSynchronizeStream*`** 时，先加载 `tool-npu-check` 按症状调用 `memcheck`/`synccheck`/`initcheck`/`racecheck`（日志写入临时目录；注意 `memcheck` 仅检测 `GM` 与 `L1/L0A/L0B/L0C` 越界，**不检测 `UB` 内部子缓冲越界**）；
+     ② **第二层（Python/挂起跳过与多模板 `tilingKey` 锁定）**：若入口为 PyTorch/Python 脚本、核死锁无报告、主控契约问题、无执行权限或未挂载 `tool-npu-check`，如实记录“未执行/不适用”（严禁自动安装或冒称已执行）；面对含多套模板的复杂算子（如 `Conv3D*`、`*Matmul*`、`*Attention*`），先核对 `runtime_kb`、`ASCEND_GLOBAL_LOG_LEVEL=1` 主控切分日志或本工作区自编译产物 `pc start` 符号，**先锁死实际命中的 `tilingKey` 与 `arch35` 模板类再查源码**；
      ③ **第三层（十进制错码路由与源码对账）**：按第 2.2 节将 `950` 十进制单码/组合码归入 **P1 -> P6**，查 `references/index.md` 精读 **1~2 篇**指南核对对应主控切分源码与 `arch35`/`dav-c310` 生效核函数。
 
 ### 2.2 硬件表象判定表与知识入口

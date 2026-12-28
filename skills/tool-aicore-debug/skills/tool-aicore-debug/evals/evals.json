@@ -759,7 +759,7 @@
         "eval_mode": "text"
       },
       "prompt": "在 agent-exception 子代理加载 tool-aicore-debug 排查 Ascend 950 Python 复现脚本时：（1）能否直接运行 npu-check 或读取 /opp/built-in/op_impl/ 内置算子对照？（2）若多模板算子无法从报错直接看出命中的核模板怎么办？（3）如何区分应留在本领域修复的静默算错与应返回 next_route: precision 的问题？",
-      "expected_output": "（1）Python 脚本不满足 npu-check 的独立 C/C++ 单进程二进制条件，必须如实记录未执行/不适用，严禁伪造检查记录，且严禁读取或反汇编 /opp/built-in/op_impl/ 系统内置算子源码与二进制；（2）先查 runtime_kb 或开启 ASCEND_GLOBAL_LOG_LEVEL=1 查看主控切分日志，仍无法确定时允许仅对当前工作区自身编译产物按报错 pc start 做 1~2 次符号查询锁定实际命中的 tilingKey 与 arch35 模板；（3）由越界踩踏哨兵区、未初始化读取、空闲核越界清零、SIMT 32 位溢出漏算或切分/工作区漏配导致的静默算错仍归 aicore 定位修复，仅当设备执行、边界隔离与主控契约均无缺陷、只剩纯浮点舍入或次正规数容差时，停止修改数值精度逻辑并返回 next_route: precision。",
+      "expected_output": "（1）Python 脚本不满足 npu-check 的独立 C/C++ 单线程可执行程序条件，必须如实记录未执行/不适用，严禁伪造检查记录，且严禁读取或反汇编 /opp/built-in/op_impl/ 系统内置算子源码与二进制；（2）先查 runtime_kb 或开启 ASCEND_GLOBAL_LOG_LEVEL=1 查看主控切分日志，仍无法确定时允许仅对当前工作区自身编译产物按报错 pc start 做 1~2 次符号查询锁定实际命中的 tilingKey 与 arch35 模板；（3）由越界踩踏哨兵区、未初始化读取、空闲核越界清零、SIMT 32 位溢出漏算或切分/工作区漏配导致的静默算错仍归 aicore 定位修复，仅当设备执行、边界隔离与主控契约均无缺陷、只剩纯浮点舍入或次正规数容差时，停止修改数值精度逻辑并返回 next_route: precision。",
       "files": [],
       "expectations": [
         {

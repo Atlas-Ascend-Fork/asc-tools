@@ -9,7 +9,7 @@
 - 使用与目标 NPU 和驱动匹配、且包含 `npu-check` 的 CANN 包。
 - 目标程序是可执行文件，脱离 `npu-check` 后也能成功执行核函数。
 - 应用通过 `<<<>>>` NPU 核函数调用语法或 aclnn 调用一个算子，且一次运行只下发一次。
-- 应用以单进程、单线程方式运行。
+- 支持多进程运行；进程内采用单线程方式运行。
 - NPU 核函数下发后调用 `aclrtSynchronizeStream` 或 `aclrtSynchronizeStreamWithTimeout`，以触发检测数据导出和处理。
 - PyTorch 场景暂不支持。
 

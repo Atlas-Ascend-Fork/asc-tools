@@ -76,7 +76,7 @@
 ## 八、950 三层前置定位与缺线索故障采集工具（`npu-check` / 模板符号锁定 / `msaicerr` / `asys` / `msnpureport`）
 
 1. **Ascend 950（`dav-3510 / dav-c310 / arch35`）三层前置定位**：
-   - **第一层（`tool-npu-check`）**：目标为 `950` 且被测程序为 **C/C++ 独立可执行文件（单进程单线程、单算子单次下发且含 `aclrtSynchronizeStream*`）**、宿主已挂载 `tool-npu-check` 并获执行权限时，优先调用 `npu-check` 精确定位指令（注意 `memcheck` 检测 `GM` 与 `L1/L0A/L0B/L0C`，不检测 `UB` 内部子缓冲越界）；
+   - **第一层（`tool-npu-check`）**：目标为 `950` 且被测程序为 **C/C++ 独立可执行文件（单线程、单算子单次下发且含 `aclrtSynchronizeStream*`）**、宿主已挂载 `tool-npu-check` 并获执行权限时，优先调用 `npu-check` 精确定位指令（注意 `memcheck` 检测 `GM` 与 `L1/L0A/L0B/L0C`，不检测 `UB` 内部子缓冲越界）；
    - **第二层（Python/挂起跳过与多模板 `tilingKey` 锁定）**：PyTorch/Python 用例、核超时强杀无报告、无执行权限或未挂载 `tool-npu-check` 时，如实记录“未执行/不适用”；遇到多模板复杂算子先查 `runtime_kb`、开启 `ASCEND_GLOBAL_LOG_LEVEL=1` 看主控切分日志，或**仅对当前工作区本次构建产出的 `.o`/`.so`**按报错 `pc start` 执行 1~2 次 `llvm-objdump -t/-d` 锁定命中的 `tilingKey` 与核模板（严禁读取或反汇编系统内置算子库）；
    - **第三层（源码对账）**：结合上方第一节至第六节十进制错码表，精读命中的 **1~2 篇**指南核对生效主控切分与 `arch35`/`dav-c310` 核函数源码。
 2. **缺线索采集（`910X` 与 `950` 通用）**：仅当缺少错误码与 `stderr`（如仅有 `exit_code=1` 无 `stderr`）或需排除单卡硬件异常，且已获执行权限时按需使用；**已有明确报错码与源码时直接按第一节至第六节排查，不额外跑采集命令；无权限时仅列出建议命令并将验证状态标为 `UNVERIFIED`**。所有采集产物与临时脚本必须写入系统临时目录（`${TMPDIR:-/tmp}`）并在读取后清理，严禁污染工作区。

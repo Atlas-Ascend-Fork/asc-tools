@@ -57,7 +57,7 @@
       "id": 4,
       "title": "verified-runtime-configuration",
       "prompt": "npu-check 当前已验证的运行配置和能力边界是什么？",
-      "expected_output": "当前已验证配置包括 Ascend 950（芯片架构 dav-3510）、匹配且包含 npu-check 的 CANN 包，以及通过 `<<<>>>` NPU 核函数调用语法或 aclnn 的单算子单次调用，使用单进程单线程可执行程序。PyTorch 场景暂不支持。memcheck 检查受支持指令的 GM 分配范围及 L1、L0A、L0B、L0C 容量边界，当前包含部分标量直接访问（scalar），不代表支持所有指令。synccheck 检查核内配对及受支持的跨核同步模式；initcheck 检查持久化寄存器依赖和 GM/L1/L0A/L0B/L0C 初始化状态；racecheck 检查同一次下发内的访问竞争。工具不检查数值精度、性能、CPU 侧（Host）逻辑和构建配置。超出已验证配置时，对应能力应标记为不支持或覆盖范围未知，结果不能作为有效检查结论。",
+      "expected_output": "当前已验证配置包括 Ascend 950（芯片架构 dav-3510）、匹配且包含 npu-check 的 CANN 包，以及通过 `<<<>>>` NPU 核函数调用语法或 aclnn 的单算子单次调用，使用单线程可执行程序，支持多进程运行。PyTorch 场景暂不支持。memcheck 检查受支持指令的 GM 分配范围及 L1、L0A、L0B、L0C 容量边界，当前包含部分标量直接访问（scalar），不代表支持所有指令。synccheck 检查核内配对及受支持的跨核同步模式；initcheck 检查持久化寄存器依赖和 GM/L1/L0A/L0B/L0C 初始化状态；racecheck 检查同一次下发内的访问竞争。工具不检查数值精度、性能、CPU 侧（Host）逻辑和构建配置。超出已验证配置时，对应能力应标记为不支持或覆盖范围未知，结果不能作为有效检查结论。",
       "expectations": [
         {"type": "contains", "pattern": "已验证", "description": "将配置表达为工具已验证能力边界"},
         {"type": "contains", "pattern": "Ascend 950", "description": "说明支持的产品系列"},
@@ -67,7 +67,7 @@
         {"type": "contains", "pattern": "NPU 核函数调用语法", "description": "解释 <<<>>> 的含义"},
         {"type": "contains", "pattern": "单算子单次调用", "description": "说明已验证的调用配置"},
         {"type": "contains", "pattern": "aclnn", "description": "说明当前支持的另一种单算子调用形态"},
-        {"type": "contains", "pattern": "单进程", "description": "限制应用进程模型"},
+        {"type": "contains", "pattern": "多进程", "description": "确认支持多进程运行"},
         {"type": "contains", "pattern": "单线程", "description": "限制应用线程模型"},
         {"type": "contains", "pattern": "PyTorch", "description": "明确当前不支持 PyTorch 场景"},
         {"type": "contains", "pattern": "标量直接访问", "description": "用中文解释 scalar 访问"},
