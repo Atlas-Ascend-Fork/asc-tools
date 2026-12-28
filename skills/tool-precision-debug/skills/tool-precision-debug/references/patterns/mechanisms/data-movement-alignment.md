@@ -7,6 +7,24 @@ tags: [DataCopy, 对齐, Stride, 有效区]
 
 # 搬运、对齐与有效区
 
+## [快速排除]
+
+- **何时读**：非对齐 shape 或 `<32B` 尾块脏值、多行搬运步长错位、`Nd2Nz`/`LoadData2D`/`LoadDataWithTranspose` 分形错位（含 A2/A3 `dstGap=1` 与 950PR `L1→L0B` 专属/V2 参数），或 Ascend 950PR/DT `Fixpipe` `L0C→UB` 直接通路异常时查阅。
+- **读完能决定什么**：精确锁定 `DataCopyPad` `isPad=false` 脏尾（首元素值 vs 随机值）、GM `1B` vs UB `32B` 步长混用、`Nd2Nz` 混合单位、`LoadDataWithTranspose` A2/A3 `dstGap=1` 覆写与 950PR `L1→L0B` 约束及 `repeatTimes∈[1,255]`、以及 950PR `L0C→UB` 通路边界。
+- **何时无需读**：全部搬运均 32B 整块对齐、连续一维无 stride/padding，且源码不含 `Nd2Nz`/`LoadData*`/`Fixpipe` 布局转换时直接跳过本卡。
+
+## 高频跨代硬件与 API 契约核对
+
+1. **`DataCopyPad`（GM→UB）`<32B` 非对齐脏尾与步长单位**：
+   - **GM `1B` vs UB `32B`**：`DataCopyExtParams` 中 `blockLen` 与 `srcStride`（GM 块间间隙）单位为 **`1B`**（A2/A3 `uint32_t >= 0`、`blockCount <= 4095`；950PR/DT `int64_t` 支持负步长至 `-blockLen`、`blockCount <= 65535`），而 `dstStride`（UB 块间间隙）单位为 **`32B DataBlock`**（950PR/DT `PaddingMode::Compact` 下无效）；
+   - **`isPad=false` 脏尾与每侧 `<=32B` 限制**：`leftPadding`/`rightPadding` 单位为**元素数**且每侧字节数 **`<= 32B`**；当 `blockLen + left/rightPadding` 非 32B 对齐且 `isPad=false`（未调 `SetPadValue`）：**若 `leftPadding==rightPadding==0`，硬件将尾部 dummy 填为待搬运块首个元素的值（首元素非零时即为非零脏尾，并非清零）**；**若 `left/rightPadding != 0`，左右填充与 dummy 均为随机脏值**。若尾部进入归约/计算，须置 `isPad=true` + 中性 `paddingValue` 或严格 mask 屏蔽。
+2. **`Nd2Nz` 混合单位（元素 vs `C0_SIZE = 32B`）**：`DataCopy` GM→UB `Nd2NzParams` 中 `srcNdMatrixStride`、`srcDValue` 单位为**元素**，而 `dstNzC0Stride`、`dstNzNStride` 单位为 **`C0_SIZE (32B)`**。
+3. **`LoadData2D` / `LoadDataWithTranspose` 跨代通路、512B 分形与 FP32 `dstGap=1`**：
+   - `LoadData2DParams` 的 `startIndex`/`srcStride`/`dstGap` 均以 **512B 分形**计（`ifTranspose=true` 仅支持 L1→L0A/L0B `b16`）；`LoadDataWithTranspose` 要求 `dst` 512B 对齐、`src` 32B 对齐；
+   - **Atlas A2/A3 (`LoadData2dTransposeParams`)**：处理 `float`/`int32`/`uint32` 时单次 repeat 写 `16×16×4B = 1024B`（2 个 512B 分形），`srcStride` 以 `1024B` 计，而 **`dstGap` 为前轮第 1 分形结束到下轮第 1 分形起点的 512B 间隔——`dstGap=0`（在 `dstFracGap=0` 时）会覆写上轮第 2 分形，连续排布须设 `dstGap=1`**；
+   - **Ascend 950PR/DT (`LoadData2dTransposeParamsV2`)**：**`LoadDataWithTranspose` 不支持 `L1 -> L0A` 通路，仅支持 `L1 -> L0B`**；参数改用 `LoadData2dTransposeParamsV2`（`srcStride`/`srcFracGap`/`dstFracGap`/`dstGap` 均以 **512B 分形**计），且 **`repeatTimes ∈ [1, 255]`**。
+4. **Ascend 950PR/DT `Fixpipe` `L0C→UB` 直接通路**：`L0C → UB` 仅 **Ascend 950PR/DT** 支持（Atlas A2/A3 不支持），配套 `FixpipeParamsArch3510`（`dstStride` 单位为 **element**，`L0C` 源址须 64B 对齐）。
+
 当错误首次出现在 GM 与片上存储之间、行尾或非对齐 shape 时，先冻结五个互不等价的量：逻辑元素数、物理分配字节数、单次搬运长度、计算 mask 覆盖长度和最终有效输出区。任何一个量经过向上对齐，都不能自动替代另外四个量。
 
 仅非对齐 shape 失败会提高尾块相关候选，仍需沿长度边界核对实际搬运与计算路径；尾部可能采用不同的 Cast、累加 dtype 或求值顺序，不能据此排除数值路径。搬入后的相关有效数据已正确时，继续找首次出错的计算或写回节点。
@@ -95,7 +113,7 @@ Gather/Scatter 的 offset 先换算为真实字节地址，再检查边界与目
 - 在已核对的有效范围内，搬运后值正确而首次消费后错误时，可降低对应搬运候选，转向计算 mask、别名或同步消费边；范围外的依赖仍需单独检查。
 - 布局转换前后逻辑坐标一致而物理地址不同是正常现象；只有实际坐标映射与约定不符才构成缺陷。
 
-确认根因前，不把“扩大 buffer”“全部按 32B 处理”作为通用修复；这类改动可能掩盖越界并把无效 padding 纳入计算或验收。
+确认根因前，不把“扩大 buffer”“全部按 32B 处理”作为通用修复；这类改动可能掩盖越界并把无效 padding 纳入计算或验收。收口对齐 `SKILL.md` 步骤 4 尺度：先将对齐与步长约束代入同文件相邻 `dtype`/模板特化、主尾块与 `<32B` 退化边界公式及 `op_host`/`op_kernel` Tiling 参数完成 **0 NPU 静态与本地脚本计算核查**，并在最新产物跑通原有相关测试；仅在原测试未覆盖所改路径等真实未覆盖风险时，补充**至多 1 批**有区分力的最小多轴隔离上板核验，不重复零增益测试或扫跑无关模式。
 
 ## 事实边界
 

@@ -7,6 +7,23 @@ tags: [同步, 流水, 数据可见性, 生命周期]
 
 # 流水同步与数据可见性
 
+## [快速排除]
+
+- **何时读**：怀疑核内跨流水/同流水缺少同步、循环内事件池耗尽或重复拿到同一 `TEventID`、`TQue::InitBuffer(que, num, len)` 实例数错配、DMA 原子累加污染后续普通写，或 SIMT/Scalar GM DCache 可见性异常时查阅。
+- **读完能决定什么**：区分 `AllocEventID`/`ReleaseEventID` 漏配对与误用 `FetchEventID`、`InitBuffer` 双缓冲实例数、`SetAtomicAdd` 漏配 `DisableDmaAtomic`，以及 Scalar DCache `DataCacheCleanAndInvalid` 触发边界与 950PR `SetCtrlSpr` 前刷新。
+- **何时无需读**：完全基于标准 `TQue` 成对 `EnQue`/`DeQue`、无手工 event/原子写/GM 标量写，且错误在单 tile 同步算术中稳定复现时直接跳过本卡。
+
+## 高频跨代硬件与 API 契约核对
+
+1. **`AllocEventID` / `ReleaseEventID` 占用配对 vs `FetchEventID` 非占用，与 `TQue::InitBuffer` 实例数**：
+   - **`TPipe::AllocEventID<evt>()`** 在 `eventOccupy` 位图上查找空闲位并置位标记占用（容量 `QUE_MAX_EVENT`），在含循环及早退路径上**必须与 `TPipe::ReleaseEventID<evt>(id)` 严格成对释放**，否则循环迭代会耗尽事件池；
+   - **`TPipe::FetchEventID<evt>()` 不修改 `eventOccupy` 位图**（仅返回可用 `TEventID` 而非申请占用），对同一 `HardEvent` 连续调用两次会返回**同一个 `TEventID`**，不可当作两个独立事件并发使用；
+   - **`TQue::InitBuffer(que, num, len)`**：`num` 为物理缓冲实例数（`num=2` 才是 double buffer），与队列深度 `depth` 概念不同，双缓冲复用踩踏须核对 `num` 与实际在飞轮数。
+2. **原子累加生命周期（`SetAtomicAdd` / `DisableDmaAtomic`）**：`SetAtomicAdd<T>()` **不会自动清零目标 GM**；累加搬出完成后须在所有可达路径上调用 **`DisableDmaAtomic()`**（旧接口名 `SetAtomicNone` 已更名）关闭原子模式，否则污染后续全部普通 DMA 写回。
+3. **SIMT `Simt::printf` 与 Scalar DCache `DataCacheCleanAndInvalid` 触发矩阵**：
+   - 调试打印区分执行域：**SIMT VF 内部**须用 `AscendC::Simt::printf(...)`（`#include "simt_api/asc_simt.h"`），**SIMT VF 外部**用 `PRINTF(...)` 宏；
+   - **DCache 触发边界**：SIMT VF 内直接读写 GM 走线程路径、**不经过 Scalar DCache**；而 **SIMT VF 外通过 `GlobalTensor::SetValue` 或 GM 指针单点写 GM**，以及**多核经 workspace 交换标量/标志**均经过每核私有 Scalar DCache，须按方向调用 **`AscendC::DataCacheCleanAndInvalid<T, CacheLine::..., DcciDst::...>(...)`** 保证 DMA 或他核可见；**Ascend 950PR/DT 在原子操作中调用 `SetCtrlSpr` 切换饱和模式前，必须先调用 `DataCacheCleanAndInvalid` 刷出脏行**。
+
 同步问题必须写成 producer 流水、consumer 流水、共享资源和缺失依赖四元组。错误位置随运行变化、只在多核出现或插入 barrier 后改善，都只是候选信号；全局停顿可能同时掩盖覆盖、生命周期和缓存问题。
 
 先把将要解释的观察放回竞争候选中：
@@ -79,7 +96,7 @@ Scalar 发射的计算和搬运指令进入不同队列，各执行单元可以�
 
 对 Global 标量写可做三组单变量对照：保持地址不变只改变消费者通路，保持通路不变只改变可见性处理，保持每核数据不变只隔离 Cache Line 所有权。只有观察变化符合事前预测，才能区分 Cache 可见性、核间覆盖和批量搬运路径问题；诊断用全 Cache 操作不能直接成为正式修复。
 
-对 event 类候选记录每次获取、Set、Wait、释放和循环复用点，核对方向与生命周期，而不是只搜索相同数字。单 tile/多 tile、单次/重复运行、一个 producer/多个 consumer 三组对照可区分缺少依赖、事件复用和资源别名。`msSanitizer` 报告或编译日志提供原始观察，不把错误码直接映射成根因。
+对 event 类候选记录每次获取、Set、Wait、释放和循环复用点，核对方向与生命周期，而不是只搜索相同数字。按当前疑点任选最有区分力的最小对照（如单/多 tile、有界重复运行或一 producer/多 consumer 之一，不必三组全跑）区分缺少依赖、事件复用和资源别名。`msSanitizer` 报告或编译日志提供原始观察，不把错误码直接映射成根因。
 
 event ledger 至少包含资源身份、依赖方向、申请/获取点、Set、Wait、释放和下一次复用；同一个数字出现在不同依赖类型中不自动代表同一资源，也不能用一次成功运行证明生命周期始终合法。
 
@@ -135,4 +152,4 @@ SIMT 中 asc_syncthreads 的 Block 屏障与 asc_threadfence 的内存栅栏分�
 
 SetFlag/WaitFlag、PipeBarrier、核间 barrier 和 Cache 刷新解决的依赖不同，不能互换。API 是否自动同步、event ID 管理和可用流水均取决于版本与编程范式，须核对当前 CANN 的 API 文档。没有执行环境时，可依据适用文档、当前源码及已有可信观察继续分析，并说明未验证的运行条件；不能仅凭框架名称或调用成功，就断言某条依赖已有保证。
 
-准备正式处置时，先区分哪些同步仅用于诊断，哪些依赖已由证据支持；撤销未接受的探针，再验证原流水、不同 tile 数和重复运行，并检查死锁、串行化或事件资源泄漏。若打算保留范围更大的同步，需说明其保护的数据边、适用路径和性能代价，按任务要求完成验证；探针通过本身不足以接受该处置或确认具体根因。
+准备正式处置时，先区分哪些同步仅用于诊断，哪些依赖已由证据支持；彻底撤销未接受的诊断探针，并按 `SKILL.md` 步骤 4 尺度收口：先完成 0 NPU 静态核查——将事件/同步与原子恢复约束代入全可达路径（含首轮、多轮、尾轮与早退分支）核对 Set/Wait 与 `Alloc/ReleaseEventID` 配对、死锁/事件耗尽风险、跨轮状态复位及同文件相邻 `dtype`/模板特化，并在最新正式构建产物上跑通原有相关测试；仅在原测试未覆盖所改多 tile/尾轮路径或存在并发/同步竞态等真实未覆盖风险时，补充**至多 1 批**保留原触发关系的最小多轴隔离上板核验（偶发竞态按需做有界重复并确认无死锁），不重复零增益测试或扫跑无关模式。若打算保留范围更大的同步，需说明其保护的数据边、适用路径和性能代价，按任务要求完成验证；探针通过本身不足以接受该处置或确认具体根因。

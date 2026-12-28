@@ -7,6 +7,25 @@ tags: [Matmul, MMAD, GMM, 分组地址, 缓冲复用, 累加精度, HF32]
 
 # Matmul/MMAD 算子族
 
+## [快速排除]
+
+- **何时读**：Matmul/Mmad/GroupedMatmul/Fixpipe 出现跨代输出步长错位、`nSize` 16 对齐、多 K-block 累加清零、`M==1 && K>16` GEMV 隐式切模、`quantPre` 写回精度错误、`kDirectionAlign` 布局失配或 HF32 精度超差时查阅。
+- **读完能决定什么**：精确锁定 `Fixpipe` V220 (`32B`) vs Arch3510 (`element`) `dstStride` 与 `nSize` 16 对齐、`quantPre` 手动配置、`Mmad` `cmatrixInitVal=false` K 续写、`M==1` GEMV 与 `kDirectionAlign` 平台边界、`M>16 × K%16!=0` 多轴核验及 `SetHF32Mode` 复位。
+- **何时无需读**：纯 Vector 算子且源码不含 Cube `Mmad`/`Fixpipe`/L0A/L0B/L0C 矩阵乘搬出链路时直接跳过本卡。
+
+## 高频跨代硬件与 API 契约核对
+
+1. **`Fixpipe` 跨代 `dstStride` 单位、`nSize` 16 对齐与 `quantPre` 手动配置**：
+   - **NZ2NZ `dstStride` 单位切换**：`FixpipeParamsV220`（Atlas A2/A3）在 NZ2NZ 下 `dstStride` 单位为 **`32B DataBlock`**（开启 NZ2ND 时为 `element`）；而 **`FixpipeParamsArch3510`（Ascend 950PR/DT）无论 NZ2NZ 还是 NZ2ND/NZ2DN，`dstStride` 单位一律为 `element`**；
+   - **`nSize` 16 对齐与 NOP 边界**：`FixpipeParamsV220.nSize`（及 `FixpipeParamsArch3510.nSize`）**默认必须为 `16` 的倍数**（仅在 `L0C->GM NZ` `float` 输出且开启 `channelSplit` / `isChannelSplit` 时允许 `8` 的倍数；`nSize=0` 为 NOP）；尾 N 块未对齐时按对齐分形搬出再裁剪或按 `channelSplit` 规则处理；
+   - **`quantPre` 不会自动推导**：`L0C` 输出为 `half`/`bfloat16_t` 时必须手动配置 **`QuantMode_t::F322F16` / `F322BF16`**（内部按 `CAST_RINT` 舍入），否则默认 `NoQuant`；950PR/DT 的 `QF322F32_PRE`/`VQF322F32_PRE` 精度仅达双千分之一，更高精度要求须改用 `AscendDeQuant`。
+2. **`Mmad` K 续写初始化、`curM==1 && K>16` GEMV 陷阱与 `kDirectionAlign` 平台边界**：
+   - 地址对齐：`L0C` 须 1024B 对齐、`L0A`/`L0B` 须 512B 对齐；
+   - **多 K-block 续写累加**：`cmatrixInitVal=true`（默认）会清零 `L0C`；自第 2 个 K-block 起必须置 **`cmatrixInitVal=false` 且 `cmatrixSource=false`** 才能累加 `L0C` 旧值（`cmatrixSource=true` 使用 BT Buffer 初始化）；
+   - **`curM==1 && K>16` GEMV ND/Zz 陷阱**：当 `mmadParams.m == 1` 时，`Mmad` 硬件默认自动进入 **GEMV 模式**，将 `L0A` 视作连续 `1×K` 行向量而非 `Zz`/`Nz` 分形（512B 对齐；`Ascend 950PR/DT` 可设 `disableGemv=true` 显式关闭，Atlas A2/A3 不支持 `disableGemv`）。若上层 `LoadData` 仍按多块分形搬入或仅用 `K<=16` 单分形测试，极易漏检 `K>16` 错位——验证时须覆盖 `K>16` 多分形及 `M>16` 常规路径；
+   - **`kDirectionAlign` 跨平台支持与多轴核验**：FP32 K 向对齐（`false` 对齐到 `ceil(K/8)*8`，`true` 对齐到 `ceil(K/16)*16` 配套 `LoadDataWithTranspose` 16 列分形）**仅 Atlas A2/A3 等支持 `true`，Ascend 950PR/DT 仅支持 `false`**（950PR/DT L0A 为 NZ 排布而非 ZZ，K 向按 8 对齐）。核验必须采用 **`M > 16 × K % 16 != 0`** 多轴组合（绝不仅测 `m=16` 单块或 `K%16==0` 对齐用例）。
+3. **`SetHF32Mode` 复位与 `SetMadType` 核验**：`SetHF32Mode(HF32Mode::ENABLE/DISABLE)` 控制 L0A/L0B FP32 进入 Mmad 前是否舍入为 HF32，多组/尾组切回 FP32 路径时须显式复位关闭防残留；**`Matmul_Tiling::SetMadType` 的 HF32 选项当前暂不支持**，不可仅靠 `SetMadType` 断定 HF32 开关生效。
+
 ## 数学与 reference
 
 C = A×B + bias；实际链路包含 GM/L1/L0 搬运、布局变换、K 维累加和输出搬出。
@@ -46,7 +65,7 @@ physC(g,i,j) = C_base[g] + i*ldc+j
 
 先缩成单 group、小 M/N/K、单个 K-block，并关闭或冻结 bias/量化/激活；用 A 的单行/单 K one-hot 配合 B 的单位基，令一个 `C[i,j]` 只有一个可精确表示的预期贡献。按 `A物理坐标 → Cube输入 → CO1/workspace → epilogue输入 → C物理坐标` 比较同一逻辑元素。该实验只能证明被激活 group、K-block、转置分支和输出坐标；不能证明第二组、尾组、空组、其它 K-block 或量化索引。
 
-然后每次只增加一个维度：第二个非空组、一个空组、M/N 尾块、第二个 K-block、transpose、非紧致 leading dimension、token scale，最后才恢复完整 epilogue。在已确认可反解的观察面，若来源位置相对预期位置的偏移差绝对值恰为前组实际 span，先核对偏移方向与元素/字节单位，再检查 prefix/leading-dimension；它是来源错位线索，不能单独区分错误地址与旧缓冲。若 CO1/workspace 正确而 Vector 后首次错，再查 scale 索引、workspace epoch 和 Cast。随机大 shape 一次通过不能反证这些边界问题。
+涉及分形/转置下标、多 K-block 步进或分组 prefix 偏移时，优先用短小本地 Python 脚本将源码地址/步长公式代入边界坐标快速算准；确需动态实验时，仅针对静态/本地计算尚未区分的具体疑点引入有区分力的最小边界维度（例如第二非空组/空组、M/N/K 尾块、第二 K-block、transpose 或 token scale 中与疑点直接相关的维度，不逐项展开全组合扫跑）。在已确认可反解的观察面，若来源位置相对预期位置的偏移差绝对值恰为前组实际 span，先核对偏移方向与元素/字节单位，再检查 prefix/leading-dimension；它是来源错位线索，不能单独区分错误地址与旧缓冲。若 CO1/workspace 正确而 Vector 后首次错，再查 scale 索引、workspace epoch 和 Cast。随机大 shape 一次通过不能反证这些边界问题。
 
 **组标记与机制区分**：输入编码可逆，不代表经过一般矩阵乘后的输出仍可反解；先确认所选观察面保留编码，必要时使用上面的 one-hot/单位基对照。即使能认出旧值来自哪组，也不能仅凭它判断为何读到了旧值。例如两组 `1×1` 矩阵乘，`B0=B1=1`、`A0=2`，把 `A1` 从 `3` 改成 `5`：错误读取组0的 GM 地址，与源地址正确但 workspace 仍保留组0结果，都可能使第二组输出 `2`。这些小整数只用于说明共享预测，不是实现常量或设备实测。
 
@@ -97,8 +116,8 @@ UB→L1 的注册或同步异常，先确认目标产品支持当前接口，再
 | 异步写 UB 后偶发旧值 | 当前 GetTensorC/Iterate 路径是否完成了所需等待，再开始 Vector 消费；同时检查上一轮的回收 |
 | 输出全零或整块未更新 | Iterate 与结果获取是否配合，自管 CO1 路径是否实际搬出；零任务按原空输入语义处理 |
 | half 输入精度超差 | 区分内部累加和最终写回类型；基础 Mmad 的 310p AI Core/910 特定组合提示不能套到所有高阶 Matmul |
-| 只有 M=1、特定 K 或小块失败 | GEMV、K 对齐或相邻 Mmad 依赖是否改变实际路径；先展开调用与地址，不套历史阈值 |
-| CO1 正确、最终输出错位或变值 | Fixpipe 的目的布局、转换/量化与有效范围；特殊值按原输出要求比较 |
+| 只有 M=1、特定 K 或小块失败 | GEMV（`curM==1 && K>16`）、K 对齐（`kDirectionAlign`）或相邻 Mmad 依赖是否改变实际路径；先展开调用与地址，不套历史阈值 |
+| CO1 正确、最终输出错位或变值 | Fixpipe 的目的布局、`nSize` 16 对齐、转换/量化与有效范围；特殊值按原输出要求比较 |
 
 使用 `ascendc-api-knowledge-query` 查实际矩阵计算接口的类型组合、异步完成与搬出规则。int8/int4/MX 路径分别核对累加、Bias、模式配置和写回类型，不能从最终 C 类型倒推内部计算。
 
@@ -128,4 +147,4 @@ GMM 更新时分别核对 SetSingleShape 的当前计算范围与 SetOrgShape �
 
 ## 版本路由与边界
 
-矩阵装载与 Matmul/Mmad 的接口资料使用 `ascendc-api-knowledge-query` 获取。Mmad 参数、矩阵格式和对齐要求应根据所查官方页面并结合当前实现核对；本页不代表任一具体实现或 NPU case 已验证。
+矩阵装载与 Matmul/Mmad 的接口资料优先使用当前环境适用的 API 查询能力（如 `ascendc-api-knowledge-query`）或官方文档获取。Mmad 参数、矩阵格式和对齐要求应根据所查官方页面并结合当前实现核对；本页不代表任一具体实现或 NPU case 已验证。收口对齐 `SKILL.md` 步骤 4 尺度：原测试通过后先完成 **0 NPU 静态与本地脚本边界代入核查**（核查相邻 `dtype`/模板特化，并将跨代 `Fixpipe`/`Mmad`/分形装载约束代入 `op_host` 与 `op_kernel` Tiling 派生公式、M/N/K 尾块对齐及 HF32/K 累加状态复位），仅在原测试未覆盖所改路径或存在并发写回等真实未覆盖风险时，补充**至多 1 批**有区分力的最小多轴隔离上板核验（如 `M>16 × K%16!=0` 或 `curM==1 && K>16`），不重复零增益测试或只跑单块对齐用例。

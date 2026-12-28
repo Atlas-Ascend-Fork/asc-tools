@@ -7,6 +7,22 @@ tags: [Sort, MrgSort, 索引, 有效长度]
 
 # 排序与归并算子族
 
+## [快速排除]
+
+- **何时读**：`Sort32`/`MrgSort`/TopK 出现升序逆转后 `(value, index)` 失配、`-NaN`/有符号 `NaN` 或并列稳定性偏差、`GetMrgSortResult` 消耗计数/偏移错位，或 Ascend 950PR/DT `repeatTime=0` 边界异常时查阅。
+- **读完能决定什么**：锁定 `-NaN` 与 tie 稳定性比较边界、降序转升序时双输出 `(value, index)` 必须向量化（`CreateVecIndex`+`Gather`/`GatherMask`）同步逆序、950PR `repeatTime=0` 非 NOP 守卫及 `GetSortOffset` 单位核查。
+- **何时无需读**：算子不含 `Sort32`/`MrgSort`/`ProposalExtract`/TopK 排序与多路归并逻辑时直接跳过本卡。
+
+## 高频跨代硬件与 API 契约核对
+
+1. **`-NaN` / `NaN` 排序位序与并列稳定性边界**：
+   - `Sort32` 与 `MrgSort` 均为**降序**排列：当 `score[i] == score[j]` 且 `i > j` 时硬件优先保留更小下标 `j` 在前；
+   - **`-NaN` 与规范 `NaN`（及 `+0/-0`）**：硬件浮点比较器对 `-NaN` / `NaN` 编码的排序位序未必与 PyTorch/NumPy CPU `sort` 一致（常见 `-NaN` 位模式或降序逆转后顺序与 oracle 相反）；必须先核对任务契约与真实 bit-pattern oracle，严禁想当然假设硬件 `NaN` 排序等价于 CPU `sort`。
+2. **双输出 `(value, index)` 同步逆序与核内向量化红线**：
+   - `Sort32`/`MrgSort` 输出 `(score, index)` 降序记录（均占 `8B`：`float` 为高 4B `index` + 低 4B `score`，`half` 为高 4B `index` + 低 2B `score` + 2B 保留）；若需求为升序或 TopK 抽出，**`value` 与 `index` 双输出必须同步逆序/重排**，漏逆 `index` 会致数值有序但索引全反；
+   - **严禁将逆序/重排写成标量 `GetValue`/`SetValue` 循环**——须使用向量化 **`CreateVecIndex` + `Gather` / `GatherMask`**（或 `ProposalExtract` / 对齐向量重排指令）同步重排两路输出，并用唯一可逆 `(value, index)` 指纹验证配对。
+3. **`repeatTime == 0` 跨代非 NOP 守卫**：Atlas A2/A3 上 `Sort32` / `MrgSort` 传 `repeatTime=0` / `repeatTimes=0` 为 NOP，但 **Ascend 950PR/DT 不保证为 NOP**，尾块/空长调用前必须显式守卫 `> 0`。
+
 ## 数学与 reference
 
 Sort 生成有序 score/index 记录，MrgSort 合并最多若干有序队列；稳定性、有效长度和记录布局决定 oracle。
@@ -23,13 +39,13 @@ Sort 生成有序 score/index 记录，MrgSort 合并最多若干有序队列；
 
 ## value-index 指纹与并列约定
 
-排序记录不能只验 score。给每个输入位置配置唯一、可逆的 index 指纹，逐条核对输出 `(value,index)` 仍来自同一输入记录；“value 已有序”不证明 index 配对正确。重复 value、`+0/-0`、NaN、相同 score 的稳定性以及 TopK 截断边界必须由当前任务约定明确；未规定稳定顺序时，不能把任意一种 tie 顺序写进 golden，也不能用集合相等掩盖明确要求的稳定性。
+排序记录不能只验 score。给每个输入位置配置唯一、可逆的 index 指纹，逐条核对输出 `(value,index)` 仍来自同一输入记录；“value 已有序”不证明 index 配对正确。重复 value、`+0/-0`、`NaN`/`-NaN`、相同 score 的稳定性、升序逆序是否同步翻转 `(value, index)` 以及 TopK 截断边界必须由当前任务约定明确；未规定稳定顺序时，不能把任意一种 tie 顺序写进 golden，也不能用集合相等掩盖明确要求的稳定性。
 
-至少加入三组 control：全部 score 唯一，验证纯排序与配对；部分 score 相同，验证 tie/stability；截断点两侧相同或相邻，验证 TopK 边界。padding 或无效 proposal 使用与有效记录可区分的 poison，但只有物理缓冲区已分配、约定允许读写且 poison 本身是接口语义允许的值时才设置；否则保持 UNKNOWN，并通过有效长度成对输入观察。
+至少加入四组 control：全部 score 唯一，验证纯排序与双输出配对；部分 score 相同，验证 tie/stability；含 `NaN`/`-NaN` 与 `+0/-0` 样本，核对特殊值位序与 oracle 契约；截断点两侧相同或相邻，验证 TopK 边界。padding 或无效 proposal 使用与有效记录可区分的 poison，但只有物理缓冲区已分配、约定允许读写且 poison 本身是接口语义允许的值时才设置；否则保持 UNKNOWN，并通过有效长度成对输入观察。
 
 ### Record/Proposal 有效区账本
 
-- **何时查**：排序值正确但 index 丢失、尾部出现旧记录、日志把 `record` 与 `proposal` 混称，或 CopyOut 长度和 TopK 长度不一致时查询。
+- **何时查**：排序值正确但 index 丢失或反序、尾部出现旧记录、日志把 `record` 与 `proposal` 混称，或 CopyOut 长度和 TopK 长度不一致时查询。
 - **查什么**：对每个阶段分开记录 `capacity`、`produced`、`logical_valid`、`consumed`、`emitted`、`compared`，并记录物理记录跨度和字段解码依据。`capacity` 不能替代有效记录数；旧材料叫 proposal 只作为检索标签，当前记录是否为 score/index、Region Proposal 或其它布局必须由真实重载与版本 API 裁决。
 - **怎么证伪**：保持容量不变，只改变有效长度，并让有效记录带唯一指纹；仅当无效区已分配且允许诊断写入时才改变其内容，否则只做有效长度对照。若最终输出严格跟随有效长度、允许的无效区变化不影响有效结果，且每阶段计数守恒，就降低有效区泄漏候选。
 - **避免混淆**：无效区出现任意值不等于越界，只有它进入 `consumed/emitted/compared` 才形成证据；记录字节数、字段偏移、Extract/ProposalExtract 含义和产品支持均使用 `ascendc-api-knowledge-query` 核对当前原文，未知即 `UNKNOWN`。
@@ -62,4 +78,4 @@ CANN 9.1 的 `GetSortOffset` 文档与配套实现头文件（`kernel_operator_p
 
 ## 版本路由与边界
 
-排序与归并的接口资料使用 `ascendc-api-knowledge-query` 获取。本页为诊断模型，不代表任一具体实现或 NPU case 已验证。
+排序与归并的接口资料优先使用当前环境适用的 API 查询能力（如 `ascendc-api-knowledge-query`），无对应能力或仍存疑时查阅官方文档与对应版本单头文件。本页为诊断模型，不代表任一具体实现或 NPU case 已验证。收口对齐 `SKILL.md` 步骤 4 尺度：原测试通过后先完成 **0 NPU 静态与本地脚本边界代入核查**（核对 `value`/`index` 向量化同步重排、并列稳定方向、`NaN`/`-NaN` 位序及 950PR `repeatTime>0` 守卫），仅在原测试未覆盖所改路径或并列/特殊值边界时，补充**至多 1 批**最小多轴隔离上板核验，不重复零增益测试。

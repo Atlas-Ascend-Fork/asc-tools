@@ -7,6 +7,19 @@ tags: [golden, Host, 比较约定, 构建采用]
 
 # Golden、Host 属性与构建采用
 
+## [快速排除]
+
+- **何时读**：出现“单跑 PASS、批跑 FAIL / 同 shape 异标量属性互踩”的 ACLNN 跨用例漂移、golden 比较语义/容差模型争议，或怀疑 Host 属性未进 Tiling/加载了旧构建产物时查阅。
+- **读完能决定什么**：锁定 ACLNN `L2_DFX_PHASE_1`/`DFX_IN` 漏 `OP_ATTR` 标量或 C++ 参数（`DISABLE_L2_CACHE=1` 快速证伪、补全 `DFX_IN` 或 `L2_DFX_PHASE_1_WITHOUT_CACHE` 根治），以及正确区分比较模型与构建采用。
+- **何时无需读**：单用例稳定复现、比较口径已核实且非 ACLNN L2 缓存/Host 属性问题时直接跳过本卡。
+
+## 高频 ACLNN L2 缓存与 Host 契约核对
+
+1. **ACLNN L2 缓存键漏属性（`L2_DFX_PHASE_1` / `DFX_IN` / `OP_ATTR`）**：
+   - ACLNN L2 cache key 哈希 **`API 名 + op_config + DFX_IN(...) + DFX_OUT(...)`**（`op_cache.h:GetFromCache`）；命中后直接返回已缓存的 `aclOpExecutor` 与 TilingData 并**跳过 Tiling 函数**；
+   - **`OP_ATTR(...)` 中的每个标量及接口签名中的普通 C++ 参数（`int64_t`/`float`/`bool`/`const char*`）必须同时进入同一个 `DFX_IN(...)`**（`L2_DFX_PHASE_1` 仅收 3 参，多输入合并入单个 `DFX_IN(x, ..., attr)`）；遗漏即致同 shape 异属性调用命中同一缓存并复用前例 TilingData，表现为**“单跑 PASS、批跑 FAIL”、失败随用例顺序转移**；
+   - **禁止将“仅批跑失败”的用例缩成单用例运行**（单跑无法触发跨用例缓存污染）：先做**同进程、固定 shape、逐次改标量属性扫描**或设 **`export DISABLE_L2_CACHE=1`**（快速证伪开关）；确认后**根治必须补全 `DFX_IN(...)`**（若非张量 C++ 属性不宜入 `DFX_IN` 且已知可触发缓存复用，则按宏契约改用 `L2_DFX_PHASE_1_WITHOUT_CACHE` 并保留空指针检查），**严禁把 `DISABLE_L2_CACHE=1` 或 `AbandonCache(true)` 当作最终修复交付**。
+
 精度调试首先验证比较双方是否对应同一计算定义与比较规则。冻结输入字节、shape/layout、dtype、属性、数学公式、特殊值规则、有效区和容差；golden 生成脚本、随机种子及依赖版本也属于证据。
 
 归约还要记录实际参考路径：框架默认 `sum`、pairwise/tree、按 repeat 分组和显式逐元素循环即使作用于同一集合，也可能产生不同浮点结果。`sequential` 需要说明累加 dtype、索引顺序和中间舍入位置；记录这些用于复现与解释，不自动给所有算子增加内部树必须相同的要求。
@@ -22,7 +35,7 @@ tags: [golden, Host, 比较约定, 构建采用]
 ## 三个常见伪差异
 
 - Golden 忠实度：参考实现使用不同公式、累加 dtype、归约顺序或边界语义。
-- Host 约定：属性未进入 tiling/cache key，旧 tiling 或旧二进制被复用。
+- Host 约定：属性未进入 `DFX_IN`/tiling/cache key，旧 tiling 或旧二进制被复用。
 - 构建采用：修改了未参与构建的文件、产物未更新或运行加载了另一目录下的二进制。
 
 ## Oracle 来源、降级与独立性
@@ -73,7 +86,7 @@ tags: [golden, Host, 比较约定, 构建采用]
 
 ## 验证方法
 
-先用小输入手算或第二个独立 oracle 交叉验证 golden，再保存产物哈希、构建日志和加载路径。对影响 Kernel 语义的每个 Host 属性做成对实验，确认 tiling 字段和产物随属性变化。仅当相同输入与约定下 actual 首次分叉，才进入设备侧机制定位。
+先用小输入手算或第二个独立 oracle 交叉验证 golden，再保存产物哈希、构建日志和加载路径。对影响 Kernel 语义的每个 Host 属性做成对实验，确认 tiling 字段和产物随属性变化（ACLNN 路径核对 `DFX_IN` 与 `OP_ATTR` 一一对应，并在同进程批跑中验证变标量属性不被缓存短路）。仅当相同输入与约定下 actual 首次分叉，才进入设备侧机制定位。
 
 Golden-only 自比较只验证 golden 生成链自身的一致性，不能替代 actual-vs-golden。用例清单中的 required、optional 或 invalid 标签也不能代替执行事实：只有对应 shape/dtype/输入实际物化、进入目标入口并按冻结 return-code/evaluator 记录后，才计入该类覆盖。
 
@@ -81,4 +94,4 @@ Oracle 需要逐层忠实于当前验收：数学公式、求值顺序、中间 
 
 先按算子公开约定选择验收模型，再冻结 evaluator 实现和阈值来源。整数精确比较、浮点容差、量化误差、随机分布检验和非计算类位级一致不是可互换模板；若项目约定未说明，保持 `UNKNOWN` 并补充独立依据，不能从 dtype 名称推导固定行业阈值。特殊值是否相等也必须由同一 evaluator 明确定义。
 
-放宽容差、重新生成 golden 或清空缓存只能作为诊断动作；除非新约定有独立依据，否则不能把失败改写成通过。修复与回归按[四步调试闭环](../../../SKILL.md#四步调试闭环)步骤 3—4 推进。
+放宽容差、重新生成 golden 或清空缓存（含 `DISABLE_L2_CACHE=1` / `AbandonCache(true)`）只能作为诊断动作；除非新约定有独立依据，否则不能把失败改写成通过或充作最终修复。修复与回归按[四步调试闭环](../../../SKILL.md#四步调试闭环)步骤 3—4 推进。

@@ -7,6 +7,19 @@ tags: [Tiling, 尾块, 旧状态, 可变计数]
 
 # Tiling、尾块与跨 tile 状态
 
+## [快速排除]
+
+- **何时读**：仅在 Host Tiling 最小块/尾块/非对齐 shape、`TransDataTo5HD`、矢量 `SetMaskCount`/`SetLoopModePara` 或 Ascend 950PR/DT `Reg::Reduce`/`UpdateMask` 路径异常时查阅。
+- **读完能决定什么**：区分 Host 最小块与 `repeatTimes==1` 步长错配、950PR 掩码/循环模式未复位，以及 A5 `Reg::UpdateMask` 引用扣减导致后续段漏写。
+- **何时无需读**：源码无分块尾块、未调用 `TransDataTo5HD`/显式 Mask/LoopMode/Reg-SIMD，且已核实 `op_host` 无派生块长或尾核耦合时直接跳过本卡。
+
+## 高频跨代硬件与 API 契约核对
+
+1. **Host 最小块与 `TransDataTo5HD repeatTimes==1` 零 stride**：首次改码前核对 `op_host` 最小块长、整除/尾核分派与 `TilingKey`；`TransDataTo5HD` 中 `repeatTimes==0` 为 NOP，而 **`repeatTimes==1` 时源/目的有效起始位置为 `srcList+srcRepStride` / `dstList+dstRepStride`**，从起始位置读写必须置 `srcRepStride=0, dstRepStride=0`（`repeatTimes>1` 首轮自首址起、后续按 stride 步进）。
+2. **`SetMaskCount` 持久化跨代差异与 `ResetMask`**：Counter 模式忽略 `repeatTime`、低 64bit 为总元素数；Atlas A2/A3 调“前 n 个数据”API 后自动恢复 Normal 模式，但 **Ascend 950PR/DT 软仿实现不会自动恢复 Normal**——一旦调用 `SetMaskCount()`，后续计算持续保持 Counter 模式直至显式调用 **`SetMaskNorm()`**；调用 `SetVectorMask` 后需显式 **`ResetMask()`** 恢复全 1（另联查 [归约算子族](../operators/reduction.md)）。
+3. **`SetLoopModePara` / `ResetLoopModePara` 配对（950PR/DT 专属）**：Ascend 950PR/DT 启用 `SetLoopModePara` 搬运结束后**必须配对调用 `ResetLoopModePara(type)`**，否则污染下一次对应通路搬运。
+4. **A5 `Reg::Reduce` 与 `Reg::UpdateMask<T>(uint32_t& scalarValue)` 引用扣减**：dav_3510 实现经 `POST_UPDATE` 原地扣减剩余元素数；跨段复用须以局部 `remaining = validLen` 传全长（**绝不可对全长取模或再次手工扣减 `remaining`**），防止尾段耗尽掩码或无符号下溢漏写。
+
 只在 shape 边界、第二个 tile 或最后一核失败时，分别验证 host tiling、核间所有权、循环状态和尾块有效区。改变 tile 大小会同时改变内存布局、循环次数、归约顺序和流水调度，不能单凭现象改善认定 UB 容量是根因。
 
 若 Host tiling 把同一归约轴切成多个 chunk，还要记录每个 partial 的生成顺序、存储 dtype 和 pairwise/tree 合并拓扑。Host tiling 改变归约顺序时，即使参与元素集合相同，也可能不满足严格 bitwise reduction contract；这时联合查询 [归约算子族](../operators/reduction.md) 与 [累加、归约顺序与消减](accumulation-order.md)，不要把顺序差异误记成漏 partial。
@@ -14,7 +27,7 @@ tags: [Tiling, 尾块, 旧状态, 可变计数]
 ## 逐层核对
 
 1. Host：冻结原始 shape、属性、tiling key、blockDim、每核长度、tile 数和尾块长度。
-2. Kernel 入口：Dump 实际收到的 tiling 字段，确认缓存 key 能区分所有影响代码路径的属性。
+2. Kernel 入口：Dump 实际收到的 tiling 字段，确认缓存 key 能区分所有影响代码路径的属性（ACLNN 缓存见 [Golden 与 Host 契约](golden-host-contract.md)）。
 3. 核内循环：记录每轮 offset、有效长度、buffer 状态和参数加载；特别检查 tile 0 与后续 tile。
 4. 输出：按核区间和逻辑有效区验收，物理 padding 不得作为数学输出。
 
@@ -55,7 +68,7 @@ for (uint32_t segment = 0; segment < segmentCount; ++segment) {
 
 ## 区分实验
 
-选择刚好一 tile、加一个元素、少一个元素、多 tile 和尾核五类 shape。若错误总从第二轮相同相对位置开始，优先检查状态重置和参数重载；若只随核区间变化，先检查所有权与尾核长度；若周期等于物理 stride，转向搬运和布局。
+定位时优先将卡片中的硬件/API 约束代入 `op_host` 最小块、尾核分派与 `op_kernel` 尾块参数公式，必要时用短小本地 Python 脚本验算单块、尾块、单次 repeat 等退化边界；确需动态区分时，仅针对静态/本地计算尚难区分的竞争假说选取高区分力的最小合法边界输入（例如刚好单 tile 与 ±1 尾块、多 tile 或尾核），不盲目扫跑全套 shape 组合。若错误总从第二轮相同相对位置开始，优先检查状态重置和参数重载；若只随核区间变化，先检查所有权与尾核长度；若周期等于物理 stride，转向搬运和布局。
 
 ## 动态分支边界审计
 
@@ -133,9 +146,9 @@ CalcTschNumBlocks 等入口的 AIC/AIV 配置与 blockDim 会改变每核工作�
 
 ## 收口与回归
 
-正式修复需重新评估 dtype 改变后的 UB 字节预算，并回归边界两侧，而不是把 tile 常量调到当前样例通过。
+正式修复需针对根因机制修改并重新评估 dtype/缓冲改变后的 UB 字节预算，不能只把 tile 常量调到当前样例通过。
 
-回归至少覆盖单 tile、两 tile、整除、余 1、最大尾块、动态区间两侧、首行/后续行和不同核所有权。如果修复是参数重载，验证每轮 producer；如果修复是分支边界，验证 Host 与 Kernel 使用同一约定。
+收口对齐 `SKILL.md` 步骤 4 尺度：先完成 **0 NPU 静态与本地脚本边界代入核查**——将硬件/API 约束代入同文件相邻 `dtype`/模板特化、主尾块与特殊退化边界（单块、单次 repeat、整除、非对齐尾块、空核/尾核）、`op_host` 与 `op_kernel` Tiling 参数及分支条件配对、跨轮/尾块状态复位配对，并在最新正式构建产物上跑通原有相关测试；仅在原测试未覆盖所改路径（如未触发的动态分支或跨轮重载路径）等真实未覆盖风险时，补充**至多 1 批**有针对性的最小多轴隔离上板核验，不重复零增益测试，也不对未改动分支与无关模式做全组合扫参。
 
 当现象落在最后一个有效块或前一 generation 时，可按需打开 [尾块有效区与旧状态：先证明本轮写入](../cases/tail-valid-region-state.md)；它把本页的有效区、零工作量和复用候选组织成可否证对照，不新增 API 事实。
 

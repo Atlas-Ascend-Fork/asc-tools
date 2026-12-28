@@ -7,12 +7,37 @@ tags: [Cast, 舍入, 中间精度, 整数表示]
 
 # Cast、舍入与中间精度
 
+## [快速排除]
+
+- **何时读**：低精度/超越函数或倒数开方（`Exp`/`Ln`/`Log`/`Div`/`Sqrt`/`Rsqrt`/`Acos`/`Asin`/`Atan`）超差、次正规数冲零（FTZ）、`fp→int` 溢出饱和/回绕、`0*NaN` 选路、`Compare+Select` 多 repeat 错选（含 8KB UB 预留），或 `Cast`/`RoundMode`/双重舍入偏置时查阅。
+- **读完能决定什么**：锁定 Arch 3510 `SpecificMode`/`Config` `0-ULP`/`FTZ_FALSE`、指令级 `Exp` FTZ vs `Mul` 保留次正规数、Memory vs `Reg::Cast` `SAT`/`NO_SAT`、`Acos`/`Asin`/`Atan` 精度带、`Select` 模式 1/2 与 8KB UB 约束及单步 `CAST_RINT`。
+- **何时无需读**：异常为整块地址错位、全零漏写或纯整型索引/同步错误且不涉及浮点舍入、超越函数或 `Select` 掩码时直接跳过本卡。
+
+## 高频跨代硬件与 API 契约核对
+
+1. **Arch 3510（`__NPU_ARCH__ == 3510` 等）高精度与 `FTZ_FALSE` 完整契约**：
+   - 默认模式 `INTRINSIC` 遵循编译器 `--cce-ftz`（默认 `true`，将 subnormal 冲零）；
+   - **`Exp`/`Ln`/`Log`/`Log2`/`Log10`/`Reciprocal`**：最高 **`PRECISION_1ULP_FTZ_FALSE`**（`AscendC::Reg::*` 使用 `*SpecificMode{mrgMode, algo}`；`Reciprocal` 仅 Memory 接口提供 `ReciprocalConfig{algo}`，无 `SpecificMode`）；
+   - **`Div`/`Sqrt`/`Rsqrt`**：最高 **`PRECISION_0ULP_FTZ_FALSE` 严格仅支持 `float`**（`half` 最高为 `PRECISION_1ULP_FTZ_FALSE`）；`AscendC::Reg::Div`/`Sqrt` 使用 `DivSpecificMode{mrgMode, precisionMode, algo}` / `SqrtSpecificMode{mrgMode, precisionMode, algo}`（`precisionMode=true`），Memory 接口使用 `DivConfig{algo}` / `SqrtConfig{algo}`，而 **`Rsqrt` 无 `SpecificMode` 结构体**（仅 Memory `AscendC::RsqrtConfig{algo}`）。注意：`Sqrt`/`Rsqrt` 的 `0ULP` 仅提供 `FTZ_FALSE`（且 `Sqrt` `FAST_INVERSE`/`PRECISION_0ULP_FTZ_FALSE` 在 `float` 输入 `> 8.507e37` 时输出 `0`），而 `Div` `0ULP` 同时提供 `FTZ_TRUE`/`FTZ_FALSE`。
+2. **指令级 `Exp` FTZ vs `Mul` 保留次正规数（严禁误判“硬件无法表示”）**：
+   - NPU 的 FTZ 是指令级而非向量单元整体限制：`Exp` 对落入 subnormal 窗口的输出（FP32 `z ∈ (-104, -87.3)`）默认冲零，而 **`Mul` 对 subnormal 输入与输出均正确保留**；
+   - 需保留 subnormal 时优先启用对应指令的 `FTZ_FALSE` 模式（或按规格允许做数学等价的数值稳定性改写），**不得笼统宣称“硬件不支持 subnormal”**；申请 1-ULP 容差豁免前必须先逐元素比对 FP32 中间值排除实现或模式误差。
+3. **Memory `AscendC::Cast` vs Reg `AscendC::Reg::Cast`（`SatMode::SAT` / `NO_SAT`）**：
+   - Memory `Cast`（`vconv`）在 `fp → int` 溢出时**恒饱和**到目标整型最值（`INT_MAX`/`INT_MIN`），`RoundMode` 仅管小数舍入不管溢出；
+   - Reg `AscendC::Reg::Cast`（`CastTrait.satMode`）同时支持 **`SatMode::SAT`** 与 **`SatMode::NO_SAT`**（由 `SetCtrlSpr` 的 `CTRL[60]`/`CTRL[59]` 控制：`CTRL[60]=0` 时由指令 `satMode` 决定；`CTRL[60]=1` 时 `CTRL[59]=1` 全局非饱和截断回绕低位、`CTRL[59]=0` 全局饱和；注意 `SetCtrlSpr` 须在 `SIMD_VF` 外调用）。若与 CPU/NumPy `astype(int32)` 回绕（UB 常得 `INT32_MIN`）分叉，须先核对算子契约要求的饱和语义再决定对齐 golden 或钳制输入域。
+4. **`Compare` + `Select` 防 `0*NaN`、`VSEL_CMPMASK_SPR` 多 repeat 与 8KB UB 预留**：
+   - 用 `mask*a + (1-mask)*b` 时未选支 `NaN`/`Inf` 会经 `0 * NaN = NaN` 污染结果，应改用 **`Compare` + `Select`**；
+   - `Select` 模式 0（`VSEL_CMPMASK_SPR`）有效位仅 `256/sizeof(T)` bit（FP32 为 64 bit）且多 repeat 反复复用第 0 块掩码——多 repeat 须用 **模式 1（`VSEL_TENSOR_SCALAR_MODE`）** 或 **模式 2（`VSEL_TENSOR_TENSOR_MODE`）**。**Atlas A2/A3（及 310P AI Core）使用模式 1/2 必须预留 8KB UB 临时空间**；而 Ascend 950PR/DT 仅在不传 `mask` 的高维切分重载下占用 8KB UB（显式传 `mask` 及前 n 个数据重载不占 8KB UB）。
+5. **`Acos`/`Asin`/`Atan` 精度带与单步 `CAST_RINT` 防双重舍入**：
+   - `Asin`/`Acos` 以 **`|x| = 1/√2 ≈ 0.7071f`** 分界转半角/余角缩减（警惕 `Acos` 在 `x→+1` 处 `π/2 - Asin(x)` 相消损失）；`Atan` 在 `(0, tan(π/8) ≈ 0.4142)` 采用泰勒近似，高严格度容差下须核对临界带截断误差；
+   - 量化/取整应采用单步 FP32 `CAST_RINT`（四舍六入五成双；`CAST_NONE` 在有精度损失时等价 `CAST_RINT`），严禁经 `FP32 → half → int8` 引入双重舍入（如 `100.51 → 100.5 → 100` 错成 `100` 而非 `101`）。
+
 阶梯状误差、半 ULP 差异或只在 dtype 边界失败，可以提高 Cast 候选优先级，但不能直接确认 RoundMode。先保存 Cast 前后的值和位模式，确认首次信息损失是否确实发生在该边。
 
 ## 区分实验
 
-1. 固定 Cast 输入位模式，只切换目标版本和精确 dtype 组合明确支持的舍入模式。
-2. 样本同时包含正负非整数、tie 两侧、范围边界、正负零和当前接口允许的特殊值。
+1. 固定 Cast 输入位模式，只切换目标版本和精确 dtype 组合明确支持的舍入模式或饱和模式。
+2. 样本同时包含正负非整数、tie 两侧、范围边界（含 subnormal 窗口与整型溢出点）、正负零和当前接口允许的特殊值。
 3. 对每种模式事先计算预测位模式，并确认构建产物采用了修改后的调用。
 4. 增加一个完整 repeat 与一个 tail，防止把 mask 或有效长度错误误判为舍入差异。
 
@@ -73,4 +98,4 @@ SIMT 转换按精确函数查询，不把 Tensor Cast 的 RoundMode 表或 FP8 �
 
 枚举值存在不代表某个重载、dtype 组合和产品支持它；编译通过也不能替代输出位模式验证。
 
-Cast 的源目的重叠约束使用 `ascendc-api-knowledge-query` 查目标产品与具体重载，涉及版本差异时再查当前头文件或做最小实验。
+Cast 的源目的重叠约束按目标产品与具体重载使用当前环境适用的 API 查询能力（如 `ascendc-api-knowledge-query`）或官方文档核实，涉及版本差异时再查对应单头文件或做最小对照。收口对齐 `SKILL.md` 步骤 4 尺度：先完成 **0 NPU 静态核查与本地脚本对齐语义计算**（核查相邻 `dtype`/模板分支，并将目标 `dtype` 舍入点、分段阈值与特殊值域代入源码算式验算），在最新构建产物上跑通原有相关测试；仅在原测试未覆盖所改路径等真实未覆盖风险时，补充**至多 1 批**有针对性的最小多轴隔离上板核验，不重复零增益测试或扫跑无关模式。
