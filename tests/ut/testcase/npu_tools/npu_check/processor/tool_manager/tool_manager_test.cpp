@@ -421,8 +421,11 @@ TEST(ToolManagerTest, RacecheckConfigurationReachesGraphAndRejectsMalformedObser
     const auto session = RunSession({"npu-check", "--tool", "racecheck", "/bin/true"}, false, false);
     ASSERT_EQ(session.initialized, 0);
     ASSERT_TRUE(session.error.empty()) << session.error;
-    EXPECT_EQ(enabled.size(), 10U);
-    EXPECT_EQ(enableCalls, 10U);
+    EXPECT_EQ(enabled.size(), 13U);
+    EXPECT_EQ(enableCalls, 13U);
+    EXPECT_EQ(enabled.count({ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS}), 1U);
+    EXPECT_EQ(enabled.count({ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_SYNC}), 1U);
+    EXPECT_EQ(enabled.count({ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS}), 1U);
     EXPECT_EQ(enabled.count({ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_WRITE_END}), 0U);
     EXPECT_EQ(enabled.count({ACLSAN_CB_DOMAIN_MEMORY, ACLSAN_CBID_MEMORY_TRANSFER_END}), 0U);
     EXPECT_EQ(enabled.count({ACLSAN_CB_DOMAIN_RESOURCE, ACLSAN_CBID_RESOURCE_MEMORY_ALLOC}), 1U);
@@ -454,7 +457,7 @@ TEST(ToolManagerTest, RacecheckDoesNotSuppressOtherToolsReports)
         RunSession({"npu-check", "--tool", "racecheck", "--tool", "memcheck", "/bin/true"}, true, false);
     ASSERT_EQ(session.initialized, 0);
     ASSERT_TRUE(session.error.empty()) << session.error;
-    EXPECT_EQ(enabled.size(), 13U);
+    EXPECT_EQ(enabled.size(), 15U);
     EXPECT_NE(session.text.find("MEMCHECK SUMMARY: 1 errors"), std::string::npos);
     EXPECT_NE(session.text.find("tool=racecheck"), std::string::npos);
     EXPECT_NE(session.text.find("analysis_complete=true"), std::string::npos);

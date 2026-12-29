@@ -10,6 +10,7 @@
 
 #include "acl_san/aclsan_cbdata_operator.h"
 #include "device_instr/common/instruction_id.h"
+#include "dbi/ctrlbin/ctrlbin_bindings.h"
 #include "checker/racecheck.h"
 #include "checker/racecheck_reports.h"
 #include "aclsan_device_data.h"
@@ -935,8 +936,8 @@ TEST(VfRacecheck, CrossCoreFlagOrdersRemoteWriterThroughItsExecutor)
                 sync.scope = ACLSAN_DEVICE_SYNC_SCOPE_DEVICE;
                 sync.mode = 4;
                 sync.objectId = 8;
-                sync.srcPipe = set ? ACLSAN_DEVICE_PIPE_MTE1 : 0U;
-                sync.dstPipe = set ? 0U : ACLSAN_DEVICE_PIPE_VECTOR;
+                sync.srcPipe = set ? static_cast<uint32_t>(ACLSAN_DEVICE_PIPE_MTE1) : 0U;
+                sync.dstPipe = set ? 0U : static_cast<uint32_t>(ACLSAN_DEVICE_PIPE_VECTOR);
                 h.Add(ACLSAN_CBID_DEVICE_SYNC, sync);
             }
         }
@@ -998,6 +999,243 @@ TEST(VfRacecheck, ReusingInputNeedsVfReadToMte2WriteOrder)
     }
 }
 } // namespace
+
+TEST(VfRacecheck, DifferentSimtAtomicModesReportSemanticConflict)
+{
+    Harness h;
+    AclsanDeviceSimtUbRaceAccessData event{};
+    event.access = Access(10, 0, 0, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_MAX);
+    event.access.header.size = sizeof(event);
+    event.access.instructionId = static_cast<uint32_t>(InstrType::ATOM_MAX_S_U32);
+    event.access.simt.blockDimX = 64;
+    event.access.simt.blockDimY = event.access.simt.blockDimZ = 1;
+    event.access.simt.threadX = 32;
+    event.previousMode = ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD;
+    h.Add(ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS, event);
+    h.End();
+    ASSERT_TRUE(h.checker.AnalysisComplete()) << h.checker.Summary();
+    ASSERT_EQ(h.reports.size(), 1U);
+    const auto& report = std::get<NpuCheckRacecheckReport>(h.reports.front());
+    EXPECT_EQ(report.kind, ConflictKind::ATOMIC_SEMANTIC);
+    ReportRecord record{};
+    EXPECT_EQ(NormalizeRacecheckReport(report, &record), ReportRenderStatus::SUCCESS);
+}
+
+TEST(VfRacecheck, InvalidSimtConflictDimensionsAreIncomplete)
+{
+    Harness h;
+    AclsanDeviceSimtUbRaceAccessData event{};
+    event.access = Access(10, 0, 0, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE);
+    event.access.header.size = sizeof(event);
+    event.access.simt.blockDimY = 1;
+    event.access.simt.blockDimZ = 1;
+    event.previousTid = 0;
+    event.previousMode = ACLSAN_DEVICE_MEMORY_ACCESS_READ;
+    h.Add(ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS, event);
+    h.End();
+    EXPECT_FALSE(h.checker.AnalysisComplete());
+    EXPECT_NE(h.checker.Summary().find("invalid_simt_conflict"), std::string::npos);
+    EXPECT_TRUE(h.reports.empty());
+}
+
+TEST(VfRacecheck, InvalidBlockBarrierSuppressesPendingSimtConflicts)
+{
+    for (bool managed : {false, true}) {
+        for (bool missingLane : {false, true}) {
+            Harness h({}, managed);
+            AclsanDeviceSimtUbRaceAccessData conflict{};
+            conflict.access = Access(10, 0, 0, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE);
+            conflict.access.header.size = sizeof(conflict);
+            conflict.access.instructionId = static_cast<uint32_t>(InstrType::SIMT_ST_B32);
+            conflict.access.simt.blockDimX = 64;
+            conflict.access.simt.blockDimY = conflict.access.simt.blockDimZ = 1;
+            conflict.access.simt.threadX = 32;
+            conflict.previousMode = ACLSAN_DEVICE_MEMORY_ACCESS_WRITE;
+            h.Add(ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS, conflict);
+
+            AclsanDeviceSimtSyncData barrier{};
+            barrier.header = conflict.access.header;
+            barrier.header.size = sizeof(barrier);
+            barrier.header.pc = 0x300;
+            barrier.syncKind = ACLSAN_SIMT_SYNC_THREAD_BLOCK_BARRIER;
+            barrier.simt = conflict.access.simt;
+            for (uint32_t tid = 0; tid < (missingLane ? 63U : 64U); ++tid) {
+                barrier.simt.threadX = tid;
+                ++barrier.header.instrExecId;
+                h.Add(ACLSAN_CBID_DEVICE_SIMT_SYNC, barrier);
+            }
+            h.End();
+            EXPECT_EQ(h.checker.AnalysisComplete(), !missingLane);
+            EXPECT_EQ(h.checker.HasErrors(), !missingLane);
+            ASSERT_EQ(h.reports.size(), missingLane ? 0U : 1U);
+            if (!missingLane) {
+                const auto& report = std::get<NpuCheckRacecheckReport>(h.reports.front());
+                EXPECT_EQ(report.previous.instructionId, 0U);
+                EXPECT_EQ(report.current.instructionId, conflict.access.instructionId);
+            }
+            EXPECT_EQ(h.checker.Summary().find("invalid_synchronization") != std::string::npos, missingLane);
+        }
+    }
+}
+
+AclsanDeviceSimtUbRaceAccessData SimtParent(uint32_t core, uint64_t call, uint64_t execId)
+{
+    AclsanDeviceSimtUbRaceAccessData parent{};
+    parent.access.header = Access(execId, 0, 0, VLD).header;
+    parent.access.header.size = sizeof(parent);
+    parent.access.header.sourceKind = ACLSAN_DEVICE_SOURCE_SCALAR;
+    parent.access.header.executor.phyCoreId = core;
+    parent.access.simt.invocationId = call;
+    return parent;
+}
+
+TEST(VfRacecheck, SimtStoreSummaryRetainsOpcodeAgainstMte3Read)
+{
+    for (bool managed : {false, true}) {
+        for (auto instruction :
+             {InstrType::SIMT_ST_B32, InstrType::SIMT_STS_B32, InstrType::ATOM_ADD_S_U32, InstrType::RED_S_U32}) {
+            Harness h({}, managed);
+            h.Add(ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS, SimtParent(18, 1, 10));
+            AclsanDeviceSimtUbRaceAccessData event{};
+            auto& store = event.access;
+            store = Access(999, 0, 0, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE);
+            store.header.size = sizeof(event);
+            if (instruction == InstrType::ATOM_ADD_S_U32 || instruction == InstrType::RED_S_U32) {
+                store.accessMode = ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD;
+            }
+            store.instructionId = static_cast<uint32_t>(instruction);
+            store.vfInstrValid = 0;
+            store.simt.invocationId = 1;
+            store.simt.validFlags = ACLSAN_SIMT_CONTEXT_INVOCATION | ACLSAN_SIMT_CONTEXT_THREAD;
+            h.Add(ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS, event);
+
+            auto read = Access(20, 0, 0, ACLSAN_DEVICE_MEMORY_ACCESS_READ);
+            read.vfInstrValid = 0;
+            read.instructionId = 0;
+            read.header.pipeline = ACLSAN_DEVICE_PIPE_MTE3;
+            h.Add(read);
+            h.End();
+            ASSERT_TRUE(h.checker.AnalysisComplete()) << h.checker.Summary();
+            ASSERT_EQ(h.reports.size(), 1U);
+            const auto& report = std::get<NpuCheckRacecheckReport>(h.reports.front());
+            EXPECT_EQ(report.previous.instructionId, store.instructionId);
+        }
+    }
+}
+
+TEST(VfRacecheck, ParentLookupSurvivesWrapEmptyCallsAndReversedDelivery)
+{
+    MemoryAnalysis::Launch launch;
+    for (uint32_t core : {18U, 19U}) {
+        for (uint32_t call = 1; call <= 130; ++call) {
+            const auto execId = (uint64_t{core} << 32U) | (3 * call + 7);
+            const auto parent = SimtParent(core, call, execId);
+            if (core == 18) {
+                launch.AddSimtEvent(parent);
+            }
+            if (call == 1 || call == 65 || call == 129) {
+                AclsanDeviceSimtUbRaceAccessData event{};
+                event.access = Access(999, 0, 0, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE);
+                event.access.header.executor.phyCoreId = core;
+                event.access.simt.invocationId = call;
+                launch.AddSimtEvent(event);
+            }
+            if (core == 19) {
+                launch.AddSimtEvent(parent);
+            }
+        }
+    }
+    MemoryAnalysis::PrepareSimtEvents(launch);
+    EXPECT_TRUE(launch.reasons.empty());
+    ASSERT_EQ(launch.memory.size(), 6U);
+    EXPECT_EQ(launch.vfs.size(), 6U);
+    for (const auto& access : launch.memory) {
+        const auto core = access.header.executor.phyCoreId;
+        EXPECT_EQ(access.header.instrExecId, (uint64_t{core} << 32U) | (3 * access.simt.invocationId + 7));
+    }
+}
+
+TEST(VfRacecheck, MissingParentCannotBorrowNextCall)
+{
+    for (bool managed : {false, true}) {
+        Harness h({}, managed);
+        AclsanDeviceSimtUbRaceAccessData event{};
+        event.access = Access(999, 0, 0, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE);
+        event.access.header.size = sizeof(event);
+        event.access.simt.invocationId = 1;
+        h.Add(ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS, event);
+        h.Add(ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS, SimtParent(18, 65, 20));
+        h.End();
+        EXPECT_FALSE(h.checker.AnalysisComplete());
+        EXPECT_NE(h.checker.Summary().find("missing_simt_parent"), std::string::npos);
+        EXPECT_TRUE(h.reports.empty());
+    }
+}
+
+TEST(VfRacecheck, SimtSummariesMergeAcrossPhasesButNotAcrossCalls)
+{
+    MemoryAnalysis::Launch launch;
+    AclsanDeviceSimtUbRaceAccessData event{};
+    event.access = Access(10, 0, 0, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE);
+    event.access.layout.range.bytes = 4;
+    for (uint32_t call : {1U, 2U}) {
+        event.access.simt.invocationId = call;
+        launch.AddSimtEvent(SimtParent(18, call, 10 + call));
+        for (uint32_t phase : {0U, 1U}) {
+            event.phase = phase;
+            event.access.address = 4 * phase;
+            launch.simtEvents.push_back(event);
+        }
+    }
+    MemoryAnalysis::PrepareSimtEvents(launch);
+    EXPECT_TRUE(launch.simtEvents.empty());
+    ASSERT_EQ(launch.memory.size(), 2U);
+    ASSERT_EQ(launch.vfs.size(), 2U);
+    for (size_t i = 0; i < 2; ++i) {
+        EXPECT_EQ(launch.memory[i].layout.range.bytes, 8U);
+        EXPECT_EQ(launch.memory[i].simt.invocationId, i + 1);
+        EXPECT_EQ(launch.vfs[i].header.instrExecId, 11 + i);
+    }
+}
+
+TEST(VfRacecheck, DirectSimtConflictsStaySeparateAcrossCoresAndPhases)
+{
+    MemoryAnalysis::Launch launch;
+    AclsanDeviceSimtUbRaceAccessData event{};
+    event.previousMode = ACLSAN_DEVICE_MEMORY_ACCESS_WRITE;
+    event.access.layout.range.bytes = 4;
+    for (uint32_t core : {18U, 19U}) {
+        event.access.header.executor.phyCoreId = core;
+        for (uint32_t phase : {0U, 1U}) {
+            event.phase = phase;
+            launch.simtEvents.push_back(event);
+        }
+    }
+    MemoryAnalysis::PrepareSimtEvents(launch);
+    EXPECT_EQ(launch.simtEvents.size(), 4U);
+}
+
+TEST(VfRacecheck, DirectSimtConflictsMergeOnlyWithinOneBlock)
+{
+    MemoryAnalysis::Launch launch;
+    AclsanDeviceSimtUbRaceAccessData event{};
+    event.previousMode = ACLSAN_DEVICE_MEMORY_ACCESS_WRITE;
+    event.access.layout.range.bytes = 2;
+    for (uint32_t block : {0U, 72U}) {
+        event.access.header.executor.blockId = block;
+        for (uint32_t address : {0U, 2U}) {
+            event.access.address = address;
+            ++event.access.header.instrExecId;
+            launch.simtEvents.push_back(event);
+        }
+    }
+    MemoryAnalysis::PrepareSimtEvents(launch);
+    ASSERT_EQ(launch.simtEvents.size(), 2U);
+    EXPECT_EQ(launch.simtEvents[0].access.header.executor.blockId, 0U);
+    EXPECT_EQ(launch.simtEvents[1].access.header.executor.blockId, 72U);
+    EXPECT_EQ(launch.simtEvents[0].access.layout.range.bytes, 4U);
+    EXPECT_TRUE(launch.vfs.empty());
+}
 
 TEST(VfRacecheck, ManagedAnalysisSharesVfGraphAndRetainsUbAccesses)
 {

@@ -237,19 +237,27 @@ TEST(AclsanProbePlanCallback, VfAndSimtSubscriptionsRemainIndependent)
     EXPECT_EQ(ACLSAN_CBID_DEVICE_PIPE_BARRIER, 4);
     EXPECT_EQ(ACLSAN_CBID_DEVICE_VF, 5);
     EXPECT_EQ(ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS, 7);
+    EXPECT_EQ(ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS, 9);
 
     AclsanSubscriberHandle subscriber = nullptr;
     ASSERT_EQ(aclsanSubscribe(&subscriber, &Callback, nullptr), ACLSAN_STATUS_SUCCESS);
     const auto domain = ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION;
     const uint32_t vfMask = aclsan::PROBE_GROUP_VECTOR | aclsan::PROBE_GROUP_SCALAR;
-    const uint32_t simtMask = aclsan::PROBE_GROUP_SIMT;
+    const uint32_t simtMask =
+        aclsan::PROBE_GROUP_SIMT_MEMORY | aclsan::PROBE_GROUP_SIMT_UB_ATOMIC_REDUCE | aclsan::PROBE_GROUP_SIMT_CONTEXT;
     ASSERT_EQ(aclsanEnableCallback(1, subscriber, domain, ACLSAN_CBID_DEVICE_SIMT_SYNC), ACLSAN_STATUS_SUCCESS);
-    EXPECT_EQ(aclsan::SnapshotActiveProbePlan(), aclsan::PROBE_GROUP_SIMT_SYNC | aclsan::PROBE_GROUP_BOUNDARY);
+    EXPECT_EQ(
+        aclsan::SnapshotActiveProbePlan(),
+        aclsan::PROBE_GROUP_SIMT_CONTEXT | aclsan::PROBE_GROUP_SIMT_SYNC | aclsan::PROBE_GROUP_BOUNDARY);
     ASSERT_EQ(aclsanEnableCallback(0, subscriber, domain, ACLSAN_CBID_DEVICE_SIMT_SYNC), ACLSAN_STATUS_SUCCESS);
     EXPECT_EQ(aclsanEnableCallback(1, subscriber, domain, ACLSAN_CBID_DEVICE_VF), ACLSAN_STATUS_SUCCESS);
     EXPECT_EQ(
         aclsanEnableCallback(1, subscriber, domain, ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS), ACLSAN_STATUS_SUCCESS);
     EXPECT_EQ(aclsan::SnapshotActiveProbePlan(), vfMask | simtMask | aclsan::PROBE_GROUP_BOUNDARY);
+    EXPECT_EQ(
+        aclsan::ProbeGroupMaskForCallback(domain, ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS),
+        aclsan::PROBE_GROUP_SIMT_MEMORY | aclsan::PROBE_GROUP_SIMT_UB_ATOMIC_REDUCE | aclsan::PROBE_GROUP_SIMT_CONTEXT |
+            aclsan::PROBE_GROUP_SIMT_SYNC | aclsan::PROBE_GROUP_SIMT_RACE_SHADOW);
     EXPECT_EQ(aclsanEnableCallback(0, subscriber, domain, ACLSAN_CBID_DEVICE_VF), ACLSAN_STATUS_SUCCESS);
     EXPECT_EQ(aclsan::SnapshotActiveProbePlan(), simtMask | aclsan::PROBE_GROUP_BOUNDARY);
     EXPECT_EQ(aclsanUnsubscribe(subscriber), ACLSAN_STATUS_SUCCESS);

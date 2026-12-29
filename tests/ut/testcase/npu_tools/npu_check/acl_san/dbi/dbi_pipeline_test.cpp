@@ -54,11 +54,18 @@ TEST(DbiPipelineTest, AddsScalarDependencyForEveryMemoryConsumerGroup)
 TEST(DbiPipelineTest, ObjectAndCtrlbinPlansAgreeForEveryProbeMask)
 {
     const std::pair<uint32_t, ProbeGroup> groupBits[] = {
-        {PROBE_GROUP_MTE1, ProbeGroup::Mte1},          {PROBE_GROUP_MTE2, ProbeGroup::Mte2},
-        {PROBE_GROUP_MTE3, ProbeGroup::Mte3},          {PROBE_GROUP_FIXPIPE, ProbeGroup::Fixpipe},
-        {PROBE_GROUP_SYNC, ProbeGroup::Sync},          {PROBE_GROUP_SCALAR, ProbeGroup::Scalar},
-        {PROBE_GROUP_MATRIX, ProbeGroup::Matrix},      {PROBE_GROUP_VECTOR, ProbeGroup::Vector},
-        {PROBE_GROUP_BOUNDARY, ProbeGroup::Boundary},  {PROBE_GROUP_SIMT, ProbeGroup::Simt},
+        {PROBE_GROUP_MTE1, ProbeGroup::Mte1},
+        {PROBE_GROUP_MTE2, ProbeGroup::Mte2},
+        {PROBE_GROUP_MTE3, ProbeGroup::Mte3},
+        {PROBE_GROUP_FIXPIPE, ProbeGroup::Fixpipe},
+        {PROBE_GROUP_SYNC, ProbeGroup::Sync},
+        {PROBE_GROUP_SCALAR, ProbeGroup::Scalar},
+        {PROBE_GROUP_MATRIX, ProbeGroup::Matrix},
+        {PROBE_GROUP_VECTOR, ProbeGroup::Vector},
+        {PROBE_GROUP_BOUNDARY, ProbeGroup::Boundary},
+        {PROBE_GROUP_SIMT_MEMORY, ProbeGroup::SimtMemory},
+        {PROBE_GROUP_SIMT_UB_ATOMIC_REDUCE, ProbeGroup::SimtUbAtomicReduce},
+        {PROBE_GROUP_SIMT_CONTEXT, ProbeGroup::SimtContext},
         {PROBE_GROUP_SIMT_SYNC, ProbeGroup::SimtSync},
     };
     for (uint32_t mask = 0; mask <= PROBE_GROUP_ALL; ++mask) {
@@ -78,22 +85,55 @@ TEST(DbiPipelineTest, NamesNewPipelineGroups)
 {
     EXPECT_EQ(ProbeGroupName(ProbeGroup::Matrix), "matrix");
     EXPECT_EQ(ProbeGroupName(ProbeGroup::Vector), "vector");
-    EXPECT_EQ(ProbeGroupName(ProbeGroup::Simt), "simt");
+    EXPECT_EQ(ProbeGroupName(ProbeGroup::SimtMemory), "simt_memory");
+    EXPECT_EQ(ProbeGroupName(ProbeGroup::SimtUbAtomicReduce), "simt_ub_atomic_reduce");
+    EXPECT_EQ(ProbeGroupName(ProbeGroup::SimtContext), "simt_context");
     EXPECT_EQ(ProbeGroupName(ProbeGroup::SimtSync), "simt_sync");
     EXPECT_EQ(PROBE_GROUP_ALL & PROBE_GROUP_MATRIX, PROBE_GROUP_MATRIX);
     EXPECT_EQ(PROBE_GROUP_ALL & PROBE_GROUP_VECTOR, PROBE_GROUP_VECTOR);
 }
 
-TEST(DbiPipelineTest, SimtUsesOneGroupForCallAndThreadProbes)
+TEST(DbiPipelineTest, SimtUbAtomicReduceSharesContextAndBarrierWithSync)
 {
-    const auto groups = ProbeGroupsFromMask(PROBE_GROUP_SIMT);
+    const auto symbols = BindingSymbols(
+        ProbeGroupsFromMask(PROBE_GROUP_SIMT_UB_ATOMIC_REDUCE | PROBE_GROUP_SIMT_CONTEXT | PROBE_GROUP_SIMT_SYNC));
+    for (const auto* symbol :
+         {"__npu_check_probe_simt_call", "__npu_check_probe_simt_barrier", "__npu_check_probe_atom_cas_s_u32",
+          "__npu_check_probe_red_s_fp16"}) {
+        EXPECT_EQ(std::count(symbols.begin(), symbols.end(), symbol), 1) << symbol;
+    }
+    EXPECT_EQ(std::count(symbols.begin(), symbols.end(), "__npu_check_probe_simt_lds_b32"), 0);
+    EXPECT_EQ(std::count(symbols.begin(), symbols.end(), "__npu_check_probe_simt_sts_b128"), 0);
+    EXPECT_EQ(std::count(symbols.begin(), symbols.end(), "__npu_check_probe_simt_ldg_b32"), 0);
+}
+
+TEST(DbiPipelineTest, GenericSimtMemoryIsBoundOnceForEachToolCombination)
+{
+    const auto raceSymbols = BindingSymbols(ProbeGroupsFromMask(PROBE_GROUP_SIMT_UB_ATOMIC_REDUCE));
+    const auto memorySymbols = BindingSymbols(ProbeGroupsFromMask(PROBE_GROUP_SIMT_MEMORY));
+    for (const auto* suffix : {"ld_u8", "ld_s8", "ld_u16", "ld_s16", "ld_b32", "st_b8", "st_b16", "st_b32"}) {
+        const auto symbol = std::string("__npu_check_probe_simt_") + suffix;
+        EXPECT_EQ(std::count(raceSymbols.begin(), raceSymbols.end(), symbol), 0) << symbol;
+        EXPECT_EQ(std::count(memorySymbols.begin(), memorySymbols.end(), symbol), 1) << symbol;
+    }
+    for (const auto* suffix :
+         {"lds_u8", "lds_s8", "lds_u16", "lds_s16", "lds_b32", "sts_b8", "sts_b16", "sts_b32", "sts_b64", "sts_b128"}) {
+        const auto symbol = std::string("__npu_check_probe_simt_") + suffix;
+        EXPECT_EQ(std::count(raceSymbols.begin(), raceSymbols.end(), symbol), 0) << symbol;
+        EXPECT_EQ(std::count(memorySymbols.begin(), memorySymbols.end(), symbol), 1) << symbol;
+    }
+}
+
+TEST(DbiPipelineTest, SimtContextOwnsCallAndThreadProbes)
+{
+    const auto groups = ProbeGroupsFromMask(PROBE_GROUP_SIMT_CONTEXT);
     ASSERT_EQ(groups.size(), 1U);
     const auto bindings = BindingSymbols(groups);
     for (const auto* symbol :
-         {"__npu_check_probe_simt_call", "__npu_check_probe_simt_ldg_b32", "__npu_check_probe_simt_end"}) {
+         {"__npu_check_probe_simt_call", "__npu_check_probe_simt_start", "__npu_check_probe_simt_end"}) {
         EXPECT_NE(std::find(bindings.begin(), bindings.end(), symbol), bindings.end()) << symbol;
     }
-    const auto mixed = BindingSymbols({ProbeGroup::Vector, ProbeGroup::Simt});
+    const auto mixed = BindingSymbols({ProbeGroup::Vector, ProbeGroup::SimtContext});
     EXPECT_EQ(std::count(mixed.begin(), mixed.end(), "__npu_check_probe_simt_call"), 1);
 }
 
@@ -235,12 +275,16 @@ TEST(DbiPipelineTest, CompleteProbeSetCoversAicAndMixKernels)
     EXPECT_EQ(ResolveProbeGroups(requested, ProbeCoreType::Aic, true), cubeGroups);
     EXPECT_EQ(ResolveProbeGroups(requested, ProbeCoreType::Mix, true), cubeGroups);
     auto memoryGroups = cubeGroups;
-    memoryGroups.push_back(ProbeGroup::Simt);
-    EXPECT_EQ(ResolveProbeGroups({ProbeGroup::Simt}, ProbeCoreType::Mix, true), memoryGroups);
+    memoryGroups.push_back(ProbeGroup::SimtMemory);
+    EXPECT_EQ(ResolveProbeGroups({ProbeGroup::SimtMemory}, ProbeCoreType::Mix, true), memoryGroups);
     auto syncGroups = cubeGroups;
     syncGroups.push_back(ProbeGroup::SimtSync);
     EXPECT_EQ(ResolveProbeGroups({ProbeGroup::SimtSync}, ProbeCoreType::Mix, true), syncGroups);
-    EXPECT_EQ(ResolveProbeGroups({ProbeGroup::Simt, ProbeGroup::SimtSync}, ProbeCoreType::Mix, true), AllProbeGroups());
+    EXPECT_EQ(
+        ResolveProbeGroups(
+            {ProbeGroup::SimtMemory, ProbeGroup::SimtUbAtomicReduce, ProbeGroup::SimtContext, ProbeGroup::SimtSync},
+            ProbeCoreType::Mix, true),
+        AllProbeGroups());
     EXPECT_EQ(
         ResolveProbeGroups(requested, ProbeCoreType::Aiv, true),
         (std::vector<ProbeGroup>{ProbeGroup::Mte2, ProbeGroup::Scalar}));
@@ -429,10 +473,7 @@ TEST(CtrlbinGeneratorTest, GeneratedCatalogMatchesEveryBindingSymbol)
         ASSERT_TRUE(generated.success) << generated.diagnostic;
         for (const auto& symbol : generated.symbols) {
             // Count shared weak definitions once under their canonical SIMT group.
-            const bool sharedCall = symbol == "__npu_check_probe_simt_call" && group != ProbeGroup::Simt;
-            const bool sharedBoundary = group == ProbeGroup::SimtSync && (symbol == "__npu_check_probe_simt_start" ||
-                                                                          symbol == "__npu_check_probe_simt_end");
-            if (!sharedCall && !sharedBoundary) {
+            if (symbol != "__npu_check_probe_simt_call" || group == ProbeGroup::SimtContext) {
                 generatedSymbols.push_back(symbol);
             }
         }

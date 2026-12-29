@@ -45,6 +45,14 @@ struct TraceKernelCoreExpectation {
     uint32_t aivCores = 0;
 };
 
+constexpr uint32_t SimtShadowCount(const TraceKernelCoreExpectation& expectation)
+{
+    if (!expectation.known || expectation.aivCores == 0U || expectation.aivCores >= SIMT_AIV_COUNT) {
+        return SIMT_AIV_COUNT;
+    }
+    return expectation.aivCores;
+}
+
 // 397/398 两个合成插入点。398 在 kernel 栈帧前、397 在 kernel 结束前。
 enum class TraceKernelMarker : uint8_t {
     BeforeKernelStackFrame = 0,

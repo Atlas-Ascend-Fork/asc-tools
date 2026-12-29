@@ -9,6 +9,7 @@
  */
 
 #include "checker/racecheck.h"
+#include "dbi/trace_buffer_abi.h"
 #include "checker/racecheck/analysis_phase_timer.h"
 #include "checker/racecheck_reports.h"
 #include <optional>
@@ -41,10 +42,13 @@ const std::vector<CallbackSpec>& Racechecker::GetSubscribedID() const
         {ACLSAN_CB_DOMAIN_RESOURCE, ACLSAN_CBID_RESOURCE_MEMORY_FREE},
         {ACLSAN_CB_DOMAIN_LAUNCH, ACLSAN_CBID_LAUNCH_KERNEL},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_MEMORY_ACCESS},
+        {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SYNC},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_STATE},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_PIPE_BARRIER},
         {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_VF},
+        {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS},
+        {ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_SYNC},
         {ACLSAN_CB_DOMAIN_SYNCHRONIZE, ACLSAN_CBID_SYNCHRONIZE_STREAM_SYNC_END},
         {ACLSAN_CB_DOMAIN_OPERATOR_EXECUTION, ACLSAN_CBID_OPERATOR_EXECUTION_COMPLETE}};
     return ids;
@@ -103,6 +107,12 @@ bool Racechecker::HandleOperatorCompletion(const void* data, CheckerReportList& 
         launch.reasons.insert("operator_execution_incomplete");
     if ((e.flags & static_cast<uint32_t>(ACLSAN_OPERATOR_EXECUTION_FLAG_DROPPED)) != 0U)
         launch.reasons.insert("trace_dropped");
+    // Racecheck relies on valid block barriers even though they are not memory graph edges.
+    for (const auto& sync : analysis_->SynchronizationReports()) {
+        if (sync.common.exec.launchId == e.launchId && sync.detailKind == NpuCheckSyncDetailKind::SIMT_BARRIER) {
+            launch.reasons.insert("invalid_synchronization");
+        }
+    }
     Finish(e.launchId, launch, reports);
     finished_.insert(e.launchId);
     launches_.erase(it);
@@ -141,6 +151,9 @@ bool Racechecker::OnCallback(
     if (data == nullptr)
         return MarkMalformedCallback();
     analysis_->ObserveStandaloneSynchronization(domain, cbid, data);
+    if (domain == ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION && cbid == ACLSAN_CBID_DEVICE_SIMT_SYNC) {
+        return true;
+    }
     if (domain == ACLSAN_CB_DOMAIN_SYNCHRONIZE) {
         return HandleStreamSynchronization(data);
     }
@@ -151,13 +164,23 @@ bool Racechecker::OnCallback(
         return HandleLaunch(data);
     }
     const auto& h = *static_cast<const AclsanDeviceEventHeader*>(data);
-    const size_t size = cbid == ACLSAN_CBID_DEVICE_STATE        ? sizeof(AclsanDeviceRegisterStateData) :
-                        cbid == ACLSAN_CBID_DEVICE_VF           ? sizeof(AclsanDeviceVfData) :
-                        cbid == ACLSAN_CBID_DEVICE_SYNC         ? sizeof(AclsanDeviceSyncData) :
-                        cbid == ACLSAN_CBID_DEVICE_PIPE_BARRIER ? sizeof(AclsanDeviceBarrierData) :
-                                                                  sizeof(AclsanDeviceMemoryAccessData);
-    if (h.version != ACLSAN_API_VERSION || h.size < size || h.launchId == 0 || h.instrExecId == 0 ||
-        finished_.count(h.launchId) != 0)
+    const size_t size = cbid == ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS ? sizeof(AclsanDeviceSimtUbRaceAccessData) :
+                        cbid == ACLSAN_CBID_DEVICE_STATE               ? sizeof(AclsanDeviceRegisterStateData) :
+                        cbid == ACLSAN_CBID_DEVICE_VF                  ? sizeof(AclsanDeviceVfData) :
+                        cbid == ACLSAN_CBID_DEVICE_SYNC                ? sizeof(AclsanDeviceSyncData) :
+                        cbid == ACLSAN_CBID_DEVICE_PIPE_BARRIER        ? sizeof(AclsanDeviceBarrierData) :
+                                                                         sizeof(AclsanDeviceMemoryAccessData);
+    if (h.version != ACLSAN_API_VERSION || h.size < size || h.launchId == 0)
+        return MarkMalformedCallback();
+    if (h.instrExecId == 0U) {
+        if (cbid == ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS &&
+            (h.flags & static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_DROPPED_PRIOR)) != 0U) {
+            GetLaunch(h.launchId).reasons.insert("trace_dropped");
+            return true;
+        }
+        return MarkMalformedCallback();
+    }
+    if (finished_.count(h.launchId) != 0)
         return MarkMalformedCallback();
     // Software emulation uses SSBUF mainly to write and poll 0/1 synchronization flags.
     // Memory callbacks omit flag values, so Racecheck cannot infer happens-before edges
@@ -177,26 +200,22 @@ bool Racechecker::EventBudgetExceeded(Launch& launch, const AclsanDeviceEventHea
     constexpr size_t STANDALONE_EVENT_INCREMENT = 1;
     const size_t incoming = analysis_->Managed() ? MANAGED_EVENT_INCREMENT : STANDALONE_EVENT_INCREMENT;
     if (!race::ExceedsBudget(
-            limits_.LaunchEventBudget(), {launch.memory.size(), launch.sync.size(), launch.registers.size(), incoming}))
+            limits_.LaunchEventBudget(),
+            {launch.memory.size(), launch.sync.size(), launch.registers.size(), launch.shared->SimtEventCount(),
+             launch.localBarriers.size(), launch.vfs.size(), incoming}))
         return false;
     if (launch.reasons.insert("event_budget").second)
         ASCTOOL_WARNING(
-            "analysis budget: launch=%llu stage=events memory=%zu sync=%zu registers=%zu limit=%zu",
+            "analysis budget: launch=%llu stage=events memory=%zu sync=%zu registers=%zu simtEvents=%zu "
+            "localBarriers=%zu vfs=%zu limit=%zu",
             static_cast<unsigned long long>(header.launchId), launch.memory.size(), launch.sync.size(),
-            launch.registers.size(), limits_.LaunchEventBudget());
+            launch.registers.size(), launch.shared->SimtEventCount(), launch.localBarriers.size(), launch.vfs.size(),
+            limits_.LaunchEventBudget());
     return true;
 }
-bool Racechecker::FullDeviceEventBudget(const Launch& state) const
-{
-    return state.memory.size() + state.sync.size() + state.registers.size() + state.localBarriers.size() +
-               state.vfs.size() >=
-           limits_.LaunchEventBudget();
-}
-
 void Racechecker::StoreVfEvent(Launch& state, const AclsanDeviceVfData& vf)
 {
-    if (FullDeviceEventBudget(state)) {
-        state.reasons.insert("event_budget");
+    if (EventBudgetExceeded(state, vf.header)) {
         return;
     }
     if (!analysis_->Managed()) {
@@ -215,8 +234,10 @@ bool Racechecker::AcceptMemoryEvent(Launch& state, const AclsanDeviceMemoryAcces
 {
     const auto& h = a.header;
     constexpr auto paddingFlag = static_cast<uint32_t>(ACLSAN_DEVICE_MEMORY_FLAG_HARDWARE_PADDING);
-    const bool exact = h.flags == ACLSAN_DEVICE_EVENT_FLAG_EXACT && a.vectorMask0 == 0U && a.vectorMask1 == 0U &&
-                       a.predicateMask0 == 0U && a.predicateMask1 == 0U && (a.memoryFlags & ~paddingFlag) == 0U;
+    constexpr auto simtUbFlag = static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_SIMT_UB);
+    const bool exact = (h.flags & ~simtUbFlag) == ACLSAN_DEVICE_EVENT_FLAG_EXACT && a.vectorMask0 == 0U &&
+                       a.vectorMask1 == 0U && a.predicateMask0 == 0U && a.predicateMask1 == 0U &&
+                       (a.memoryFlags & ~paddingFlag) == 0U;
     if ((h.flags & static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_ATOMIC_CONFIG_UNKNOWN)) != 0U)
         state.reasons.insert("atomic_configuration_unknown");
     if (!exact) {
@@ -237,9 +258,7 @@ bool Racechecker::AcceptBarrierEvent(Launch& state, const AclsanDeviceBarrierDat
     const auto& h = barrier.header;
     if (barrier.barrierKind == ACLSAN_DEVICE_BARRIER_LOCAL_MEM && h.flags == ACLSAN_DEVICE_EVENT_FLAG_EXACT &&
         h.size >= sizeof(AclsanDeviceBarrierData)) {
-        if (FullDeviceEventBudget(state)) {
-            state.reasons.insert("event_budget");
-        } else if (!analysis_->Managed()) {
+        if (!EventBudgetExceeded(state, h) && !analysis_->Managed()) {
             state.localBarriers.push_back(barrier);
         }
         return false;
@@ -278,6 +297,12 @@ bool Racechecker::StoreDeviceEvent(AclsanCallbackDomain domain, AclsanCallbackId
 {
     const auto& h = *static_cast<const AclsanDeviceEventHeader*>(data);
     auto& state = GetLaunch(h.launchId);
+    if (id == ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS) {
+        if (!analysis_->Managed() && !EventBudgetExceeded(state, h)) {
+            state.shared->AddSimtEvent(*static_cast<const AclsanDeviceSimtUbRaceAccessData*>(data));
+        }
+        return true;
+    }
     if (id == ACLSAN_CBID_DEVICE_STATE) {
         const auto& reg = *static_cast<const AclsanDeviceRegisterStateData*>(data);
         if (reg.regId != ACLSAN_DEVICE_REGISTER_FPC)
@@ -290,7 +315,8 @@ bool Racechecker::StoreDeviceEvent(AclsanCallbackDomain domain, AclsanCallbackId
         StoreVfEvent(state, *static_cast<const AclsanDeviceVfData*>(data));
         return true;
     }
-    const bool isMemory = domain == ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION && id == ACLSAN_CBID_DEVICE_MEMORY_ACCESS;
+    const bool isMemory = domain == ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION &&
+                          (id == ACLSAN_CBID_DEVICE_MEMORY_ACCESS || id == ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS);
     bool accepted;
     if (isMemory) {
         accepted = AcceptMemoryEvent(state, *static_cast<const AclsanDeviceMemoryAccessData*>(data));
@@ -1089,12 +1115,80 @@ private:
     }
 };
 
+namespace {
+std::optional<NpuCheckRacecheckReport> SimtConflict(const AclsanDeviceSimtUbRaceAccessData& event)
+{
+    const auto& simt = event.access.simt;
+    constexpr uint64_t maxThreads = aclsan::ASCSAN_SIMT_THREADS_PER_CORE;
+    const uint64_t dimX = simt.blockDimX;
+    const uint64_t dimY = simt.blockDimY;
+    const uint64_t dimZ = simt.blockDimZ;
+    if (dimX == 0U || dimY == 0U || dimZ == 0U || dimX > maxThreads || dimY > maxThreads || dimZ > maxThreads) {
+        return std::nullopt;
+    }
+    const uint64_t dimensions = dimX * dimY * dimZ;
+    if (dimensions > maxThreads || event.previousTid >= dimensions) {
+        return std::nullopt;
+    }
+    NpuCheckRacecheckReport report{};
+    auto& current = report.current;
+    current = event.access;
+    current.header.size = sizeof(current);
+    current.vfInstrValid = 1;
+    current.vfInstrExecSeq = 1;
+    auto& previous = report.previous;
+    previous = current;
+    previous.vfInstrExecSeq = 0;
+    previous.header.pc = event.previousPc;
+    previous.instructionId = 0; // The shadow entry records the previous PC and mode, but no opcode.
+    previous.accessMode = event.previousMode;
+    auto& t = previous.simt;
+    uint64_t tid = event.previousTid;
+    t.threadX = static_cast<uint32_t>(tid % t.blockDimX);
+    tid /= t.blockDimX;
+    t.threadY = static_cast<uint32_t>(tid % t.blockDimY);
+    t.threadZ = static_cast<uint32_t>(tid / t.blockDimY);
+    report.launchId = current.header.launchId;
+    report.key = racecheck::MakeKey(current);
+    const bool bothAtomic = IsAtomicWrite(previous.accessMode) && IsAtomicWrite(current.accessMode);
+    report.kind = previous.accessMode == ACLSAN_DEVICE_MEMORY_ACCESS_READ ? ConflictKind::WAR :
+                  current.accessMode == ACLSAN_DEVICE_MEMORY_ACCESS_READ  ? ConflictKind::RAW :
+                  bothAtomic                                              ? ConflictKind::ATOMIC_SEMANTIC :
+                                                                            ConflictKind::WAW;
+    report.checkRange = {current.address, current.address + current.layout.range.bytes};
+    report.previousRange = report.currentRange = report.checkRange;
+    return report;
+}
+} // namespace
+
 void Racechecker::Analyze([[maybe_unused]] uint64_t id, Launch& launch, CheckerReportList& reports)
 {
     race::AnalysisPhaseTimer total(id, "racecheck_launch");
+    if (!analysis_->Managed()) {
+        MemoryAnalysis::PrepareSimtEvents(*launch.shared);
+        launch.reasons.insert(launch.shared->reasons.begin(), launch.shared->reasons.end());
+    }
     LaunchProcessor processor(*this, launch, reports);
     processor.Run();
-    if (analysis_->Managed() && launch.reasons.empty()) {
+    // Device conflicts are provisional until the launch passes synchronization and replay checks.
+    if (!launch.reasons.empty()) {
+        return;
+    }
+    if (!launch.shared->simtEvents.empty()) {
+        std::vector<NpuCheckRacecheckReport> conflicts;
+        for (const auto& event : launch.shared->simtEvents) {
+            const auto conflict = SimtConflict(event);
+            if (!conflict) {
+                launch.reasons.insert("invalid_simt_conflict");
+                continue;
+            }
+            conflicts.push_back(*conflict);
+        }
+        if (launch.reasons.empty()) {
+            PublishConflicts(std::move(conflicts), reports);
+        }
+    }
+    if (analysis_->Managed()) {
         race::AnalysisPhaseTimer phase(id, "cross_launch_history");
         PublishConflicts(analysis_->CrossLaunchConflicts(id, limits_, launch.reasons), reports);
     }

@@ -85,6 +85,13 @@ void AclsanCallbackDispatcher::DispatchDeviceState(const AclsanDeviceRegisterSta
     Dispatch(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_STATE, &cbData, "DEVICE_STATE");
 }
 
+void AclsanCallbackDispatcher::DispatchSimtUbRaceAccess(const AclsanDeviceSimtUbRaceAccessData& data) noexcept
+{
+    Dispatch(
+        ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS, &data,
+        "DEVICE_SIMT_UB_RACE_ACCESS");
+}
+
 void AclsanCallbackDispatcher::DispatchSimtSync(const AclsanDeviceSimtSyncData& cbData) noexcept
 {
     Dispatch(ACLSAN_CB_DOMAIN_DEVICE_INSTRUCTION, ACLSAN_CBID_DEVICE_SIMT_SYNC, &cbData, "DEVICE_SIMT_SYNC");

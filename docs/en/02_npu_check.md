@@ -149,23 +149,23 @@ This command sets the operator execution timeout to 5 seconds to help investigat
 ## Constraints
 
 - Device checking currently covers Ascend 950PR&950DT series products.
+- The target program must be able to run independently without `npu-check`.
+- The target program must be an executable file.
+- Multi-process execution is supported; multi-threaded execution is not supported.
 - A single invocation of a single operator through either `<<<>>>` or ACLNN is currently supported.
 - `memcheck` checks out-of-bounds GM accesses from supported instructions and accesses beyond buffer boundaries in UB, L1, L0A, L0B, and L0C.
 - `synccheck` checks intra-core and inter-core synchronization pairing issues and repeated synchronization setting issues.
 - `initcheck` checks initialization of persistent registers required by data-transfer and compute instructions, as well as initialization of GM, UB, L1, L0A, L0B, and L0C memory.
 - `racecheck` checks conflicting accesses to GM, UB, L1, L0A, L0B, and L0C.
-- `racecheck` supports ADD/MIN/MAX/EXCH/CAS atomic write checking. Writes using the same atomic mode are not considered race conflicts; writes using different atomic modes report an atomic write semantic conflict when their address ranges overlap and required synchronization is missing. Atomic writes are also checked for conflicts with ordinary reads and writes.
+- `racecheck` checks ADD/MIN/MAX/EXCH/CAS atomic writes and reduction writes. Writes using the same atomic mode are not considered race conflicts; writes using different atomic modes report an atomic write semantic conflict when their address ranges overlap and required synchronization is missing. Atomic writes are also checked for conflicts with ordinary reads and writes.
 - Writes with atomic mode disabled are checked as ordinary writes. Unsupported or unrecognized atomic configurations make race analysis incomplete.
-- `racecheck` can report multiple races within a single launch and continues checking other memory ranges after finding the first race. Only the first confirmed race for a given memory range is reported; subsequent races in that range are not reported again.
-- The target program must be able to run independently without `npu-check`.
-- The target program must be an executable file.
-- Multi-process execution is supported; multi-threaded execution is not supported.
-- `racecheck` detects races between UB reads and writes in `simd vf` and memory accesses from other pipelines.
+- `racecheck` detects UB memory races within SIMD VFs and SIMT thread blocks, as well as races between them and accesses from other pipelines.
+- `racecheck` reports only the first race for each memory range per launch.
+- `racecheck` checks only races between different schedulers within a SIMT thread block.
 - `initcheck`, `racecheck`, and `memcheck` do not support `Scatter` or `Gather` (including `GatherB`) in SIMD VFs.
-- Neither `initcheck` nor `racecheck` currently analyzes SIMT memory accesses or data dependencies between SIMT and SIMD. Results from mixed SIMD and SIMT scenarios do not constitute a complete check of the operator.
+- `initcheck` does not analyze SIMT memory accesses or dependencies between SIMT and SIMD.
 - UB partition boundary checking in `memcheck` supports only the default 8 KiB reserved space. Configurations that disable part or all of this space using `--cce-disable-asc-reserved-ubuf` or `--cce-disable-vf-stack-reserved-ubuf` are not supported. In these configurations, the UB layout may be unavailable or differ from the actual layout, so UB partition boundary checking results cannot be guaranteed to be correct; an error count of zero does not mean the check passed.
-- Each SIMT VF UB write must stay within one static, dynamic (including alignment padding), reserved, or Data Cache region. Writes crossing regions, falling in unallocated space, or exceeding physical UB are reported as invalid. Unavailable layouts or lost trace records make analysis incomplete.
-- The built-in collector does not yet capture SIMT VF STS, UB atomic, or reduction writes, so the current CLI alone cannot check these instructions. The collector must independently establish the UB address space for generic ST records.
+- Each SIMT UB write must stay within one static, dynamic (including alignment padding), reserved, or Data Cache region. Writes crossing regions, falling in unallocated space, or exceeding physical UB are reported as invalid. Unavailable layouts or lost trace records make analysis incomplete.
 - Operators that use non-`inline` child functions are not supported.
 - To check an operator with `npu-check`, its device-side binary must retain the local symbols required for instrumentation. Operators that lack these symbols cannot be checked, for example if `ld.lld -x` (`--discard-all`) removes them during linking.
 - For `initcheck` memory initialization issues that are also race conditions, such as read-after-write cases, the tool only guarantees no false positives. Existing race conditions are reported as expected.

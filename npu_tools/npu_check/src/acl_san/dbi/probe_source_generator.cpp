@@ -10,6 +10,7 @@
 
 #include "dbi/probe_source_generator.h"
 #include "dbi/simt_instruction_widths.h"
+#include "dbi/trace_buffer_abi.h"
 
 #include <algorithm>
 #include <array>
@@ -47,7 +48,7 @@ constexpr ProbeDefinition MakeSimtMemoryProbe(InstrType instruction, std::string
 {
     return {
         static_cast<uint16_t>(instruction),
-        ProbeGroup::Simt,
+        ProbeGroup::SimtMemory,
         symbol,
         "__gm__ uint8_t* memInfo, int64_t pc, uint32_t bid, uint64_t base, int64_t offset",
         "MemoryAccess",
@@ -66,7 +67,16 @@ constexpr ProbeDefinition MakeSimtAtomicProbe(InstrType instruction, std::string
     return definition;
 }
 
-constexpr std::array<ProbeDefinition, 255>
+constexpr ProbeDefinition MakeSimtUbAtomicReduceProbe(InstrType instruction, std::string_view symbol)
+{
+    auto definition = IsSimtUbAtomicInstruction(static_cast<uint32_t>(instruction)) ?
+                          MakeSimtAtomicProbe(instruction, symbol) :
+                          MakeSimtMemoryProbe(instruction, symbol);
+    definition.group = ProbeGroup::SimtUbAtomicReduce;
+    return definition;
+}
+
+constexpr std::array<ProbeDefinition, 280>
     DEFINITIONS{
         {
             {static_cast<uint16_t>(InstrType::VF), ProbeGroup::Vector, "__npu_check_probe_vf",
@@ -925,6 +935,31 @@ constexpr std::array<ProbeDefinition, 255>
             {static_cast<uint16_t>(InstrType::BEFORE_KERNEL_END), ProbeGroup::Boundary,
              "__npu_check_probe_before_kernel_end", R"PARAM(__gm__ uint8_t* memInfo, int64_t pc, uint32_t bid)PARAM",
              "Synchronization", "PIPE_S", R"ARGS(0UL, 0UL, 0UL, 0UL, 0UL)ARGS"},
+            MakeSimtMemoryProbe(InstrType::SIMT_LDS_U8, "__npu_check_probe_simt_lds_u8"),
+            MakeSimtMemoryProbe(InstrType::SIMT_LDS_S8, "__npu_check_probe_simt_lds_s8"),
+            MakeSimtMemoryProbe(InstrType::SIMT_LDS_U16, "__npu_check_probe_simt_lds_u16"),
+            MakeSimtMemoryProbe(InstrType::SIMT_LDS_S16, "__npu_check_probe_simt_lds_s16"),
+            MakeSimtMemoryProbe(InstrType::SIMT_LDS_B32, "__npu_check_probe_simt_lds_b32"),
+            MakeSimtMemoryProbe(InstrType::SIMT_LDS_B64, "__npu_check_probe_simt_lds_b64"),
+            MakeSimtMemoryProbe(InstrType::SIMT_LDS_B128, "__npu_check_probe_simt_lds_b128"),
+            MakeSimtMemoryProbe(InstrType::SIMT_STS_B8, "__npu_check_probe_simt_sts_b8"),
+            MakeSimtMemoryProbe(InstrType::SIMT_STS_B16, "__npu_check_probe_simt_sts_b16"),
+            MakeSimtMemoryProbe(InstrType::SIMT_STS_B32, "__npu_check_probe_simt_sts_b32"),
+            MakeSimtMemoryProbe(InstrType::SIMT_STS_B64, "__npu_check_probe_simt_sts_b64"),
+            MakeSimtMemoryProbe(InstrType::SIMT_STS_B128, "__npu_check_probe_simt_sts_b128"),
+            MakeSimtUbAtomicReduceProbe(InstrType::RED_S_U32, "__npu_check_probe_red_s_u32"),
+            MakeSimtUbAtomicReduceProbe(InstrType::RED_S_BF16, "__npu_check_probe_red_s_bf16"),
+            MakeSimtUbAtomicReduceProbe(InstrType::RED_S_S32, "__npu_check_probe_red_s_s32"),
+            MakeSimtUbAtomicReduceProbe(InstrType::RED_S_FP16, "__npu_check_probe_red_s_fp16"),
+            MakeSimtUbAtomicReduceProbe(InstrType::RED_S_FP32, "__npu_check_probe_red_s_fp32"),
+            MakeSimtUbAtomicReduceProbe(InstrType::ATOM_MAX_S_S32, "__npu_check_probe_atom_max_s_s32"),
+            MakeSimtUbAtomicReduceProbe(InstrType::ATOM_MIN_S_S32, "__npu_check_probe_atom_min_s_s32"),
+            MakeSimtUbAtomicReduceProbe(InstrType::ATOM_ADD_S_S32, "__npu_check_probe_atom_add_s_s32"),
+            MakeSimtUbAtomicReduceProbe(InstrType::ATOM_ADD_S_U32, "__npu_check_probe_atom_add_s_u32"),
+            MakeSimtUbAtomicReduceProbe(InstrType::ATOM_EXCH_S_U32, "__npu_check_probe_atom_exch_s_u32"),
+            MakeSimtUbAtomicReduceProbe(InstrType::ATOM_MIN_S_U32, "__npu_check_probe_atom_min_s_u32"),
+            MakeSimtUbAtomicReduceProbe(InstrType::ATOM_CAS_S_U32, "__npu_check_probe_atom_cas_s_u32"),
+            MakeSimtUbAtomicReduceProbe(InstrType::ATOM_MAX_S_U32, "__npu_check_probe_atom_max_s_u32"),
             MakeSimtMemoryProbe(InstrType::SIMT_LDG_U8, "__npu_check_probe_simt_ldg_u8"),
             MakeSimtMemoryProbe(InstrType::SIMT_LDG_S8, "__npu_check_probe_simt_ldg_s8"),
             MakeSimtMemoryProbe(InstrType::SIMT_LDG_U16, "__npu_check_probe_simt_ldg_u16"),
@@ -937,15 +972,15 @@ constexpr std::array<ProbeDefinition, 255>
             MakeSimtMemoryProbe(InstrType::SIMT_STG_B32, "__npu_check_probe_simt_stg_b32"),
             MakeSimtMemoryProbe(InstrType::SIMT_STG_B64, "__npu_check_probe_simt_stg_b64"),
             MakeSimtMemoryProbe(InstrType::SIMT_STG_B128, "__npu_check_probe_simt_stg_b128"),
-            {static_cast<uint16_t>(InstrType::SIMT_CALL), ProbeGroup::Simt, "__npu_check_probe_simt_call",
+            {static_cast<uint16_t>(InstrType::SIMT_CALL), ProbeGroup::SimtContext, "__npu_check_probe_simt_call",
              "__gm__ uint8_t* memInfo, int64_t pc, uint32_t bid", "RegisterState", "PIPE_S",
              "invocation, 0UL, 0UL, 0UL, 0UL"},
             {static_cast<uint16_t>(InstrType::THREAD_BLOCK_BARRIER), ProbeGroup::SimtSync,
              "__npu_check_probe_simt_barrier", "__gm__ uint8_t* memInfo, int64_t pc, uint32_t bid", "Synchronization",
              "PIPE_V", "0UL, 0LL, 0U", true},
-            {static_cast<uint16_t>(InstrType::SIMT_START), ProbeGroup::Simt, "__npu_check_probe_simt_start",
+            {static_cast<uint16_t>(InstrType::SIMT_START), ProbeGroup::SimtContext, "__npu_check_probe_simt_start",
              "__gm__ uint8_t* memInfo, int64_t pc, uint32_t bid", "Synchronization", "PIPE_V", "0UL, 0LL, 0U", true},
-            {static_cast<uint16_t>(InstrType::SIMT_END), ProbeGroup::Simt, "__npu_check_probe_simt_end",
+            {static_cast<uint16_t>(InstrType::SIMT_END), ProbeGroup::SimtContext, "__npu_check_probe_simt_end",
              "__gm__ uint8_t* memInfo, int64_t pc, uint32_t bid", "MemoryAccess", "PIPE_V", "0UL, 0LL, 0U", true},
             // Generic GM memory definitions use the same SIMT address contract as LDG/STG.
             MakeSimtMemoryProbe(InstrType::SIMT_LD_U8, "__npu_check_probe_simt_ld_u8"),
@@ -1031,9 +1066,7 @@ std::vector<const ProbeDefinition*> DefinitionsForGroup(ProbeGroup group)
     std::vector<const ProbeDefinition*> selected;
     for (const ProbeDefinition& definition : DEFINITIONS) {
         const auto instruction = static_cast<InstrType>(definition.apiId);
-        const bool simtContext = IsSimtContextInstruction(instruction);
-        if (definition.group == group || (group == ProbeGroup::SimtSync && simtContext) ||
-            (group == ProbeGroup::Vector && instruction == InstrType::SIMT_CALL)) {
+        if (definition.group == group || (group == ProbeGroup::Vector && instruction == InstrType::SIMT_CALL)) {
             selected.push_back(&definition);
         }
     }

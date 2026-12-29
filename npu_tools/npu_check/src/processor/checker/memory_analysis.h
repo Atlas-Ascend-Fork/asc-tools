@@ -82,6 +82,11 @@ public:
         // SIMT bounds checks share launch/resource lifetime evidence, but do not
         // enter the SIMD dependency graph used by initcheck and racecheck.
         SimtAccessLog simtMemory;
+        // Per launch, (physical core, invocation) identifies exactly one scalar SIMT_CALL.
+        std::map<std::pair<uint32_t, uint64_t>, uint64_t> simtParents;
+        std::vector<AclsanDeviceSimtUbRaceAccessData> simtEvents;
+        void AddSimtEvent(const AclsanDeviceSimtUbRaceAccessData& event);
+        size_t SimtEventCount() const { return simtParents.size() + simtEvents.size(); }
         std::vector<AclsanDeviceMemoryAccessData> dependencyOnly;
         std::map<race::Domain, uint64_t> registerMasks;
         std::vector<AclsanDeviceSyncData> sync;
@@ -125,6 +130,7 @@ public:
     void EndCallback();
     // Managed sessions always use their immutable AnalysisLimits; the argument
     // supplies the policy only for standalone graph consumers.
+    static void PrepareSimtEvents(Launch& launch);
     race::DependencyGraph& Graph(uint64_t id, const race::Limits& limits, std::set<std::string>& reasons);
     race::HappensBeforeGraph::Relation CompareLaunches(uint64_t previous, uint64_t current);
     bool HasUnfinishedPredecessor(uint64_t launchId) const;

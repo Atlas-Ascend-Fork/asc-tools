@@ -77,7 +77,9 @@ bool InitializeTraceBuffer(
             physicalCoreSlotCount,
             ASCSAN_SIMT_THREADS_PER_CORE,
             onlineSimt ? ASCSAN_SIMT_FIFO_CAPACITY : ASCSAN_SIMT_RECORDS_PER_THREAD,
-            {}};
+            {},
+            0U,
+            0U};
         if (header.simtSegmentOffset > buffer.size() || sizeof(simt) > buffer.size() - header.simtSegmentOffset ||
             memcpy_s(
                 buffer.data() + header.simtSegmentOffset,
@@ -112,6 +114,9 @@ bool SimtFifoBoundaries::Observe(
         return false;
     }
     const auto kind = static_cast<AclsanSimtRecordKind>(record.reserved);
+    const bool race = kind == AclsanSimtRecordKind::Summary || kind == AclsanSimtRecordKind::Conflict;
+    const bool needsBegin = race || kind == AclsanSimtRecordKind::Memory || kind == AclsanSimtRecordKind::Barrier ||
+                            kind == AclsanSimtRecordKind::End;
     const auto key = std::make_tuple(core, record.blockId, record.invocationId);
     auto invocation = invocations_.find(key);
     if (kind == AclsanSimtRecordKind::Begin) {
@@ -131,8 +136,7 @@ bool SimtFifoBoundaries::Observe(
     }
     if (invocation == invocations_.end()) {
         if (missingBegin != nullptr) {
-            *missingBegin = kind == AclsanSimtRecordKind::Memory || kind == AclsanSimtRecordKind::Barrier ||
-                            kind == AclsanSimtRecordKind::End;
+            *missingBegin = needsBegin;
         }
         return false;
     }
@@ -150,8 +154,7 @@ bool SimtFifoBoundaries::Observe(
     }
     if (!state.begun.test(lane)) {
         if (missingBegin != nullptr) {
-            *missingBegin = kind == AclsanSimtRecordKind::Memory || kind == AclsanSimtRecordKind::Barrier ||
-                            kind == AclsanSimtRecordKind::End;
+            *missingBegin = needsBegin;
         }
         return false;
     }
@@ -167,6 +170,9 @@ bool SimtFifoBoundaries::Observe(
     }
     if (kind == AclsanSimtRecordKind::Barrier) {
         return record.instructionId == ASCSAN_SIMT_BARRIER_INSTRUCTION_ID;
+    }
+    if (race) {
+        return IsSimtRaceMemoryInstruction(record.instructionId);
     }
     return kind == AclsanSimtRecordKind::Memory && record.instructionId != ASCSAN_SIMT_START_INSTRUCTION_ID &&
            record.instructionId != ASCSAN_SIMT_END_INSTRUCTION_ID;

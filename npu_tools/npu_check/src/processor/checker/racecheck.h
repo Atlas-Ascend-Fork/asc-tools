@@ -69,7 +69,6 @@ private:
     bool HandleOperatorCompletion(const void* data, CheckerReportList& reports);
     bool HandleLaunch(const void* data);
     bool EventBudgetExceeded(Launch& launch, const AclsanDeviceEventHeader& header);
-    bool FullDeviceEventBudget(const Launch& state) const;
     void StoreVfEvent(Launch& state, const AclsanDeviceVfData& vf);
     bool AcceptMemoryEvent(Launch& state, const AclsanDeviceMemoryAccessData& a);
     bool AcceptBarrierEvent(Launch& state, const AclsanDeviceBarrierData& barrier);

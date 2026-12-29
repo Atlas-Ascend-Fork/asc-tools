@@ -20,7 +20,7 @@ set(NPU_CHECK_EMBED_PROBE_RESOURCES_SCRIPT_CONTENT [=[# Copyright (c) 2026 Huawe
 cmake_policy(SET CMP0054 NEW)
 
 foreach(required IN ITEMS
-    TRACE_RECORD TRACE_BUFFER_ABI CTRLBIN_BINDING_SOURCE CTRLBIN_PUBLIC_HEADER CTRLBIN_WRITER_SOURCE
+    TRACE_RECORD TRACE_BUFFER_ABI SIMT_ACCESS_IMPL CTRLBIN_BINDING_SOURCE CTRLBIN_PUBLIC_HEADER CTRLBIN_WRITER_SOURCE
     CTRLBIN_BINDINGS_HEADER CTRLBIN_FILE_IO_HEADER CTRLBIN_SERIALIZE_HEADER CTRLBIN_SINGLETON_HEADER
     CTRLBIN_STRING_UTILS_HEADER OUTPUT)
   if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -32,9 +32,15 @@ foreach(required IN ITEMS
 endforeach()
 
 file(READ "${TRACE_RECORD}" trace_record_hex HEX)
-file(READ "${TRACE_BUFFER_ABI}" trace_buffer_abi_hex HEX)
+# Dynamic probes receive a self-contained ABI header.
+file(READ "${TRACE_BUFFER_ABI}" trace_buffer_abi)
+file(READ "${SIMT_ACCESS_IMPL}" simt_access_impl)
+string(REPLACE "#include \"simt_access.inl\"" "${simt_access_impl}" trace_buffer_abi "${trace_buffer_abi}")
+file(WRITE "${OUTPUT}.abi" "${trace_buffer_abi}")
+file(READ "${OUTPUT}.abi" trace_buffer_abi_hex HEX)
 file(SHA256 "${TRACE_RECORD}" trace_record_sha)
-file(SHA256 "${TRACE_BUFFER_ABI}" trace_buffer_abi_sha)
+file(SHA256 "${OUTPUT}.abi" trace_buffer_abi_sha)
+file(REMOVE "${OUTPUT}.abi")
 string(SHA256 resource_identity "trace_record.h:${trace_record_sha}\ntrace_buffer_abi.h:${trace_buffer_abi_sha}\n")
 set(ctrlbin_identity_input "")
 foreach(ctrlbin_input IN ITEMS
@@ -107,6 +113,7 @@ add_custom_command(
   COMMAND "${CMAKE_COMMAND}"
     "-DTRACE_RECORD=${CMAKE_CURRENT_SOURCE_DIR}/dbi/trace_record.h"
     "-DTRACE_BUFFER_ABI=${CMAKE_CURRENT_SOURCE_DIR}/dbi/trace_buffer_abi.h"
+    "-DSIMT_ACCESS_IMPL=${CMAKE_CURRENT_SOURCE_DIR}/dbi/simt_access.inl"
     "-DCTRLBIN_BINDING_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/dbi/dynamic_bind.cpp"
     "-DCTRLBIN_PUBLIC_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/dbi/ctrlbin_generator.h"
     "-DCTRLBIN_WRITER_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/dbi/ctrlbin/ctrlbin_writer.cpp"
@@ -120,6 +127,7 @@ add_custom_command(
   DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/dbi/trace_record.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/dbi/trace_buffer_abi.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/dbi/simt_access.inl"
     "${CMAKE_CURRENT_SOURCE_DIR}/dbi/dynamic_bind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/dbi/ctrlbin_generator.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/dbi/ctrlbin/ctrlbin_writer.cpp"

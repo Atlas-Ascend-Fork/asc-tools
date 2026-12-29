@@ -385,7 +385,7 @@ TEST(SimtTraceTest, FifoPairsInterleavedLaneBoundariesAndRequiresExpectedBlocks)
     EXPECT_FALSE(observe(1, 1, AclsanSimtRecordKind::End));
 }
 
-TEST(SimtTraceTest, BarrierRequiresMatchingInstructionAndOpenLane)
+TEST(SimtTraceTest, BarrierAndRaceRecordsRequireMatchingInstructionAndOpenLane)
 {
     SimtFifoBoundaries tracker;
     AclsanSimtRawTraceRecord record{};
@@ -399,7 +399,15 @@ TEST(SimtTraceTest, BarrierRequiresMatchingInstructionAndOpenLane)
     };
     EXPECT_FALSE(observe(AclsanSimtRecordKind::Barrier, ASCSAN_SIMT_BARRIER_INSTRUCTION_ID));
     EXPECT_TRUE(missingBegin);
+    constexpr auto store = static_cast<uint32_t>(InstrType::SIMT_ST_B32);
+    EXPECT_FALSE(observe(AclsanSimtRecordKind::Summary, store));
+    EXPECT_TRUE(missingBegin);
+    EXPECT_FALSE(observe(AclsanSimtRecordKind::Conflict, store));
+    EXPECT_TRUE(missingBegin);
     ASSERT_TRUE(observe(AclsanSimtRecordKind::Begin, ASCSAN_SIMT_START_INSTRUCTION_ID));
+    EXPECT_TRUE(observe(AclsanSimtRecordKind::Summary, store));
+    EXPECT_TRUE(observe(AclsanSimtRecordKind::Conflict, store));
+    EXPECT_FALSE(observe(AclsanSimtRecordKind::Conflict, static_cast<uint32_t>(InstrType::SIMT_STG_B32)));
     EXPECT_FALSE(observe(AclsanSimtRecordKind::Barrier, ASCSAN_SIMT_END_INSTRUCTION_ID));
     EXPECT_TRUE(observe(AclsanSimtRecordKind::Barrier, ASCSAN_SIMT_BARRIER_INSTRUCTION_ID));
     ASSERT_TRUE(observe(AclsanSimtRecordKind::End, ASCSAN_SIMT_END_INSTRUCTION_ID));

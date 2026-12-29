@@ -10,6 +10,7 @@
 #include "aclsan_ub_layout_builder.h"
 #include "aclsan_simt_ub_trace.h"
 #include "dbi/ctrlbin/ctrlbin_bindings.h"
+#include "dbi/simt_instruction_widths.h"
 #include <gtest/gtest.h>
 #include <limits>
 
@@ -90,6 +91,124 @@ ParsedSimtTraceRecord Record(InstrType instruction)
     raw.threadX = 7;
     return parsed;
 }
+TEST(SimtUbHostTest, SimtCallCarriesScalarIdentityBeyond64Calls)
+{
+    ParsedTraceRecord parsed{};
+    parsed.phyCoreId = 36;
+    parsed.instrExecId = (36ULL << 32U) | 900U;
+    parsed.record.args[0] = 129;
+    const auto event = TranslateSimtUbRaceAccessCall(parsed);
+    EXPECT_EQ(event.access.header.sourceKind, ACLSAN_DEVICE_SOURCE_SCALAR);
+    EXPECT_EQ(event.access.header.executor.phyCoreId, 36U);
+    EXPECT_EQ(event.access.header.instrExecId, parsed.instrExecId);
+    EXPECT_EQ(event.access.simt.invocationId, 129U);
+}
+
+TEST(SimtUbHostTest, RaceRecordPreservesCallPhaseAndOverlappingBytes)
+{
+    auto parsed = Record(InstrType::SIMT_LDS_B32);
+    auto& raw = parsed.record;
+    raw.reserved = static_cast<uint32_t>(AclsanSimtRecordKind::Conflict);
+    raw.base = (2ULL << 32U) | 0x102U;
+    raw.scalarPc = (4ULL << 32U) | 1U;
+    raw.offset = (static_cast<uint64_t>(SimtAccess::Write) << 48U) | (33ULL << 32U) | 0x210U;
+    auto event = TranslateSimtUbRaceAccess(parsed);
+    EXPECT_EQ(event.access.header.instrExecId, parsed.instrExecId);
+    EXPECT_EQ(event.access.simt.invocationId, 3U);
+    EXPECT_EQ(event.access.simt.threadX, 7U);
+    EXPECT_EQ(event.access.address, 0x102U);
+    EXPECT_EQ(event.access.layout.range.bytes, 2U);
+    EXPECT_EQ(event.phase, 4U);
+    EXPECT_EQ(event.previousPc, 0x210U);
+    EXPECT_EQ(event.previousTid, 32U);
+    EXPECT_EQ(event.previousMode, ACLSAN_DEVICE_MEMORY_ACCESS_WRITE);
+}
+
+TEST(SimtUbHostTest, AtomicAndReductionRecordsPreserveOpcodeModeAndWidth)
+{
+    struct Operation {
+        InstrType instruction;
+        uint32_t bytes;
+        uint32_t mode;
+    };
+    const Operation operations[] = {
+        {InstrType::RED_S_U32, 4, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD},
+        {InstrType::RED_S_S32, 4, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD},
+        {InstrType::RED_S_FP32, 4, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD},
+        {InstrType::RED_S_FP16, 2, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD},
+        {InstrType::RED_S_BF16, 2, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD},
+        {InstrType::ATOM_ADD_S_U32, 4, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD},
+        {InstrType::ATOM_ADD_S_S32, 4, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD},
+        {InstrType::ATOM_MIN_S_U32, 4, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_MIN},
+        {InstrType::ATOM_MIN_S_S32, 4, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_MIN},
+        {InstrType::ATOM_MAX_S_U32, 4, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_MAX},
+        {InstrType::ATOM_MAX_S_S32, 4, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_MAX},
+        {InstrType::ATOM_EXCH_S_U32, 4, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_EXCH},
+        {InstrType::ATOM_CAS_S_U32, 4, ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_CAS},
+    };
+    for (const auto& op : operations) {
+        auto parsed = Record(op.instruction);
+        auto& raw = parsed.record;
+        EXPECT_TRUE(IsSimtRaceMemoryInstruction(raw.instructionId));
+        EXPECT_EQ(SimtInstructionElementBytes(raw.instructionId), op.bytes);
+        raw.reserved = static_cast<uint32_t>(AclsanSimtRecordKind::Conflict);
+        raw.base = (static_cast<uint64_t>(op.bytes) << 32U) | 0x100U;
+        raw.offset = (static_cast<uint64_t>(op.mode) << 48U) | (33ULL << 32U) | 0x210U;
+        const auto event = TranslateSimtUbRaceAccess(parsed);
+        EXPECT_EQ(event.access.instructionId, raw.instructionId);
+        EXPECT_EQ(event.access.accessMode, op.mode);
+        EXPECT_EQ(event.previousMode, op.mode);
+        EXPECT_EQ(event.previousTid, 32U);
+    }
+    EXPECT_FALSE(IsSimtRaceMemoryInstruction(static_cast<uint32_t>(InstrType::RED_G_U32)));
+    EXPECT_FALSE(IsSimtRaceMemoryInstruction(static_cast<uint32_t>(InstrType::ATOM_ADD_G_U32)));
+}
+
+TEST(SimtUbHostTest, CompatibleAtomicsKeepTwoSchedulersAndResetAtBarrier)
+{
+    SimtTidState state{};
+    EXPECT_EQ(TrackSimtAccess(state, 0, SimtAccess::Add), SimtAction::First);
+    EXPECT_EQ(TrackSimtAccess(state, 32, SimtAccess::Add), SimtAction::Second);
+    EXPECT_EQ(TrackSimtAccess(state, 64, SimtAccess::Add), SimtAction::Keep);
+    EXPECT_EQ(TrackSimtAccess(state, 0, SimtAccess::Read), SimtAction::ConflictSecond);
+    EXPECT_EQ(TrackSimtAccess(state, 32, SimtAccess::Min), SimtAction::ConflictFirst);
+    state.secondType = static_cast<uint32_t>(SIMT_REPORTED);
+    EXPECT_EQ(TrackSimtAccess(state, 32, SimtAccess::Write), SimtAction::Keep);
+    state.multiWarp = 1;
+    EXPECT_EQ(TrackSimtAccess(state, 32, SimtAccess::Read), SimtAction::First);
+    EXPECT_EQ(TrackSimtAccess(state, 160, SimtAccess::Add), SimtAction::Second);
+    EXPECT_EQ(TrackSimtAccess(state, 0, SimtAccess::Add), SimtAction::ConflictFirst);
+    EXPECT_EQ(TrackSimtAccess(state, 0, SimtAccess::Read), SimtAction::ConflictSecond);
+}
+
+TEST(SimtUbHostTest, BarrierMarkerClearsPreviousPhaseAccesses)
+{
+    SimtTidState state{};
+    EXPECT_EQ(TrackSimtAccess(state, 0, SimtAccess::Write), SimtAction::First);
+    state.multiWarp = 1U;
+    EXPECT_EQ(TrackSimtAccess(state, 32, SimtAccess::Read), SimtAction::First);
+    EXPECT_EQ(state.multiWarp, 0U);
+    EXPECT_EQ(state.accessType, static_cast<uint32_t>(SimtAccess::Read));
+    EXPECT_EQ(state.firstTid, 32U);
+}
+
+TEST(SimtUbHostTest, DirectLaunchKeepsFifoIdentityWithoutScalarCall)
+{
+    auto parsed = Record(InstrType::SIMT_STS_B32);
+    parsed.phyCoreId = 0;
+    parsed.record.blockId = 73;
+    parsed.record.scalarPc = 2ULL << 32U;
+    parsed.record.reserved = static_cast<uint32_t>(AclsanSimtRecordKind::Conflict);
+    parsed.record.base = 4ULL << 32U;
+    parsed.record.offset = (static_cast<uint64_t>(SimtAccess::Write) << 48U) | (1ULL << 32U) | 0x210U;
+    const auto event = TranslateSimtUbRaceAccess(parsed);
+    EXPECT_EQ(event.access.header.instrExecId, parsed.instrExecId);
+    EXPECT_EQ(event.access.header.executor.blockId, 73U);
+    EXPECT_EQ(event.access.simt.invocationId, 0U);
+    EXPECT_EQ(event.access.simt.validFlags & ACLSAN_SIMT_CONTEXT_INVOCATION, 0U);
+    EXPECT_EQ(event.phase, 2U);
+}
+
 TEST(SimtUbHostTest, StoresAtomicsAndReductionsPreserveThreadAndLaunchContext)
 {
     AclsanUbLayout layout{};

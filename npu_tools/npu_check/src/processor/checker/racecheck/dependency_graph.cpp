@@ -14,7 +14,7 @@
 #include "checker/racecheck/analysis_phase_timer.h"
 #include "npu_tool_log.h"
 #include "device_instr/common/instruction_id.h"
-#include "npu_tool_log.h"
+#include "dbi/trace_buffer_abi.h"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -471,7 +471,10 @@ private:
         ++vfAccessCounts[parent];
         auto& vf = EnsureVf(parent);
         const auto node = vf.AddAccess(a);
-        if (a.instructionId != 0 && a.instructionId != static_cast<uint32_t>(aclsan::InstructionId::Vf)) {
+        // SIMT summaries share the VF graph boundary but retain their memory opcode.
+        const bool simt = (a.simt.validFlags & ACLSAN_SIMT_CONTEXT_THREAD) != 0U &&
+                          aclsan::IsSimtRaceMemoryInstruction(a.instructionId);
+        if (!simt && a.instructionId != 0 && a.instructionId != static_cast<uint32_t>(aclsan::InstructionId::Vf)) {
             reasons.insert("invalid_vf_access");
         }
         return node;

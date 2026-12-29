@@ -237,7 +237,6 @@ struct SimtFifoFirstLoss {
     uint32_t slot;
     uint32_t writeSequence;
     uint32_t ack;
-    uint32_t reserved[2];
 };
 
 struct AclsanSimtTraceHeader {
@@ -248,6 +247,8 @@ struct AclsanSimtTraceHeader {
     uint32_t threadsPerCore;
     uint32_t recordsPerThread;
     SimtFifoFirstLoss firstLoss;
+    uint32_t collectGm;   // Forward generic global accesses for Memcheck.
+    uint32_t shadowCount; // Zero disables Racecheck. A full set uses physical AIV indexing.
 };
 
 struct AclsanSimtCoreHeader {
@@ -306,7 +307,95 @@ constexpr uint32_t ASCSAN_SIMT_RECORDS_PER_THREAD = static_cast<uint32_t>(
     (ASCSAN_SIMT_THREAD_BYTES - sizeof(AclsanSimtThreadHeader) - sizeof(AclsanSimtCoreHeader)) /
     sizeof(AclsanSimtRawTraceRecord));
 
-enum class AclsanSimtRecordKind : uint32_t { Memory = 0, Begin, End, Barrier };
+enum class AclsanSimtRecordKind : uint32_t { Memory = 0, Begin, End, Barrier, Summary, Conflict };
+
+constexpr uint32_t SIMT_UB_BYTES = 256U * 1024U;
+constexpr uint32_t SIMT_REGION_BYTES = 256U;
+constexpr uint32_t SIMT_BITMAP_BITS = 32U;
+constexpr uint32_t SIMT_BITMAP_WORDS = SIMT_UB_BYTES / SIMT_REGION_BYTES / SIMT_BITMAP_BITS;
+constexpr uint32_t SIMT_ACCESS_BITMAP_WORDS = SIMT_UB_BYTES / SIMT_BITMAP_BITS;
+constexpr uint32_t SIMT_AIV_PER_DIE = ASCSAN_CORES_PER_DIE - ASCSAN_AIC_CORES_PER_DIE;
+constexpr uint32_t SIMT_AIV_COUNT = SIMT_AIV_PER_DIE * ASCSAN_PHYSICAL_CORE_PART_COUNT;
+constexpr uint32_t SIMT_LD_FIRST = 95U;
+constexpr uint32_t SIMT_LD_LAST = 99U;
+constexpr uint32_t SIMT_ST_FIRST = 112U;
+constexpr uint32_t SIMT_ST_LAST = 114U;
+constexpr uint32_t SIMT_LDS_FIRST = 335U;
+constexpr uint32_t SIMT_STS_FIRST = 342U;
+constexpr uint32_t SIMT_STS_LAST = 346U;
+
+#if defined(__CCE__)
+#define ACLSAN_SIMT_ACCESS_FUNCTION __simt_callee__ __aicore__
+#else
+#define ACLSAN_SIMT_ACCESS_FUNCTION
+#endif
+
+ACLSAN_SIMT_ACCESS_FUNCTION constexpr bool IsSimtGenericMemoryInstruction(uint32_t instructionId) noexcept;
+
+ACLSAN_SIMT_ACCESS_FUNCTION inline bool ResolveSimtEffectiveAddress(
+    uint64_t base, int64_t offset, uint32_t elementBytes, uint64_t& address) noexcept;
+
+ACLSAN_SIMT_ACCESS_FUNCTION constexpr bool IsSimtLdsStsInstruction(uint32_t instructionId) noexcept;
+
+constexpr uint32_t SIMT_RED_FIRST = 350U;
+constexpr uint32_t SIMT_RED_LAST = 354U;
+constexpr uint32_t SIMT_ATOM_FIRST = 362U;
+constexpr uint32_t SIMT_ATOM_LAST = 369U;
+
+ACLSAN_SIMT_ACCESS_FUNCTION constexpr bool IsSimtUbAtomicInstruction(uint32_t id) noexcept;
+
+ACLSAN_SIMT_ACCESS_FUNCTION constexpr bool IsSimtRaceMemoryInstruction(uint32_t id) noexcept;
+
+// The FIFO witness uses the same mode values as AclsanDeviceMemoryAccessMode.
+enum class SimtAccess : uint32_t { None, Read, Write, Add, Min, Max, Exch, Cas };
+
+ACLSAN_SIMT_ACCESS_FUNCTION constexpr SimtAccess SimtAccessMode(uint32_t id) noexcept;
+
+struct SimtTidState {
+    uint32_t lock : 1;
+    uint32_t resv : 1;      // Reserved for warp synchronization.
+    uint32_t multiWarp : 1; // Both records expire at the block barrier.
+    uint32_t accessType : 3;
+    uint32_t secondType : 3;
+    uint32_t firstTid : 11;
+    uint32_t secondTid : 11;
+};
+
+// A plain write supersedes both records and can only occupy the first slot.
+constexpr SimtAccess SIMT_REPORTED = SimtAccess::Write;
+
+struct TrackingEntry {
+    uint32_t pc;
+    uint32_t state;
+    uint32_t secondPc;
+};
+
+ACLSAN_SIMT_ACCESS_FUNCTION constexpr uint32_t SimtScheduler(uint32_t tid);
+
+ACLSAN_SIMT_ACCESS_FUNCTION constexpr bool SimtConflicts(
+    SimtAccess prior, uint32_t priorTid, SimtAccess mode, uint32_t tid);
+
+enum class SimtAction { Keep, First, Second, ConflictFirst, ConflictSecond };
+
+ACLSAN_SIMT_ACCESS_FUNCTION constexpr SimtAction TrackSimtAccess(SimtTidState& state, uint32_t tid, SimtAccess mode);
+
+#include "simt_access.inl"
+
+#undef ACLSAN_SIMT_ACCESS_FUNCTION
+
+static_assert(sizeof(TrackingEntry) == 12U && sizeof(SimtTidState) == sizeof(uint32_t));
+
+struct alignas(ASCSAN_TRACE_CACHE_LINE_BYTES) SimtRaceShadow {
+    uint32_t arrivals;
+    uint32_t phase;
+    uint32_t barrierPc[ASCSAN_SIMT_THREADS_PER_CORE];
+    uint32_t round[ASCSAN_SIMT_THREADS_PER_CORE];
+    uint32_t active[SIMT_BITMAP_WORDS];
+    uint32_t touched[SIMT_BITMAP_WORDS];
+    uint32_t readSummary[SIMT_ACCESS_BITMAP_WORDS];
+    uint32_t writeSummary[SIMT_ACCESS_BITMAP_WORDS];
+    TrackingEntry entries[SIMT_UB_BYTES];
+};
 
 struct AclsanSimtFifoWriteControl {
     uint32_t writeSequence;
@@ -317,6 +406,7 @@ struct AclsanSimtFifoLane {
     uint64_t invocationId;
     uint32_t blockId;
     uint32_t owner;
+    uint32_t hasParent; // Distinguishes VF calls from pure SIMT launches.
 };
 
 // A core keeps compact D2H write controls and H2D ACKs separate from device-owned lane state.

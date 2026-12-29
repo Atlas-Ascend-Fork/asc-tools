@@ -107,6 +107,9 @@ typedef enum AclsanCallbackIdDeviceInstruction {
     // Same data type as DEVICE_MEMORY_ACCESS; only SIMT-aware tools opt in.
     ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS = 7,
     ACLSAN_CBID_DEVICE_SIMT_SYNC = 8,
+    // SIMT UB access events used by race analysis. This also carries ordinary UB accesses and SIMT call parents,
+    // so it is not limited to confirmed race reports.
+    ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS = 9,
     ACLSAN_CBID_DEVICE_INSTRUCTION_INVALID = 0x7fffffff
 } AclsanCallbackIdDeviceInstruction;
 

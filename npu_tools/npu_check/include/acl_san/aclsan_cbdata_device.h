@@ -202,8 +202,9 @@ typedef struct AclsanMemValidNzLayout {
 // Shared SIMT context. Memory probes retain the base/offset pair so
 // host-side checking can report the original lane addressing expression.
 typedef struct AclsanSimtAccessContext {
-    // Memory callbacks encode (phyCoreId << 32) | core-local invocation number.
-    // SIMT sync callbacks carry the core-local number. Use the event header for the physical core.
+    // SIMT memory callbacks encode (phyCoreId << 32) | core-local invocation number.
+    // SIMT sync and race callbacks carry the core-local number. The event header identifies the core.
+    // Race callbacks without a scalar parent clear the invocation flag and use zero.
     uint64_t invocationId;
     uint64_t scalarPc;
     uint32_t threadX;
@@ -277,6 +278,20 @@ typedef struct AclsanDeviceMemoryAccessData {
     AclsanMemValidNzLayout validNz;
     AclsanSimtAccessContext simt;
 } AclsanDeviceMemoryAccessData;
+
+// This callback carries UB accesses used by race analysis, SIMT_CALL parents, and device summary/conflict records.
+// It is not limited to confirmed race reports. SCALAR identifies a SIMT_CALL parent. VECTOR carries a UB access.
+typedef struct AclsanDeviceSimtUbRaceAccessData {
+    AclsanDeviceMemoryAccessData access;
+    // Race-shadow phase for associating conflict events from the same SIMT access round.
+    uint32_t phase;
+    // PC of the prior access recorded by the device-side race shadow. Valid when previousMode is non-zero.
+    uint32_t previousPc;
+    // Linear SIMT thread ID of the prior access. Valid when previousMode is non-zero.
+    uint32_t previousTid;
+    // Access mode of the prior access. Zero means no prior conflict witness. Non-zero identifies a conflict.
+    uint32_t previousMode;
+} AclsanDeviceSimtUbRaceAccessData;
 
 typedef enum AclsanDeviceVfStatus {
     ACLSAN_DEVICE_VF_SUCCESS = 0,       // VF 展开完成，包括没有 UB 访问的情况。

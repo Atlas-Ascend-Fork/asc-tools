@@ -18,9 +18,27 @@
 
 namespace aclsan {
 
-enum class ProbeGroup : uint8_t { Mte1, Mte2, Mte3, Fixpipe, Scalar, Sync, Matrix, Vector, Boundary, Simt, SimtSync };
+enum class ProbeGroup : uint8_t {
+    Mte1,
+    Mte2,
+    Mte3,
+    Fixpipe,
+    Scalar,
+    Sync,
+    Matrix,
+    Vector,
+    Boundary,
+    SimtMemory,         // SIMT GM, UB, and generic memory instructions.
+    SimtUbAtomicReduce, // SIMT UB atomics and reductions.
+    SimtContext,        // SIMT call, lane-entry, and lane-exit context records.
+    SimtSync            // SIMT barrier instructions.
+};
 
-constexpr bool IsSimtProbeGroup(ProbeGroup group) { return group == ProbeGroup::Simt || group == ProbeGroup::SimtSync; }
+constexpr bool IsSimtProbeGroup(ProbeGroup group)
+{
+    return group == ProbeGroup::SimtMemory || group == ProbeGroup::SimtUbAtomicReduce ||
+           group == ProbeGroup::SimtContext || group == ProbeGroup::SimtSync;
+}
 
 enum class ProbeCoreType : uint8_t { Unknown, Aic, Aiv, Mix };
 
@@ -35,11 +53,16 @@ enum ProbeGroupMask : uint32_t {
     PROBE_GROUP_VECTOR = 1U << 7U,
     // always-on 的 kernel 边界 marker 组（397 before kernel end / 398 before kernel stack frame）。
     PROBE_GROUP_BOUNDARY = 1U << 8U,
-    PROBE_GROUP_SIMT = 1U << 9U,
+    PROBE_GROUP_SIMT_MEMORY = 1U << 9U,
     PROBE_GROUP_SIMT_SYNC = 1U << 10U,
+    PROBE_GROUP_SIMT_UB_ATOMIC_REDUCE = 1U << 11U,
+    PROBE_GROUP_SIMT_CONTEXT = 1U << 12U,
+    // Enables the device-side SIMT race shadow. This is a plan capability, not a probe group.
+    PROBE_GROUP_SIMT_RACE_SHADOW = 1U << 13U,
     PROBE_GROUP_ALL = PROBE_GROUP_MTE1 | PROBE_GROUP_MTE2 | PROBE_GROUP_MTE3 | PROBE_GROUP_FIXPIPE | PROBE_GROUP_SYNC |
                       PROBE_GROUP_SCALAR | PROBE_GROUP_MATRIX | PROBE_GROUP_VECTOR | PROBE_GROUP_BOUNDARY |
-                      PROBE_GROUP_SIMT | PROBE_GROUP_SIMT_SYNC,
+                      PROBE_GROUP_SIMT_MEMORY | PROBE_GROUP_SIMT_UB_ATOMIC_REDUCE | PROBE_GROUP_SIMT_CONTEXT |
+                      PROBE_GROUP_SIMT_SYNC,
 };
 
 struct ToolchainPaths {

@@ -280,6 +280,238 @@ __simt_callee__ __aicore__ inline void StoreSimtFifoPayload(
     __builtin_cce_stg_uncache_b64(words + 7, static_cast<int64_t>(dimensionsAndKind), shared);
 }
 
+constexpr auto SIMT_SHARED = ST_L2CacheType::L2_CACHE_HINT_WTS_FV;
+constexpr uint64_t SIMT_UB_VA_WINDOW_OFFSET = 0x80000U;
+
+__simt_callee__ __aicore__ inline bool ResolveSimtGenericUbAddress(
+    uint64_t base, int64_t offset, uint32_t bytes, uint64_t& ubOffset)
+{
+    if (bytes == 0U) {
+        return false;
+    }
+    uint64_t effectiveAddress = 0U;
+    if (!ResolveSimtEffectiveAddress(base, offset, bytes, effectiveAddress)) {
+        return false;
+    }
+    const uint64_t sharedBase = static_cast<uint64_t>(__cce_scalar::get_sys_va_base()) + SIMT_UB_VA_WINDOW_OFFSET;
+    if (effectiveAddress < sharedBase) {
+        return false;
+    }
+    ubOffset = effectiveAddress - sharedBase;
+    return ubOffset < SIMT_UB_BYTES && bytes <= SIMT_UB_BYTES - ubOffset;
+}
+
+__simt_callee__ __aicore__ inline void ResetSimtRegion(__gm__ SimtRaceShadow* shadow, uint32_t begin, bool finish)
+{
+    // Keep the marker aligned with SimtTidState::multiWarp. TrackSimtAccess
+    // lazily clears this phase-local state on the first access after a barrier.
+    constexpr uint32_t SIMT_SYNCED = 1U << 2U;
+    for (uint32_t i = begin; i < begin + SIMT_REGION_BYTES; ++i) {
+        auto* state = &shadow->entries[i].state;
+        const auto value = LoadSimtControl(state);
+        if (value != 0U) {
+            StoreSimtControl(state, finish ? 0U : value | SIMT_SYNCED);
+        }
+    }
+    if (finish) {
+        const uint32_t summaryBegin = begin / SIMT_BITMAP_BITS;
+        constexpr uint32_t summaryWords = SIMT_REGION_BYTES / SIMT_BITMAP_BITS;
+        for (uint32_t word = 0; word < summaryWords; ++word) {
+            StoreSimtControl(&shadow->readSummary[summaryBegin + word], 0U);
+            StoreSimtControl(&shadow->writeSummary[summaryBegin + word], 0U);
+        }
+    }
+}
+
+__simt_callee__ __aicore__ inline void ResetSimtRegions(__gm__ SimtRaceShadow* shadow, bool finish)
+{
+    for (uint32_t word = 0; word < SIMT_BITMAP_WORDS; ++word) {
+        uint32_t mask = LoadSimtControl(&shadow->active[word]);
+        if (finish) {
+            mask |= LoadSimtControl(&shadow->touched[word]);
+        }
+        if (mask == 0U) {
+            continue;
+        }
+        StoreSimtControl(&shadow->active[word], 0U);
+        StoreSimtControl(&shadow->touched[word], finish ? 0U : LoadSimtControl(&shadow->touched[word]) | mask);
+        for (uint32_t bit = 0; mask != 0U; ++bit, mask >>= 1U) {
+            if ((mask & 1U) != 0U) {
+                ResetSimtRegion(shadow, (word * SIMT_BITMAP_BITS + bit) * SIMT_REGION_BYTES, finish);
+            }
+        }
+    }
+    __threadfence();
+}
+
+// A thread cannot reach its next probe until the original block barrier releases it.
+__simt_callee__ __aicore__ inline void ObserveSimtBarrier(
+    __gm__ SimtRaceShadow* shadow, uint32_t tid, uint32_t lanes, uint32_t pc)
+{
+    StoreSimtControl(&shadow->barrierPc[tid], pc);
+    StoreSimtControl(&shadow->round[tid], LoadSimtControl(&shadow->round[tid]) + 1U);
+    __threadfence();
+    if (atomicAdd<SIMT_SHARED>(&shadow->arrivals, 1U) != lanes - 1U) {
+        return;
+    }
+    StoreSimtControl(&shadow->arrivals, 0U);
+    const uint32_t round = LoadSimtControl(&shadow->phase) + 1U;
+    for (uint32_t i = 0; i < lanes; ++i) {
+        if (LoadSimtControl(&shadow->round[i]) != round || LoadSimtControl(&shadow->barrierPc[i]) != pc) {
+            return;
+        }
+    }
+    // This probe runs immediately before the user's block barrier. Non-leader lanes
+    // remain in that barrier, so no next-phase access can race with the reset below.
+    ResetSimtRegions(shadow, false);
+    StoreSimtControl(&shadow->phase, round);
+    __threadfence();
+}
+
+struct SimtRaceWriter {
+    __gm__ uint8_t* coreAddress;
+    __gm__ SimtFifoFirstLoss* loss;
+    uint32_t core;
+    uint32_t slot;
+};
+
+__simt_callee__ __aicore__ inline void EmitSimtRace(
+    const SimtRaceWriter& writer, AclsanSimtRawTraceRecord payload, uint32_t address, uint32_t bytes, uint32_t phase,
+    uint64_t previous)
+{
+    auto* write =
+        reinterpret_cast<__gm__ AclsanSimtFifoWriteControl*>(writer.coreAddress + SimtFifoWriteOffset) + writer.slot;
+    auto* read = reinterpret_cast<__gm__ const uint32_t*>(writer.coreAddress + SimtFifoReadOffset) + writer.slot;
+    const uint32_t sequence = LoadSimtControl(&write->writeSequence);
+    uint32_t ack = 0;
+    if (!WaitForSimtFifoSpace(read, sequence, ack)) {
+        MarkSimtFifoLoss(write, writer.loss, SimtFifoLoss::MemoryTimeout, writer.core, writer.slot, sequence, ack);
+        return;
+    }
+    // Reuse the FIFO address words for the resolved range, phase and previous accessor.
+    payload.base = address | (static_cast<uint64_t>(bytes) << 32U);
+    payload.offset = static_cast<int64_t>(previous);
+    payload.scalarPc |= static_cast<uint64_t>(phase) << 32U;
+    payload.reserved = static_cast<uint32_t>(previous ? AclsanSimtRecordKind::Conflict : AclsanSimtRecordKind::Summary);
+    auto* records = reinterpret_cast<__gm__ AclsanSimtRawTraceRecord*>(writer.coreAddress + SimtFifoRecordsOffset);
+    StoreSimtFifoPayload(
+        records + writer.slot * ASCSAN_SIMT_FIFO_CAPACITY + sequence % ASCSAN_SIMT_FIFO_CAPACITY, payload);
+    __threadfence();
+    StoreSimtControl(&write->writeSequence, sequence + 1U);
+}
+
+__simt_callee__ __aicore__ inline uint64_t SimtWitness(uint32_t pc, uint32_t tid, SimtAccess mode)
+{
+    return pc | (static_cast<uint64_t>(tid + 1U) << 32U) | (static_cast<uint64_t>(mode) << 48U);
+}
+
+__simt_callee__ __aicore__ inline uint64_t UpdateSimtByte(
+    __gm__ TrackingEntry* entry, uint32_t old, uint32_t pc, uint32_t tid, SimtAccess mode)
+{
+    SimtTidState state = __builtin_bit_cast(SimtTidState, old);
+    uint64_t previous = 0U;
+    switch (TrackSimtAccess(state, tid, mode)) {
+        case SimtAction::ConflictFirst:
+            previous = SimtWitness(LoadSimtControl(&entry->pc), state.firstTid, DecodeSimtAccess(state.accessType));
+            state.secondType = static_cast<uint32_t>(SIMT_REPORTED);
+            break;
+        case SimtAction::ConflictSecond:
+            previous =
+                SimtWitness(LoadSimtControl(&entry->secondPc), state.secondTid, DecodeSimtAccess(state.secondType));
+            state.secondType = static_cast<uint32_t>(SIMT_REPORTED);
+            break;
+        case SimtAction::First:
+            StoreSimtControl(&entry->pc, pc);
+            break;
+        case SimtAction::Second:
+            StoreSimtControl(&entry->secondPc, pc);
+            break;
+        case SimtAction::Keep:
+            break;
+    }
+    __threadfence();
+    atomicExch<SIMT_SHARED>(&entry->state, __builtin_bit_cast(uint32_t, state));
+    return previous;
+}
+
+__simt_callee__ __aicore__ inline bool MarkSimtSummary(__gm__ SimtRaceShadow* shadow, uint32_t address, SimtAccess mode)
+{
+    auto* summary = mode == SimtAccess::Read ? shadow->readSummary : shadow->writeSummary;
+    const uint32_t wordIndex = address / SIMT_BITMAP_BITS;
+    const uint32_t mask = 1U << (address % SIMT_BITMAP_BITS);
+    auto* word = &summary[wordIndex];
+    uint32_t old = LoadSimtControl(word);
+    while ((old & mask) == 0U) {
+        const uint32_t updated = old | mask;
+        const uint32_t observed = atomicCAS<SIMT_SHARED>(word, old, updated);
+        if (observed == old) {
+            return true;
+        }
+        old = observed;
+    }
+    return false;
+}
+
+__simt_callee__ __aicore__ inline uint64_t CheckSimtByte(
+    __gm__ SimtRaceShadow* shadow, uint32_t address, uint32_t pc, uint32_t tid, SimtAccess mode, bool& first)
+{
+    constexpr uint32_t SIMT_LOCK = 1U;
+    auto* entry = &shadow->entries[address];
+    // Release inside the successful branch so other lanes in this warp can retry.
+    for (;;) {
+        const uint32_t old = LoadSimtControl(&entry->state);
+        if ((old & SIMT_LOCK) == 0U && atomicCAS<SIMT_SHARED>(&entry->state, old, old | SIMT_LOCK) == old) {
+            first = MarkSimtSummary(shadow, address, mode);
+            return UpdateSimtByte(entry, old, pc, tid, mode);
+        }
+    }
+}
+
+__simt_callee__ __aicore__ inline void CheckSimtAccess(
+    __gm__ SimtRaceShadow* shadow, const SimtRaceWriter& writer, AclsanSimtRawTraceRecord payload, uint32_t tid,
+    uint32_t bytes)
+{
+    uint64_t begin = 0U;
+    if (!ResolveSimtEffectiveAddress(payload.base, payload.offset, bytes, begin) || begin >= SIMT_UB_BYTES) {
+        return;
+    }
+    const auto mode = SimtAccessMode(payload.instructionId);
+    const auto phase = LoadSimtControl(&shadow->phase);
+    // Only a SIMT_CALL with a parent supplies cross-pipeline summaries.
+    const bool emitSummary = payload.scalarPc != 0U;
+    uint64_t witness = 0U;
+    uint32_t start = begin;
+    uint32_t first = begin;
+    uint32_t i = begin;
+    for (; i < begin + bytes && i < SIMT_UB_BYTES; ++i) {
+        if (i == begin || i % SIMT_REGION_BYTES == 0U) {
+            const uint32_t region = i / SIMT_REGION_BYTES;
+            atomicOr<SIMT_SHARED>(&shadow->active[region / SIMT_BITMAP_BITS], 1U << (region % SIMT_BITMAP_BITS));
+        }
+        bool initial = false;
+        const auto conflict = CheckSimtByte(shadow, i, static_cast<uint32_t>(payload.pc), tid, mode, initial);
+        if (conflict != witness) {
+            if (witness) {
+                EmitSimtRace(writer, payload, start, i - start, phase, witness);
+            }
+            start = i;
+            witness = conflict;
+        }
+        if (!initial) {
+            if (emitSummary && i > first) {
+                EmitSimtRace(writer, payload, first, i - first, phase, 0U);
+            }
+            first = i + 1U;
+        }
+    }
+    if (witness) {
+        EmitSimtRace(writer, payload, start, i - start, phase, witness);
+    }
+    if (emitSummary && i > first) {
+        EmitSimtRace(writer, payload, first, i - first, phase, 0U);
+    }
+}
+
 __simt_callee__ __aicore__ inline uint64_t LoadSimtControl64(__gm__ uint64_t* value)
 {
     return static_cast<uint64_t>(__builtin_cce_ldg_uncache_s64(
@@ -288,7 +520,8 @@ __simt_callee__ __aicore__ inline uint64_t LoadSimtControl64(__gm__ uint64_t* va
 
 // END completes a lane even when its BEGIN could not be published. Only the owner can count it once.
 __simt_callee__ __aicore__ inline void CompleteSimtFifoLane(
-    __gm__ AclsanSimtFifoLane* lane, __gm__ SimtFifoCompletion* completion, uint32_t owner, uint32_t lanes)
+    __gm__ AclsanSimtFifoLane* lane, __gm__ SimtFifoCompletion* completion, uint32_t owner, uint32_t lanes,
+    __gm__ SimtRaceShadow* shadow)
 {
     constexpr auto shared = ST_L2CacheType::L2_CACHE_HINT_WTS_FV;
     const uint32_t invocation = static_cast<uint32_t>(lane->invocationId);
@@ -298,6 +531,11 @@ __simt_callee__ __aicore__ inline void CompleteSimtFifoLane(
         return;
     }
     if (atomicAdd<shared>(&completion->endedThreads, 1U) == lanes - 1U) {
+        if (shadow != nullptr) {
+            ResetSimtRegions(shadow, true);
+            StoreSimtControl(&shadow->phase, 0U);
+            StoreSimtControl(&shadow->arrivals, 0U);
+        }
         StoreSimtControl(&completion->endedThreads, 0U);
         // Make the reset visible before publishing completion to the next invocation.
         __threadfence();
@@ -308,7 +546,7 @@ __simt_callee__ __aicore__ inline void CompleteSimtFifoLane(
 
 __simt_callee__ __aicore__ inline void WriteSimtFifoRecord(
     __gm__ uint8_t* coreAddress, __gm__ SimtFifoFirstLoss* firstLoss, uint32_t core, AclsanSimtRawTraceRecord payload,
-    uint32_t elementBytes)
+    uint32_t elementBytes, bool ubAccess = false, __gm__ SimtRaceShadow* shadow = nullptr)
 {
     const uint32_t lanes = static_cast<uint32_t>(payload.blockDimX) * payload.blockDimY * payload.blockDimZ;
     const uint32_t linear =
@@ -347,13 +585,17 @@ __simt_callee__ __aicore__ inline void WriteSimtFifoRecord(
                 LoadSimtControl(read));
             return;
         }
+        if (shadow != nullptr) {
+            StoreSimtControl(&shadow->round[linear], 0U);
+            lane->hasParent = issued != 0U;
+        }
         lane->invocationId = static_cast<uint64_t>(completed) + 1U;
         lane->blockId = payload.blockId;
     } else {
         const uint32_t owner = LoadSimtControl(&lane->owner);
         if (owner == SIMT_FIFO_LANE_SUPPRESSED && lane->blockId == payload.blockId) {
             if (end) {
-                CompleteSimtFifoLane(lane, completion, SIMT_FIFO_LANE_SUPPRESSED, lanes);
+                CompleteSimtFifoLane(lane, completion, SIMT_FIFO_LANE_SUPPRESSED, lanes, shadow);
             }
             return;
         }
@@ -370,6 +612,18 @@ __simt_callee__ __aicore__ inline void WriteSimtFifoRecord(
         }
     }
 
+    if (shadow != nullptr && barrier) {
+        ObserveSimtBarrier(shadow, linear, lanes, static_cast<uint32_t>(payload.pc));
+    }
+    if (shadow != nullptr &&
+        (IsSimtLdsStsInstruction(payload.instructionId) || IsSimtUbAtomicInstruction(payload.instructionId) ||
+         (ubAccess && IsSimtGenericMemoryInstruction(payload.instructionId)))) {
+        payload.invocationId = lane->invocationId;
+        payload.scalarPc = lane->hasParent;
+        SimtRaceWriter writer{coreAddress, firstLoss, core, slot};
+        CheckSimtAccess(shadow, writer, payload, linear, elementBytes);
+        return;
+    }
     const uint32_t sequence = LoadSimtControl(&write->writeSequence);
     uint32_t ack = 0U;
     if (!WaitForSimtFifoSpace(read, sequence, ack)) {
@@ -400,7 +654,7 @@ __simt_callee__ __aicore__ inline void WriteSimtFifoRecord(
         StoreSimtControl(&write->writeSequence, sequence + 1U);
     }
     if (end) {
-        CompleteSimtFifoLane(lane, completion, SIMT_FIFO_LANE_ACTIVE, lanes);
+        CompleteSimtFifoLane(lane, completion, SIMT_FIFO_LANE_ACTIVE, lanes, shadow);
     }
 }
 
@@ -444,7 +698,23 @@ __simt_callee__ __aicore__ inline void WriteSimtTraceRecord(
     auto* coreAddress = memInfo + ASCSAN_SIMT_SEGMENT_OFFSET + sizeof(AclsanSimtTraceHeader) +
                         static_cast<uint64_t>(coreId) * ASCSAN_SIMT_CORE_BYTES;
     if (fifo) {
-        if (dimX == 0U || dimY == 0U || dimZ == 0U || x >= dimX || y >= dimY || z >= dimZ ||
+        bool ubAccess = false;
+        if (sidecar->shadowCount != 0U && IsSimtGenericMemoryInstruction(instructionId)) {
+            uint64_t ubOffset = 0U;
+            if (ResolveSimtGenericUbAddress(base, offset, elementBytes, ubOffset)) {
+                base = ubOffset;
+                offset = 0;
+                ubAccess = true;
+            } else if (!sidecar->collectGm) {
+                return;
+            }
+        }
+        const uint32_t blockId = static_cast<uint32_t>(__cce_simt_get_BLOCKID());
+        const uint32_t aiv = sidecar->shadowCount == SIMT_AIV_COUNT ?
+                                 coreId - (coreId / ASCSAN_CORES_PER_DIE + 1U) * ASCSAN_AIC_CORES_PER_DIE :
+                                 blockId;
+        if ((sidecar->shadowCount != 0U && aiv >= sidecar->shadowCount) || dimX == 0U || dimY == 0U || dimZ == 0U ||
+            x >= dimX || y >= dimY || z >= dimZ ||
             static_cast<uint64_t>(dimX) * dimY * dimZ > ASCSAN_SIMT_THREADS_PER_CORE) {
             auto* control = reinterpret_cast<__gm__ AclsanSimtFifoWriteControl*>(coreAddress + SimtFifoWriteOffset);
             auto* read = reinterpret_cast<__gm__ const uint32_t*>(coreAddress + SimtFifoReadOffset);
@@ -460,7 +730,7 @@ __simt_callee__ __aicore__ inline void WriteSimtTraceRecord(
             0U,
             0U,
             instructionId,
-            static_cast<uint32_t>(__cce_simt_get_BLOCKID()),
+            blockId,
             static_cast<uint16_t>(x),
             static_cast<uint16_t>(y),
             static_cast<uint16_t>(z),
@@ -471,7 +741,11 @@ __simt_callee__ __aicore__ inline void WriteSimtTraceRecord(
         if (instructionId == ASCSAN_SIMT_START_INSTRUCTION_ID) {
             payload.base = static_cast<uint64_t>(__cce_simt_get_para_base_imp());
         }
-        WriteSimtFifoRecord(coreAddress, &sidecar->firstLoss, coreId, payload, elementBytes);
+        __gm__ SimtRaceShadow* shadow = nullptr;
+        if (sidecar->shadowCount != 0U) {
+            shadow = reinterpret_cast<__gm__ SimtRaceShadow*>(memInfo + ASCSAN_TRACE_END_WITH_SIMT) + aiv;
+        }
+        WriteSimtFifoRecord(coreAddress, &sidecar->firstLoss, coreId, payload, elementBytes, ubAccess, shadow);
         return;
     }
     if (instructionId == ASCSAN_SIMT_START_INSTRUCTION_ID || instructionId == ASCSAN_SIMT_BARRIER_INSTRUCTION_ID) {

@@ -275,12 +275,13 @@ bool MemoryAnalysis::DeviceEvent(AclsanCallbackId id, const void* data)
         // incomplete even though a SIMT arrival adds no graph record.
         return h.version == ACLSAN_API_VERSION && h.size >= sizeof(AclsanDeviceSimtSyncData) && h.launchId != 0;
     }
-    const size_t required = id == ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS ? sizeof(AclsanDeviceMemoryAccessData) :
-                            id == ACLSAN_CBID_DEVICE_MEMORY_ACCESS      ? offsetof(AclsanDeviceMemoryAccessData, simt) :
-                            id == ACLSAN_CBID_DEVICE_VF                 ? sizeof(AclsanDeviceVfData) :
-                            id == ACLSAN_CBID_DEVICE_STATE              ? sizeof(AclsanDeviceRegisterStateData) :
-                            id == ACLSAN_CBID_DEVICE_SYNC               ? sizeof(AclsanDeviceSyncData) :
-                                                                          sizeof(AclsanDeviceBarrierData);
+    const size_t required = id == ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS ? sizeof(AclsanDeviceSimtUbRaceAccessData) :
+                            id == ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS  ? sizeof(AclsanDeviceMemoryAccessData) :
+                            id == ACLSAN_CBID_DEVICE_MEMORY_ACCESS ? offsetof(AclsanDeviceMemoryAccessData, simt) :
+                            id == ACLSAN_CBID_DEVICE_VF            ? sizeof(AclsanDeviceVfData) :
+                            id == ACLSAN_CBID_DEVICE_STATE         ? sizeof(AclsanDeviceRegisterStateData) :
+                            id == ACLSAN_CBID_DEVICE_SYNC          ? sizeof(AclsanDeviceSyncData) :
+                                                                     sizeof(AclsanDeviceBarrierData);
     if (h.version != ACLSAN_API_VERSION || h.size < required || h.launchId == 0)
         return false;
     if (h.instrExecId == 0) {
@@ -297,21 +298,24 @@ bool MemoryAnalysis::DeviceEvent(AclsanCallbackId id, const void* data)
     auto& launch = Get(h.launchId);
     // VF-expanded UB accesses and ordinary UB transfers must reach the same graph.
     if (race::ExceedsBudget(
-            limits_.LaunchEventBudget(),
-            {launch.memory.size(), launch.simtMemory.size(), launch.sync.size(), launch.registers.size(),
-             launch.dependencyOnly.size(), launch.vfs.size(), launch.localBarriers.size(), 1})) {
+            limits_.LaunchEventBudget(), {launch.memory.size(), launch.simtMemory.size(), launch.sync.size(),
+                                          launch.registers.size(), launch.dependencyOnly.size(), launch.vfs.size(),
+                                          launch.localBarriers.size(), launch.SimtEventCount(), 1})) {
         launch.ingressIncomplete = true;
         if (launch.reasons.insert("event_budget").second) {
             ASCTOOL_WARNING(
                 "analysis budget: launch=%llu stage=ingress limit=%zu additionalEvents=1 "
-                "memory=%zu simtMemory=%zu sync=%zu registers=%zu dependencyOnly=%zu vfs=%zu localBarriers=%zu",
+                "memory=%zu simtMemory=%zu sync=%zu registers=%zu dependencyOnly=%zu vfs=%zu localBarriers=%zu "
+                "simtEvents=%zu",
                 static_cast<unsigned long long>(h.launchId), limits_.LaunchEventBudget(), launch.memory.size(),
                 launch.simtMemory.size(), launch.sync.size(), launch.registers.size(), launch.dependencyOnly.size(),
-                launch.vfs.size(), launch.localBarriers.size());
+                launch.vfs.size(), launch.localBarriers.size(), launch.SimtEventCount());
         }
         return true;
     }
-    if (id == ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS) {
+    if (id == ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS) {
+        launch.AddSimtEvent(*static_cast<const AclsanDeviceSimtUbRaceAccessData*>(data));
+    } else if (id == ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS) {
         const auto& access = *static_cast<const AclsanDeviceMemoryAccessData*>(data);
         constexpr uint32_t incompleteFlags = static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_ESTIMATED) |
                                              static_cast<uint32_t>(ACLSAN_DEVICE_EVENT_FLAG_TRUNCATED) |
@@ -393,6 +397,92 @@ void MemoryAnalysis::EndCallback()
     closing_.clear();
     state->EndEvent();
 }
+namespace {
+auto SimtEventKey(const AclsanDeviceSimtUbRaceAccessData& event)
+{
+    const auto& a = event.access;
+    const auto& t = a.simt;
+    return std::make_tuple(
+        a.header.executor.phyCoreId, a.header.executor.blockId, t.invocationId ? a.header.instrExecId : 0U,
+        t.invocationId, event.previousMode, event.previousMode ? event.phase : 0U, event.previousPc, event.previousTid,
+        a.header.pc, t.threadX, t.threadY, t.threadZ, a.accessMode);
+}
+
+} // namespace
+
+void MemoryAnalysis::Launch::AddSimtEvent(const AclsanDeviceSimtUbRaceAccessData& event)
+{
+    const auto& access = event.access;
+    if (access.header.sourceKind == ACLSAN_DEVICE_SOURCE_SCALAR) {
+        const auto key = std::make_pair(access.header.executor.phyCoreId, access.simt.invocationId);
+        if (!simtParents.emplace(key, access.header.instrExecId).second) {
+            reasons.insert("duplicate_simt_parent");
+        }
+    } else {
+        simtEvents.push_back(event);
+    }
+}
+
+void MemoryAnalysis::PrepareSimtEvents(Launch& launch)
+{
+    auto& events = launch.simtEvents;
+    // Scalar and lane FIFOs can arrive in either order. Join only after both have drained.
+    for (auto& event : events) {
+        auto& access = event.access;
+        if (access.simt.invocationId == 0U) {
+            continue; // Direct SIMT launch, no scalar parent.
+        }
+        const auto parent = launch.simtParents.find({access.header.executor.phyCoreId, access.simt.invocationId});
+        if (parent == launch.simtParents.end()) {
+            launch.reasons.insert("missing_simt_parent");
+            events.clear();
+            return;
+        }
+        access.header.instrExecId = parent->second;
+    }
+    launch.simtParents.clear();
+    if (events.empty()) {
+        return;
+    }
+    std::sort(events.begin(), events.end(), [](const auto& a, const auto& b) {
+        return std::make_pair(SimtEventKey(a), a.access.address) < std::make_pair(SimtEventKey(b), b.access.address);
+    });
+    auto conflict = events.begin();
+    std::map<uint64_t, AclsanDeviceVfData> parents;
+    for (auto it = events.begin(); it != events.end();) {
+        auto& event = *it++;
+        auto& a = event.access;
+        auto end = a.address + a.layout.range.bytes;
+        while (it != events.end() && SimtEventKey(event) == SimtEventKey(*it) && it->access.address <= end) {
+            end = std::max(end, it->access.address + it->access.layout.range.bytes);
+            ++it;
+        }
+        a.layout.range.bytes = end - a.address;
+        a.dataBits = a.layout.range.bytes * 8U;
+        if (event.previousMode) {
+            *conflict++ = event;
+            continue;
+        }
+        auto& parent = parents[a.header.instrExecId];
+        parent.header = a.header;
+        parent.header.size = sizeof(parent);
+        parent.header.pc = 0;
+        a.header.size = sizeof(a);
+        a.vfInstrValid = 1;
+        a.vfInstrExecSeq = parent.accessCount++;
+        // A UB atomic update conflicts with both reads and writes on other pipelines.
+        a.accessMode = a.accessMode == ACLSAN_DEVICE_MEMORY_ACCESS_READ ? ACLSAN_DEVICE_MEMORY_ACCESS_VF_VECTOR_READ :
+                                                                          ACLSAN_DEVICE_MEMORY_ACCESS_VF_VECTOR_WRITE;
+        launch.memory.push_back(a);
+    }
+    for (auto& pair : parents) {
+        auto& vf = pair.second;
+        vf.eventCount = vf.rawEventCount = vf.accessCount;
+        launch.vfs.push_back(vf);
+    }
+    events.erase(conflict, events.end());
+}
+
 race::DependencyGraph& MemoryAnalysis::Graph(uint64_t id, const race::Limits& limits, std::set<std::string>& reasons)
 {
     auto& launch = Get(id);
@@ -400,6 +490,7 @@ race::DependencyGraph& MemoryAnalysis::Graph(uint64_t id, const race::Limits& li
     if (launch.dependencyLimits && !(*launch.dependencyLimits == policy))
         launch.reasons.insert("analysis_budget_policy_mismatch");
     if (!launch.dependency) {
+        PrepareSimtEvents(launch);
         launch.dependencyLimits = policy;
         if (race::ExceedsBudget(
                 policy.LaunchEventBudget(),

@@ -199,6 +199,18 @@ void PutActor(
     if (!host) {
         PutAccess(device, range, prefix, accessPrefix, fields);
         fields[name + "Actor"] = DeviceActor(device);
+        const auto& t = device.simt;
+        if ((t.validFlags & ACLSAN_SIMT_CONTEXT_THREAD) != 0U && device.memorySpace == ACLSAN_DEVICE_MEMORY_SPACE_UB) {
+            const auto tid = t.threadX + t.blockDimX * (t.threadY + t.blockDimY * t.threadZ);
+            const auto warp = tid / 32U;
+            auto& actor = fields[name + "Actor"];
+            actor += " SIMT";
+            if (t.invocationId != 0U) {
+                actor += " invocation (" + std::to_string(t.invocationId) + ")";
+            }
+            actor += " tid (" + std::to_string(tid) + ") warp (" + std::to_string(warp) + ") scheduler (" +
+                     std::to_string(warp % 4U) + ") pc " + detail::HexWithPrefix(device.header.pc);
+        }
         fields[name + "LaunchContext"] = detail::LaunchContext(device.header.launchId);
         return;
     }

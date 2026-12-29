@@ -747,6 +747,10 @@ void AclsanCallbackDispatcher::DispatchDeviceVf(const AclsanDeviceVfData& data) 
 }
 void AclsanCallbackDispatcher::DispatchDeviceSync(const AclsanDeviceSyncData&) noexcept { ++instructionCallbacks; }
 void AclsanCallbackDispatcher::DispatchSimtSync(const AclsanDeviceSimtSyncData&) noexcept { ++instructionCallbacks; }
+void AclsanCallbackDispatcher::DispatchSimtUbRaceAccess(const AclsanDeviceSimtUbRaceAccessData&) noexcept
+{
+    ++instructionCallbacks;
+}
 void AclsanCallbackDispatcher::DispatchDeviceBarrier(const AclsanDeviceBarrierData&) noexcept
 {
     ++instructionCallbacks;

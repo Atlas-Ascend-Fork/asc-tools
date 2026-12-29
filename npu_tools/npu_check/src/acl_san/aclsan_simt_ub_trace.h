@@ -15,7 +15,8 @@
 #include <optional>
 
 namespace aclsan {
-// Classifies opcodes whose address space is unambiguously shared UB.
+AclsanDeviceSimtUbRaceAccessData TranslateSimtUbRaceAccessCall(const ParsedTraceRecord& parsed) noexcept;
+AclsanDeviceSimtUbRaceAccessData TranslateSimtUbRaceAccess(const ParsedSimtTraceRecord& parsed) noexcept;
 bool IsSimtUbTraceRecord(const ParsedSimtTraceRecord& parsed) noexcept;
 // The collector must establish UB address space before calling this adapter.
 // Generic ST is accepted here when its address space was independently resolved.

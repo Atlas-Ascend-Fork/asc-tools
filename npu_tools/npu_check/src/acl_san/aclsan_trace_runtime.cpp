@@ -1913,6 +1913,9 @@ void DispatchSimtFifoBatch(PendingTrace& pending, const SimtFifoBatch& batch)
             }
             AclsanCallbackDispatcher::DispatchSimtSync(barrier);
             ++barriers;
+        } else if (kind == AclsanSimtRecordKind::Summary || kind == AclsanSimtRecordKind::Conflict) {
+            AclsanCallbackDispatcher::DispatchSimtUbRaceAccess(TranslateSimtUbRaceAccess(parsed));
+            ++memoryRecords;
         } else {
             DispatchSimtRecord(pending, parsed, fifo.cores[batch.core].parameterBases[batch.slot]);
             ++memoryRecords;
@@ -2885,6 +2888,7 @@ void DispatchTraceRecords(
             LogRawRecord(parsed);
             if (parsed.record.args[0] != 0U) {
                 AclsanCallbackDispatcher::DispatchSimtSync(TranslateSimtCall(parsed));
+                AclsanCallbackDispatcher::DispatchSimtUbRaceAccess(TranslateSimtUbRaceAccessCall(parsed));
             }
             // Both VF kinds consume a PB batch; only SIMD VF needs UB address expansion.
             pbState.Consume(parsed);
@@ -3060,7 +3064,7 @@ static std::optional<aclError> PrepareTraceBuffer(
                             vfType == ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF ||
                             (syncEnabled && vfType == ACLSAN_KERNEL_VF_TYPE_UNKNOWN);
     // Use the same launch plan for buffer allocation and asynchronous UB layout checks.
-    prepared.simtMemoryEnabled = (plan & PROBE_GROUP_SIMT) != 0U;
+    prepared.simtMemoryEnabled = (plan & PROBE_GROUP_SIMT_MEMORY) != 0U;
     const bool enableSimt = prepared.simtMemoryEnabled || (onlineSimt && syncEnabled);
     if (!InitializeTraceBuffer(
             prepared.hostBuffer, prepared.physicalCoreSlotCount, blockCount, prepared.launchId, error, enableSimt,
@@ -3077,7 +3081,22 @@ static std::optional<aclError> PrepareTraceBuffer(
     }
     const auto mallocFunction = GetOriginalRuntimeFunction<aclrtMallocFunc>(ACL_RT_API_aclrtMalloc, "aclrtMalloc");
     const auto memcpyFunction = GetOriginalRuntimeFunction<aclrtMemcpyFunc>(ACL_RT_API_aclrtMemcpy, "aclrtMemcpy");
-    aclError status = mallocFunction(&prepared.deviceBuffer, segment.segmentBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    // Probe selection is shared by memcheck and racecheck. Only racecheck owns the
+    // device-side shadow, so memcheck continues to receive every raw SIMT memory record.
+    const bool race = onlineSimt && (plan & PROBE_GROUP_SIMT_RACE_SHADOW) != 0U;
+    const uint32_t shadowCount = race ? SimtShadowCount(prepared.kernelEndExpectation) : 0U;
+    const size_t shadowBytes = sizeof(SimtRaceShadow) * shadowCount;
+    const size_t bytes = segment.segmentBytes + shadowBytes;
+    aclError status = mallocFunction(&prepared.deviceBuffer, bytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    if (status == ACL_SUCCESS && race) {
+        auto* sidecar =
+            reinterpret_cast<AclsanSimtTraceHeader*>(prepared.hostBuffer.data() + segment.simtSegmentOffset);
+        sidecar->shadowCount = shadowCount;
+        sidecar->collectGm = prepared.simtMemoryEnabled;
+        const auto clear = GetOriginalRuntimeFunction<aclrtMemsetFunc>(ACL_RT_API_aclrtMemset, "aclrtMemset");
+        status =
+            clear(static_cast<uint8_t*>(prepared.deviceBuffer) + segment.segmentBytes, shadowBytes, 0, shadowBytes);
+    }
     if (status == ACL_SUCCESS &&
         (prepared.deviceBuffer == nullptr ||
          reinterpret_cast<uintptr_t>(prepared.deviceBuffer) % alignof(AclsanTraceBufferHeader) != 0U)) {

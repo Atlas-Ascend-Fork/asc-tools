@@ -28,11 +28,18 @@ std::vector<ProbeGroup> NormalizeProbeGroups(const std::vector<ProbeGroup>& grou
 std::vector<ProbeGroup> ProbeGroupsFromMask(uint32_t mask)
 {
     const std::pair<uint32_t, ProbeGroup> groups[] = {
-        {PROBE_GROUP_MTE1, ProbeGroup::Mte1},          {PROBE_GROUP_MTE2, ProbeGroup::Mte2},
-        {PROBE_GROUP_MTE3, ProbeGroup::Mte3},          {PROBE_GROUP_FIXPIPE, ProbeGroup::Fixpipe},
-        {PROBE_GROUP_SCALAR, ProbeGroup::Scalar},      {PROBE_GROUP_SYNC, ProbeGroup::Sync},
-        {PROBE_GROUP_MATRIX, ProbeGroup::Matrix},      {PROBE_GROUP_VECTOR, ProbeGroup::Vector},
-        {PROBE_GROUP_BOUNDARY, ProbeGroup::Boundary},  {PROBE_GROUP_SIMT, ProbeGroup::Simt},
+        {PROBE_GROUP_MTE1, ProbeGroup::Mte1},
+        {PROBE_GROUP_MTE2, ProbeGroup::Mte2},
+        {PROBE_GROUP_MTE3, ProbeGroup::Mte3},
+        {PROBE_GROUP_FIXPIPE, ProbeGroup::Fixpipe},
+        {PROBE_GROUP_SCALAR, ProbeGroup::Scalar},
+        {PROBE_GROUP_SYNC, ProbeGroup::Sync},
+        {PROBE_GROUP_MATRIX, ProbeGroup::Matrix},
+        {PROBE_GROUP_VECTOR, ProbeGroup::Vector},
+        {PROBE_GROUP_BOUNDARY, ProbeGroup::Boundary},
+        {PROBE_GROUP_SIMT_MEMORY, ProbeGroup::SimtMemory},
+        {PROBE_GROUP_SIMT_UB_ATOMIC_REDUCE, ProbeGroup::SimtUbAtomicReduce},
+        {PROBE_GROUP_SIMT_CONTEXT, ProbeGroup::SimtContext},
         {PROBE_GROUP_SIMT_SYNC, ProbeGroup::SimtSync},
     };
     std::vector<ProbeGroup> selected;
@@ -65,8 +72,12 @@ std::string ProbeGroupName(ProbeGroup group)
             return "vector";
         case ProbeGroup::Boundary:
             return "boundary";
-        case ProbeGroup::Simt:
-            return "simt";
+        case ProbeGroup::SimtMemory:
+            return "simt_memory";
+        case ProbeGroup::SimtUbAtomicReduce:
+            return "simt_ub_atomic_reduce";
+        case ProbeGroup::SimtContext:
+            return "simt_context";
         case ProbeGroup::SimtSync:
             return "simt_sync";
     }

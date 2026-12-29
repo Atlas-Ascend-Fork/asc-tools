@@ -53,6 +53,31 @@ static const BindingSpec ALL_BINDINGS[] = {
     {InstrType::THREAD_BLOCK_BARRIER, "__npu_check_probe_simt_barrier", {}},
     {InstrType::SIMT_START, "__npu_check_probe_simt_start", {}},
     {InstrType::SIMT_END, "__npu_check_probe_simt_end", {}},
+    {InstrType::SIMT_LDS_U8, "__npu_check_probe_simt_lds_u8", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::SIMT_LDS_S8, "__npu_check_probe_simt_lds_s8", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::SIMT_LDS_U16, "__npu_check_probe_simt_lds_u16", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::SIMT_LDS_S16, "__npu_check_probe_simt_lds_s16", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::SIMT_LDS_B32, "__npu_check_probe_simt_lds_b32", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::SIMT_LDS_B64, "__npu_check_probe_simt_lds_b64", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::SIMT_LDS_B128, "__npu_check_probe_simt_lds_b128", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::SIMT_STS_B8, "__npu_check_probe_simt_sts_b8", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::SIMT_STS_B16, "__npu_check_probe_simt_sts_b16", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::SIMT_STS_B32, "__npu_check_probe_simt_sts_b32", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::SIMT_STS_B64, "__npu_check_probe_simt_sts_b64", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::SIMT_STS_B128, "__npu_check_probe_simt_sts_b128", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
+    {InstrType::RED_S_U32, "__npu_check_probe_red_s_u32", {PROBE_ARGUMENT_0}},
+    {InstrType::RED_S_BF16, "__npu_check_probe_red_s_bf16", {PROBE_ARGUMENT_0}},
+    {InstrType::RED_S_S32, "__npu_check_probe_red_s_s32", {PROBE_ARGUMENT_0}},
+    {InstrType::RED_S_FP16, "__npu_check_probe_red_s_fp16", {PROBE_ARGUMENT_0}},
+    {InstrType::RED_S_FP32, "__npu_check_probe_red_s_fp32", {PROBE_ARGUMENT_0}},
+    {InstrType::ATOM_MAX_S_S32, "__npu_check_probe_atom_max_s_s32", {PROBE_ARGUMENT_1}},
+    {InstrType::ATOM_MIN_S_S32, "__npu_check_probe_atom_min_s_s32", {PROBE_ARGUMENT_1}},
+    {InstrType::ATOM_ADD_S_S32, "__npu_check_probe_atom_add_s_s32", {PROBE_ARGUMENT_1}},
+    {InstrType::ATOM_ADD_S_U32, "__npu_check_probe_atom_add_s_u32", {PROBE_ARGUMENT_1}},
+    {InstrType::ATOM_EXCH_S_U32, "__npu_check_probe_atom_exch_s_u32", {PROBE_ARGUMENT_1}},
+    {InstrType::ATOM_MIN_S_U32, "__npu_check_probe_atom_min_s_u32", {PROBE_ARGUMENT_1}},
+    {InstrType::ATOM_CAS_S_U32, "__npu_check_probe_atom_cas_s_u32", {PROBE_ARGUMENT_1}},
+    {InstrType::ATOM_MAX_S_U32, "__npu_check_probe_atom_max_s_u32", {PROBE_ARGUMENT_1}},
     {InstrType::SIMT_LDG_U8, "__npu_check_probe_simt_ldg_u8", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
     {InstrType::SIMT_LDG_S8, "__npu_check_probe_simt_ldg_s8", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
     {InstrType::SIMT_LDG_U16, "__npu_check_probe_simt_ldg_u16", {PROBE_ARGUMENT_1, PROBE_ARGUMENT_2}},
@@ -543,20 +568,27 @@ struct BindingGroupSpec {
 };
 
 static constexpr BindingGroupSpec BINDING_GROUPS[] = {
+    {ProbeGroup::SimtUbAtomicReduce,
+     {InstrType::RED_S_U32, InstrType::RED_S_BF16, InstrType::RED_S_S32, InstrType::RED_S_FP16, InstrType::RED_S_FP32,
+      InstrType::ATOM_MAX_S_S32, InstrType::ATOM_MIN_S_S32, InstrType::ATOM_ADD_S_S32, InstrType::ATOM_ADD_S_U32,
+      InstrType::ATOM_EXCH_S_U32, InstrType::ATOM_MIN_S_U32, InstrType::ATOM_CAS_S_U32, InstrType::ATOM_MAX_S_U32}},
+    {ProbeGroup::SimtContext, {InstrType::SIMT_CALL, InstrType::SIMT_START, InstrType::SIMT_END}},
     {ProbeGroup::SimtSync, {InstrType::THREAD_BLOCK_BARRIER}},
-    {ProbeGroup::Simt,
-     {InstrType::SIMT_CALL,      InstrType::SIMT_START,     InstrType::SIMT_LDG_U8,     InstrType::SIMT_LDG_S8,
-      InstrType::SIMT_LDG_U16,   InstrType::SIMT_LDG_S16,   InstrType::SIMT_LDG_B32,    InstrType::SIMT_LDG_B64,
-      InstrType::SIMT_LDG_B128,  InstrType::SIMT_STG_B8,    InstrType::SIMT_STG_B16,    InstrType::SIMT_STG_B32,
-      InstrType::SIMT_STG_B64,   InstrType::SIMT_STG_B128,  InstrType::SIMT_END,        InstrType::SIMT_LD_U8,
-      InstrType::SIMT_LD_S8,     InstrType::SIMT_LD_U16,    InstrType::SIMT_LD_S16,     InstrType::SIMT_LD_B32,
-      InstrType::SIMT_ST_B8,     InstrType::SIMT_ST_B16,    InstrType::SIMT_ST_B32,     InstrType::RED_G_BF16,
-      InstrType::RED_G_U32,      InstrType::RED_G_F16X2,    InstrType::RED_G_S32,       InstrType::RED_G_FP32,
-      InstrType::RED_G_BF16X2,   InstrType::RED_G_FP16,     InstrType::ATOM_EXCH_G_U64, InstrType::ATOM_MIN_G_U64,
-      InstrType::ATOM_ADD_G_U64, InstrType::ATOM_CAS_G_U64, InstrType::ATOM_MAX_G_U64,  InstrType::ATOM_ADD_G_S64,
-      InstrType::ATOM_MIN_G_S64, InstrType::ATOM_MAX_G_S64, InstrType::ATOM_EXCH_G_U32, InstrType::ATOM_MIN_G_U32,
-      InstrType::ATOM_CAS_G_U32, InstrType::ATOM_MAX_G_U32, InstrType::ATOM_ADD_G_U32,  InstrType::ATOM_ADD_G_S32,
-      InstrType::ATOM_MIN_G_S32, InstrType::ATOM_MAX_G_S32}},
+    {ProbeGroup::SimtMemory,
+     {InstrType::SIMT_LDG_U8,    InstrType::SIMT_LDG_S8,    InstrType::SIMT_LDG_U16,   InstrType::SIMT_LDG_S16,
+      InstrType::SIMT_LDG_B32,   InstrType::SIMT_LDG_B64,   InstrType::SIMT_LDG_B128,  InstrType::SIMT_STG_B8,
+      InstrType::SIMT_STG_B16,   InstrType::SIMT_STG_B32,   InstrType::SIMT_STG_B64,   InstrType::SIMT_STG_B128,
+      InstrType::SIMT_LD_U8,     InstrType::SIMT_LD_S8,     InstrType::SIMT_LD_U16,    InstrType::SIMT_LD_S16,
+      InstrType::SIMT_LD_B32,    InstrType::SIMT_ST_B8,     InstrType::SIMT_ST_B16,    InstrType::SIMT_ST_B32,
+      InstrType::SIMT_LDS_U8,    InstrType::SIMT_LDS_S8,    InstrType::SIMT_LDS_U16,   InstrType::SIMT_LDS_S16,
+      InstrType::SIMT_LDS_B32,   InstrType::SIMT_LDS_B64,   InstrType::SIMT_LDS_B128,  InstrType::SIMT_STS_B8,
+      InstrType::SIMT_STS_B16,   InstrType::SIMT_STS_B32,   InstrType::SIMT_STS_B64,   InstrType::SIMT_STS_B128,
+      InstrType::RED_G_BF16,     InstrType::RED_G_U32,      InstrType::RED_G_F16X2,    InstrType::RED_G_S32,
+      InstrType::RED_G_FP32,     InstrType::RED_G_BF16X2,   InstrType::RED_G_FP16,     InstrType::ATOM_EXCH_G_U64,
+      InstrType::ATOM_MIN_G_U64, InstrType::ATOM_ADD_G_U64, InstrType::ATOM_CAS_G_U64, InstrType::ATOM_MAX_G_U64,
+      InstrType::ATOM_ADD_G_S64, InstrType::ATOM_MIN_G_S64, InstrType::ATOM_MAX_G_S64, InstrType::ATOM_EXCH_G_U32,
+      InstrType::ATOM_MIN_G_U32, InstrType::ATOM_CAS_G_U32, InstrType::ATOM_MAX_G_U32, InstrType::ATOM_ADD_G_U32,
+      InstrType::ATOM_ADD_G_S32, InstrType::ATOM_MIN_G_S32, InstrType::ATOM_MAX_G_S32}},
 
     {ProbeGroup::Mte1,
      {
@@ -816,9 +848,7 @@ aclsan::ProbeGroup BindingGroup(const BindingSpec& binding)
 
 bool IsSelected(const BindingSpec& binding, const std::vector<aclsan::ProbeGroup>& groups)
 {
-    const bool simtContext = IsSimtContextInstruction(binding.instrType);
     return std::find(groups.begin(), groups.end(), BindingGroup(binding)) != groups.end() ||
-           (simtContext && std::find(groups.begin(), groups.end(), ProbeGroup::SimtSync) != groups.end()) ||
            (binding.instrType == InstrType::SIMT_CALL &&
             std::find(groups.begin(), groups.end(), ProbeGroup::Vector) != groups.end());
 }
@@ -866,7 +896,9 @@ std::vector<ProbeGroup> BaseProbeGroups()
 std::vector<ProbeGroup> AllProbeGroups()
 {
     auto groups = BaseProbeGroups();
-    groups.insert(groups.end(), {ProbeGroup::Simt, ProbeGroup::SimtSync});
+    groups.insert(
+        groups.end(),
+        {ProbeGroup::SimtMemory, ProbeGroup::SimtUbAtomicReduce, ProbeGroup::SimtContext, ProbeGroup::SimtSync});
     return groups;
 }
 

@@ -748,6 +748,11 @@ void ToolManager::CountDeviceCallbackLocked(AclsanCallbackId cbid, const void* c
                 ++simdVfMemEvents_;
             }
             break;
+        case ACLSAN_CBID_DEVICE_SIMT_UB_RACE_ACCESS:
+            if (static_cast<const AclsanDeviceEventHeader*>(cbdata)->sourceKind == ACLSAN_DEVICE_SOURCE_SCALAR) {
+                break;
+            }
+            [[fallthrough]];
         case ACLSAN_CBID_DEVICE_SIMT_MEMORY_ACCESS:
             ++memoryEvents_;
             // Launch-level loss markers have no instruction identity.

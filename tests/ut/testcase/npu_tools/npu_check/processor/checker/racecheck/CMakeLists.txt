@@ -31,6 +31,7 @@ add_executable(racecheck_integration_tests
   "${REPO_ROOT}/npu_tools/npu_check/src/acl_san/aclsan_device_data_log.cpp"
   "${REPO_ROOT}/npu_tools/npu_check/src/acl_san/device_instr/arch/dav_3510/decoder.cpp"
   "${NPU_CHECK_TEST_ROOT}/processor/checker/racecheck_test.cpp"
+  "${NPU_CHECK_TEST_ROOT}/processor/checker/racecheck/vf_racecheck_test.cpp"
   "${NPU_CHECK_TEST_ROOT}/processor/checker/racecheck/happens_before_graph_test.cpp"
   "${NPU_CHECK_TEST_ROOT}/processor/checker/racecheck/memory_access_state_test.cpp"
   "${REPO_ROOT}/npu_tools/npu_check/src/processor/checker/racecheck/dependency_graph.cpp"

@@ -56,6 +56,15 @@ uint32_t WriteBytes(InstrType instruction)
 uint32_t WriteMode(InstrType instruction)
 {
     switch (instruction) {
+        case InstrType::SIMT_ST_B8:
+        case InstrType::SIMT_ST_B16:
+        case InstrType::SIMT_ST_B32:
+        case InstrType::SIMT_STS_B8:
+        case InstrType::SIMT_STS_B16:
+        case InstrType::SIMT_STS_B32:
+        case InstrType::SIMT_STS_B64:
+        case InstrType::SIMT_STS_B128:
+            return ACLSAN_DEVICE_MEMORY_ACCESS_WRITE;
         case InstrType::ATOM_ADD_S_S32:
         case InstrType::ATOM_ADD_S_U32:
             return ACLSAN_DEVICE_MEMORY_ACCESS_ATOMIC_WRITE_ADD;
@@ -102,6 +111,78 @@ void SetSimtUbExecutionContext(const ParsedSimtTraceRecord& parsed, uint32_t byt
         static_cast<uint32_t>(ACLSAN_SIMT_CONTEXT_BLOCK_DIM) | static_cast<uint32_t>(ACLSAN_SIMT_CONTEXT_ADDRESS);
 }
 } // namespace
+
+AclsanDeviceSimtUbRaceAccessData TranslateSimtUbRaceAccessCall(const ParsedTraceRecord& parsed) noexcept
+{
+    AclsanDeviceSimtUbRaceAccessData event{};
+    auto& header = event.access.header;
+    header.version = ACLSAN_API_VERSION;
+    header.size = sizeof(event);
+    header.launchId = parsed.launchId;
+    header.deviceId = parsed.deviceId;
+    header.executor = {parsed.phyCoreId, parsed.blockId, parsed.blockType};
+    header.pc = parsed.record.pc;
+    header.instrExecId = parsed.instrExecId;
+    header.sourceKind = ACLSAN_DEVICE_SOURCE_SCALAR;
+    header.pipeline = ACLSAN_DEVICE_PIPE_SCALAR;
+    header.flags = ACLSAN_DEVICE_EVENT_FLAG_EXACT;
+    event.access.simt.invocationId = parsed.record.args[0];
+    event.access.simt.validFlags = ACLSAN_SIMT_CONTEXT_INVOCATION;
+    return event;
+}
+
+AclsanDeviceSimtUbRaceAccessData TranslateSimtUbRaceAccess(const ParsedSimtTraceRecord& parsed) noexcept
+{
+    static_assert(SIMT_LD_FIRST == static_cast<uint32_t>(InstrType::SIMT_LD_U8));
+    static_assert(SIMT_LD_LAST == static_cast<uint32_t>(InstrType::SIMT_LD_B32));
+    static_assert(SIMT_ST_FIRST == static_cast<uint32_t>(InstrType::SIMT_ST_B8));
+    static_assert(SIMT_ST_LAST == static_cast<uint32_t>(InstrType::SIMT_ST_B32));
+    static_assert(SIMT_LDS_FIRST == static_cast<uint32_t>(InstrType::SIMT_LDS_U8));
+    static_assert(SIMT_STS_FIRST == static_cast<uint32_t>(InstrType::SIMT_STS_B8));
+    static_assert(SIMT_STS_LAST == static_cast<uint32_t>(InstrType::SIMT_STS_B128));
+    static_assert(SIMT_RED_FIRST == static_cast<uint32_t>(InstrType::RED_S_U32));
+    static_assert(SIMT_RED_LAST == static_cast<uint32_t>(InstrType::RED_S_FP32));
+    static_assert(SIMT_ATOM_FIRST == static_cast<uint32_t>(InstrType::ATOM_MAX_S_S32));
+    static_assert(SIMT_ATOM_LAST == static_cast<uint32_t>(InstrType::ATOM_MAX_S_U32));
+    const auto& raw = parsed.record;
+    const auto bytes = static_cast<uint32_t>(raw.base >> 32U);
+    AclsanDeviceSimtUbRaceAccessData result{};
+    AclsanSimtUbMemoryAccessData ub{};
+    SetSimtUbExecutionContext(parsed, bytes, ub);
+    auto& access = result.access;
+    access.header = ub.header;
+    access.header.size = sizeof(result);
+    access.header.flags = ACLSAN_DEVICE_EVENT_FLAG_EXACT;
+    access.simt = ub.simt;
+    // The low word tags scalar calls. Host resolves their identity after both FIFOs drain.
+    if (static_cast<uint32_t>(raw.scalarPc) != 0U) {
+        access.simt.invocationId = raw.invocationId;
+    } else {
+        // Direct launches retain the FIFO instruction identity and have no scalar call.
+        access.simt.invocationId = 0;
+        access.simt.validFlags &= ~static_cast<uint32_t>(ACLSAN_SIMT_CONTEXT_INVOCATION);
+    }
+    access.simt.scalarPc = 0;
+    access.address = static_cast<uint32_t>(raw.base);
+    access.simt.base = access.address;
+    access.simt.offset = 0;
+    access.memoryOwner = access.header.executor;
+    access.memorySpace = ACLSAN_DEVICE_MEMORY_SPACE_UB;
+    access.accessCount = 1U;
+    access.dataBits = bytes * 8U;
+    access.layoutKind = ACLSAN_MEM_LAYOUT_RANGE;
+    access.layout.range.bytes = bytes;
+    access.accessMode = static_cast<uint32_t>(SimtAccessMode(raw.instructionId));
+    access.instructionId = raw.instructionId;
+    result.phase = raw.scalarPc >> 32U;
+    if (raw.reserved == static_cast<uint32_t>(AclsanSimtRecordKind::Conflict)) {
+        const auto previous = static_cast<uint64_t>(raw.offset);
+        result.previousPc = static_cast<uint32_t>(previous);
+        result.previousTid = static_cast<uint16_t>(previous >> 32U) - 1U;
+        result.previousMode = static_cast<uint32_t>(previous >> 48U);
+    }
+    return result;
+}
 
 bool IsSimtUbTraceRecord(const ParsedSimtTraceRecord& parsed) noexcept
 {

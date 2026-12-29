@@ -739,6 +739,19 @@ TEST_F(SimtFifoRuntimeTest, CountsOneLostSlotWhenItReportsMultipleReasons)
     EXPECT_EQ(fifoCopy.acks, expectedAcks);
 }
 
+TEST(SimtTraceTest, ShadowCountUsesLogicalAivBlocksUpToPhysicalCapacity)
+{
+    using aclsan::MakeTraceKernelCoreExpectation;
+    using aclsan::SimtShadowCount;
+    using aclsan::TraceKernelCoreType;
+    EXPECT_EQ(SimtShadowCount(MakeTraceKernelCoreExpectation(TraceKernelCoreType::Aiv, 1)), 1U);
+    EXPECT_EQ(SimtShadowCount(MakeTraceKernelCoreExpectation(TraceKernelCoreType::MixCubeMain, 8, 1, 2)), 16U);
+    EXPECT_EQ(SimtShadowCount(MakeTraceKernelCoreExpectation(TraceKernelCoreType::MixVectorMain, 8, 1, 1)), 8U);
+    EXPECT_EQ(SimtShadowCount(MakeTraceKernelCoreExpectation(TraceKernelCoreType::Aiv, 72)), 72U);
+    EXPECT_EQ(SimtShadowCount(MakeTraceKernelCoreExpectation(TraceKernelCoreType::Aiv, 144)), 72U);
+    EXPECT_EQ(SimtShadowCount({}), 72U);
+}
+
 TEST(SimtTraceTest, GridSyncCounterRangeIsStrictlyBounded)
 {
     constexpr uint64_t parameter = 0x120000200020ULL;
