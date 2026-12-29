@@ -329,6 +329,7 @@ struct ComputeService::Session {
         raw.isLastChunk = record.isLastChunk;
         raw.chunkSize = record.bytes.size();
         std::copy(record.bytes.begin(), record.bytes.end(), raw.chunk);
+        communicationDecoder.SetDeviceArchitecture(record.deviceId, record.architecture);
         const bool decoded = record.interceptedAicoreTimestamp ?
                                  communicationDecoder.FeedAicoreTimestamp(raw, communicationBatch.records) :
                                  communicationDecoder.Feed(raw, communicationBatch.records);

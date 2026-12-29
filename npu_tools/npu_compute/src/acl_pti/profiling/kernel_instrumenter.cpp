@@ -7,7 +7,10 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#include "common/hardware_profile.h"
 #include "npu_compute_log.h"
+#include "injection/injection_hook.h"
+#include <acl/acl_platform.h>
 #include "kernel_instrumenter.h"
 #include "device_elf_sections.h"
 #include "file_io.h"
@@ -612,13 +615,39 @@ bool HasSimtStartProbeInsertion(const std::string& tunerOutput)
            apiId == SIMT_START_INSTRUCTION_ID && stubTimes > 0;
 }
 
-bool CompileProbe(const fs::path& directory, const fs::path& compiler, bool simtStart)
+std::string ResolveProbeTarget(bool simtStart)
+{
+    const auto getDevice =
+        reinterpret_cast<aclrtGetDeviceFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtGetDevice));
+    const auto getInfo =
+        reinterpret_cast<aclrtGetDeviceInfoFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtGetDeviceInfo));
+    std::int32_t deviceId = -1;
+    std::int64_t arch = 0;
+    // Binary registration can precede aclrtSetDevice. Query device 0 without changing the application context.
+    if (!getDevice || getDevice(&deviceId) != ACL_SUCCESS || deviceId < 0) {
+        deviceId = 0;
+    }
+    if (!getInfo || getInfo(static_cast<std::uint32_t>(deviceId), ACL_DEV_ATTR_NPU_ARCH, &arch) != ACL_SUCCESS) {
+        ASCTOOL_WARNING("Cannot query probe architecture for device %d", deviceId);
+        return {};
+    }
+    const auto* profile = npucompute::FindArchitecture(arch);
+    const char* target = profile ? (simtStart ? profile->simtStartTarget : profile->kernelEndTarget) : nullptr;
+    if (!target) {
+        ASCTOOL_WARNING(
+            "No %s probe target for architecture %lld", simtStart ? "SIMT" : "kernel-end",
+            static_cast<long long>(arch));
+        return {};
+    }
+    return target;
+}
+
+bool CompileProbe(const fs::path& directory, const fs::path& compiler, const std::string& target)
 {
     return Run(
         // SIMT sampling requires a vector-only callback. A general NPU target also emits
         // a cube callback without async_invoke, which the tuner can silently bind instead.
-        {compiler.string(), "-std=c++17", "-x", "cce", "--cce-aicore-only",
-         simtStart ? "--cce-aicore-arch=dav-c310-vec" : "--npu-arch=dav-3510", "-O2", "-g", "-c",
+        {compiler.string(), "-std=c++17", "-x", "cce", "--cce-aicore-only", target, "-O2", "-g", "-c",
          (directory / PROBE_SOURCE_NAME).string(), "-o", (directory / PROBE_OBJECT_NAME).string()});
 }
 
@@ -672,16 +701,20 @@ struct TemporaryDirectory {
 bool PrepareProbe(const KernelEndTools& tools, fs::path& assets, bool simtStart)
 {
     static std::mutex mutex;
-    static TemporaryDirectory caches[2];
-    auto& cache = caches[simtStart ? 1 : 0];
+    static std::map<std::pair<std::string, bool>, TemporaryDirectory> caches;
+    const std::string target = ResolveProbeTarget(simtStart);
+    if (target.empty()) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(mutex);
+    auto& cache = caches[{target, simtStart}];
     if (cache.path.empty()) {
         char pattern[] = "/tmp/npu-compute-probe-XXXXXX";
         if (mkdtemp(pattern) == nullptr) {
             return false;
         }
         TemporaryDirectory temporary{pattern};
-        if (!WriteProbeFiles(temporary.path, simtStart) || !CompileProbe(temporary.path, tools.compiler, simtStart)) {
+        if (!WriteProbeFiles(temporary.path, simtStart) || !CompileProbe(temporary.path, tools.compiler, target)) {
             ASCTOOL_ERROR(
                 "[aclpti] probe_compile failed for the %s probe code=%u", simtStart ? "SIMT start" : "kernel-end",
                 NPU_COMPUTE_LOG_CODE_UNSPECIFIED);

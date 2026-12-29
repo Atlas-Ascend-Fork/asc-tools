@@ -860,15 +860,9 @@ INSTANTIATE_TEST_SUITE_P(
         "cleaner_960dt_failure", "unsupported_960pr", "none", "start_failure", "visible_devices"),
     [](const testing::TestParamInfo<std::string>& info) { return info.param; });
 
-class NpuComputeManagedReplay : public testing::TestWithParam<bool> {};
-
-TEST_P(NpuComputeManagedReplay, DrainsEachRoundAndMergesOnlySuccessfulPmu)
+static void PrepareManagedReplay(ManagedReplayProbe& probe)
 {
-    NPU_COMPUTE_ISOLATE_TEST();
     using namespace aclpti::initialization;
-    using namespace std::chrono_literals;
-    ManagedReplayProbe probe;
-    probe.failSecond = GetParam();
     g_managed_replay = &probe;
     ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtSynchronizeStream", &RealSynchronize), ACL_SUCCESS);
     g_current_device = 0;
@@ -883,6 +877,54 @@ TEST_P(NpuComputeManagedReplay, DrainsEachRoundAndMergesOnlySuccessfulPmu)
                 ++g_managed_replay->completionCalls;
             }),
         ACLPTI_SUCCESS);
+}
+
+TEST(NpuComputeManagedReplayEvents, Ascend960DtResolvesMemoryUbAfterSetConfig)
+{
+    NPU_COMPUTE_ISOLATE_TEST();
+    using namespace aclpti::initialization;
+    ManagedReplayProbe probe;
+    ASSERT_NO_FATAL_FAILURE(PrepareManagedReplay(probe));
+    const char* sections[] = {"MemoryUB"};
+    aclptiRangeProfilerSetConfigParams config{sections, std::size(sections), ACLPTI_BLOCK_RESULT_ALL};
+    config.cacheControl = ACLPTI_CACHE_CONTROL_NONE;
+    ASSERT_EQ(aclptiRangeProfilerSetConfig(&config), ACLPTI_SUCCESS);
+    // Only expose the target architecture once the application is ready to launch.
+    const auto getInfo = +[](uint32_t, aclrtDevAttr attr, int64_t* value) -> aclError {
+        if (attr != ACL_DEV_ATTR_NPU_ARCH || value == nullptr) {
+            return ACL_ERROR_INVALID_PARAM;
+        }
+        *value = 9201;
+        return ACL_SUCCESS;
+    };
+    ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtGetDeviceInfo", getInfo), ACL_SUCCESS);
+    ActivateProcessorSession();
+    EXPECT_EQ(
+        aclrtLaunchKernelWithHostArgs(
+            &g_function_tokens[0], 1, reinterpret_cast<aclrtStream>(0x1234), nullptr, nullptr, 0, nullptr, 0),
+        ACL_SUCCESS);
+    EXPECT_EQ(ShutdownProcessorSession(aclpti::profiling::ApplicationEndReason::ProcessExit), ACLPTI_SUCCESS);
+    g_managed_replay = nullptr;
+    ASSERT_EQ(g_configs.size(), 1U);
+    EXPECT_EQ(g_configs.front().pmuEvents, ExpectedPmus({0x422, 0x423, 0x57E, 0x57F, 0x582, 0x583, 0x58C, 0x58D}));
+    ASSERT_TRUE(probe.result.taskPmuData.aic);
+    const auto& values = probe.result.taskPmuData.aic->values;
+    EXPECT_EQ(values.count(0x571), 0U);
+    EXPECT_EQ(values.count(0x57F), 1U);
+    EXPECT_EQ(values.count(0x58C), 1U);
+    EXPECT_EQ(values.count(0x58D), 1U);
+}
+
+class NpuComputeManagedReplay : public testing::TestWithParam<bool> {};
+
+TEST_P(NpuComputeManagedReplay, DrainsEachRoundAndMergesOnlySuccessfulPmu)
+{
+    NPU_COMPUTE_ISOLATE_TEST();
+    using namespace aclpti::initialization;
+    using namespace std::chrono_literals;
+    ManagedReplayProbe probe;
+    probe.failSecond = GetParam();
+    ASSERT_NO_FATAL_FAILURE(PrepareManagedReplay(probe));
     const char* sections[] = {"PipeUtilization", "ResourceConflictRatio"};
     aclptiRangeProfilerSetConfigParams config{sections, std::size(sections), ACLPTI_BLOCK_RESULT_ALL};
     config.cacheControl = ACLPTI_CACHE_CONTROL_NONE;

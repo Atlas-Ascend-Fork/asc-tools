@@ -195,6 +195,7 @@ aclptiResult DataProcessor::ReceiveFixedRecords(const MsprofRawData& raw, size_t
         record.size = recordSize;
         record.recordIndex = replay.nextRecordIndex;
         record.events = replay.info.pmuEventIds;
+        record.architecture = replay.info.architecture;
         if (memcpy_s(record.bytes.data(), record.bytes.size(), raw.chunk + offset, recordSize) != EOK) {
             return ACLPTI_ERROR_INVALID_RAW_DATA;
         }

@@ -168,8 +168,8 @@ void WriteOpPerformance(
     const auto metrics = BuildSummaryMetrics(result, config, metadata);
     const Metric read = Sum(memory["aic_main_mem_read_bw(GB/s)"].value, memory["aiv_main_mem_read_bw(GB/s)"].value);
     const Metric write = Sum(memory["aic_main_mem_write_bw(GB/s)"].value, memory["aiv_main_mem_write_bw(GB/s)"].value);
-    constexpr double kTheoreticalGmBandwidthGbps = 1600.0;
-    const Metric usage = read && write ? Metric((*read + *write) / kTheoreticalGmBandwidthGbps) : std::nullopt;
+    const auto* product = SummaryProduct(metadata, config);
+    const Metric usage = product && read && write ? Metric((*read + *write) / product->gmGbps) : std::nullopt;
     constexpr int kTheoreticalFlopsDecimalPlaces = 2;
     output.Field("aic_flops_theoretical", metrics.aicFlopsTheoretical, false, kTheoreticalFlopsDecimalPlaces);
     output.Field("aiv_flops_theoretical", metrics.aivFlopsTheoretical, false, kTheoreticalFlopsDecimalPlaces);
@@ -178,8 +178,7 @@ void WriteOpPerformance(
     output.Field("aicore_parallel_utilization", metrics.parallelUtilization);
     output.Field("aicore_parallel_balance", metrics.parallelBalance);
     output.Field(
-        "aicore_gm_bw_theoretical(GB/s)", selected("Memory") ? Metric(kTheoreticalGmBandwidthGbps) : std::nullopt,
-        true);
+        "aicore_gm_bw_theoretical(GB/s)", selected("Memory") && product ? Metric(product->gmGbps) : std::nullopt, true);
     output.Field("aicore_gm_read_bw(GB/s)", read);
     output.Field("aicore_gm_write_bw(GB/s)", write);
     output.Field("aicore_gm_bw_usage_rate", usage);
@@ -187,14 +186,8 @@ void WriteOpPerformance(
 
 double RooflineClock(const KernelMetadata& metadata, const ReportConfig& config, bool aic)
 {
-    constexpr double kFallbackFrequencyMhz = 1650.0;
-    const auto frequency = SummaryEffectiveFrequency(metadata, config, aic);
-    if (frequency) {
-        return *frequency;
-    }
-    ASCTOOL_DEBUG(
-        "[npu-compute] Roofline %s frequency source=fallback valueMHz=%f", aic ? "AIC" : "AIV", kFallbackFrequencyMhz);
-    return kFallbackFrequencyMhz;
+    const auto measured = SummaryEffectiveFrequency(metadata, config, aic);
+    return measured.value_or(aic ? config.aicFrequencyMhz : config.aivFrequencyMhz);
 }
 
 using RooflineWork = std::map<std::pair<aclptiRooflineChannel, uint32_t>, double>;
@@ -222,20 +215,16 @@ RooflineWork MergeRooflineWork(const aclptiRooflineData* data, bool& complete)
 
 SummaryFields RooflinePoint(
     aclptiRooflineChannel channel, std::optional<uint32_t> bitWidth, double operations, Metric bytes,
-    const KernelMetadata& metadata, double frequencyMhz, Metric taskDuration)
+    const KernelMetadata& metadata, double frequencyMhz, Metric taskDuration, const ProductProfile* product)
 {
     constexpr double kHzPerMhz = 1000000.0;
-    constexpr double kVectorB8OperationsPerCycle = 256.0 * 2.0;
-    constexpr double kCubeB8OperationsPerCycle = 8192.0 * 2.0;
-    constexpr double kSimdAndCubeBandwidthGbps = 1600.0;
-    constexpr double kSimtBandwidthGbps = 800.0;
     const bool cube = channel == aclptiRooflineChannel::Cube;
-    const double bandwidthGbps =
-        channel == aclptiRooflineChannel::Simt ? kSimtBandwidthGbps : kSimdAndCubeBandwidthGbps;
+    const Metric bandwidthGbps =
+        product ? Metric(channel == aclptiRooflineChannel::Simt ? product->simtGbps : product->gmGbps) : std::nullopt;
     const auto cores = cube ? metadata.hardware.cubeCoreCount : metadata.hardware.vectorCoreCount;
-    const Metric peak = cores && *cores > 0 && bitWidth ?
+    const Metric peak = product && frequencyMhz > 0 && cores && *cores > 0 && bitWidth ?
                             Metric(
-                                *cores * (cube ? kCubeB8OperationsPerCycle : kVectorB8OperationsPerCycle) *
+                                *cores * (cube ? product->cubeOpsPerCycle : product->vectorOpsPerCycle) * 2.0 *
                                 kBitsPerByte / *bitWidth * frequencyMhz * kHzPerMhz) :
                             std::nullopt;
     return {
@@ -302,7 +291,8 @@ bool Roofline(
         } else {
             continue;
         }
-        const auto fields = RooflinePoint(channel, bw, operations, bytes, metadata, clock, taskDuration);
+        const auto fields = RooflinePoint(
+            channel, bw, operations, bytes, metadata, clock, taskDuration, SummaryProduct(metadata, config));
         for (const auto& entry : fields) {
             const auto& value = entry.second;
             complete = complete && value.value && std::isfinite(*value.value);

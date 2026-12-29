@@ -54,6 +54,7 @@ static int RunSuiteMain()
     CHECK(::mkdtemp(directory) != nullptr);
     npucompute::test::ReportFileConfig config;
     config.outputDirectory = directory;
+    config.socName = "Ascend950PR_9599"; // The GM usage assertion below requires the 1600 GB/s product peak.
     config.frequencyMhz = 1000;
     config.aicFrequencyMhz = 1000;
     config.aivFrequencyMhz = 1000;
@@ -451,6 +452,9 @@ TEST(NpuComputePmuReportWriter, BlockCsvRetainsIdentityAndIgnoresTaskCounters)
     EXPECT_EQ(values.at(1), "vector3");
     EXPECT_EQ(values.at(aic), "NA");
     EXPECT_EQ(values.at(aiv), "3000");
+    const auto time = std::find(header.begin(), header.end(), "aiv_time(us)");
+    ASSERT_NE(time, header.end());
+    EXPECT_EQ(values.at(std::distance(header.begin(), time)), "NA");
 
     result.pmuLogs.clear();
     sink.text.clear();

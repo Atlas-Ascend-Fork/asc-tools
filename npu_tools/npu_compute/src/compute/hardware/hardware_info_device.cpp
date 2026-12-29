@@ -7,6 +7,7 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#include "common/hardware_profile.h"
 #include "hardware/hardware_info_device.h"
 
 #include <acl/acl_rt.h>
@@ -21,7 +22,25 @@ namespace npucompute {
 namespace {
 constexpr std::uint32_t DECIMAL_RADIX = 10;
 
-constexpr std::uint32_t AI_CORE_FREQUENCY_FALLBACK_MHZ = 1650;
+std::uint32_t ArchFallbackFrequencyMhz(HardwareDeviceApi& api, int32_t deviceId)
+{
+    std::int64_t arch = 0;
+    if (!api.GetDeviceAttribute(deviceId, ACL_DEV_ATTR_NPU_ARCH, &arch)) {
+        return 0;
+    }
+
+    std::string soc;
+    if (api.GetSocName(&soc)) {
+        const auto frequency = FindSocFrequencyMhz(soc, arch);
+        if (frequency != 0) {
+            return frequency;
+        }
+    }
+
+    const auto* profile = FindArchitecture(arch);
+    return profile ? profile->fallbackMhz : 0;
+}
+
 constexpr double BYTES_PER_MB = 1024.0 * 1024.0;
 
 void Diagnose(const DiagnosticSink* diagnostics, const std::string& message)
@@ -240,15 +259,25 @@ bool CollectAiCoreFrequencies(
         return false;
     }
 
-    *aiCubeFrequencyMhz = AI_CORE_FREQUENCY_FALLBACK_MHZ;
-    *aiVectorFrequencyMhz = AI_CORE_FREQUENCY_FALLBACK_MHZ;
-    if (api.GetAiCoreFrequencies(deviceId, aiCubeFrequencyMhz, aiVectorFrequencyMhz)) {
+    *aiCubeFrequencyMhz = 0;
+    *aiVectorFrequencyMhz = 0;
+    if (api.GetAiCoreFrequencies(deviceId, aiCubeFrequencyMhz, aiVectorFrequencyMhz) && *aiCubeFrequencyMhz &&
+        *aiVectorFrequencyMhz) {
         return true;
     }
-    *aiCubeFrequencyMhz = AI_CORE_FREQUENCY_FALLBACK_MHZ;
-    *aiVectorFrequencyMhz = AI_CORE_FREQUENCY_FALLBACK_MHZ;
-    Diagnose(
-        diagnostics, "GetAiCoreFrequencies failed for device " + std::to_string(deviceId) + "; use 1650 MHz fallback");
+    const auto fallback = ArchFallbackFrequencyMhz(api, deviceId);
+    const auto fillMissing = [fallback, diagnostics, deviceId](std::uint32_t& value, const char* core) {
+        if (value != 0) {
+            return;
+        }
+        value = fallback;
+        Diagnose(
+            diagnostics,
+            "GetAiCoreFrequencies failed for device " + std::to_string(deviceId) + " " + core +
+                (fallback ? "; use " + std::to_string(fallback) + " MHz fallback" : "; frequency unavailable"));
+    };
+    fillMissing(*aiCubeFrequencyMhz, "AIC");
+    fillMissing(*aiVectorFrequencyMhz, "AIV");
     return false;
 }
 

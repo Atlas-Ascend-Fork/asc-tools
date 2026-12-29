@@ -1130,3 +1130,81 @@ TEST(NpuComputePmuCsvWriter, IcacheMissRateUsesAccessCountAsDenominator)
         }
     }
 }
+
+static void ExpectPmuField(
+    const npucompute::PmuMetricRow& row, const char* section, const char* name, const char* expected,
+    npucompute::PmuDataLevel level = npucompute::PmuDataLevel::Task)
+{
+    const auto header = npucompute::PmuMetricBuilder::Header(section, level);
+    ASSERT_EQ(row.size(), header.size());
+    const auto it = std::find(header.begin(), header.end(), name);
+    ASSERT_NE(it, header.end()) << name;
+    EXPECT_EQ(row[std::distance(header.begin(), it)].text, expected) << name;
+}
+
+TEST(NpuComputePmuCsvWriter, Ascend960DtMemoryUbResolvesPhysicalCountersExactlyOnce)
+{
+    using namespace npucompute;
+    ReportConfig config;
+    config.architecture = 9201;
+    config.socName = "Ascend960DT";
+    // 0x57F is the A6 UB write count, not the A5 LDG miss count. GM writes use (32 - 2 - 6) * 128 bytes.
+    aclptiTaskPmuData task;
+    task.aiv.emplace();
+    task.aiv->values = {{0x422, 32}, {0x57E, 8}, {0x57F, 3}, {0x58C, 2}, {0x58D, 6}};
+    const auto check = [](const PmuMetricRow& row, PmuDataLevel level) {
+        ExpectPmuField(row, "MemoryUB", "aiv_ub_read_bw_vector(GB/s)", "1.907349", level);
+        ExpectPmuField(row, "MemoryUB", "aiv_ub_write_bw_vector(GB/s)", "0.715256", level);
+        ExpectPmuField(row, "MemoryUB", "aiv_ub_write_bw_gm(GB/s)", "2.861023", level);
+        ExpectPmuField(row, "MemoryUB", "aiv_ub_read_bw_gm(GB/s)", "NA", level);
+    };
+    check(PmuMetricBuilder::BuildTask("MemoryUB", task, config, 1.0), PmuDataLevel::Task);
+    const aclptiBlockKey key{0, 0, ACLPTI_CORE_TYPE_AIV, 0};
+    aclptiPmuDataRow block{};
+    block.coreType = key.coreType;
+    block.values = task.aiv->values;
+    check(PmuMetricBuilder::BuildBlock("MemoryUB", key, block, config, 1.0), PmuDataLevel::Block);
+    auto& core = block.coreData.emplace_back();
+    core.coreType = key.coreType;
+    core.values.swap(block.values);
+    check(PmuMetricBuilder::BuildBlock("MemoryUB", key, block, config, 1.0), PmuDataLevel::Block);
+    task.aiv->values.erase(0x58C);
+    ExpectPmuField(
+        PmuMetricBuilder::BuildTask("MemoryUB", task, config, 1.0), "MemoryUB", "aiv_ub_write_bw_gm(GB/s)", "NA");
+}
+
+TEST(NpuComputePmuCsvWriter, Ascend960DtKeepsCoreSpecificEventSupport)
+{
+    using namespace npucompute;
+    ReportConfig config;
+    config.architecture = 9201;
+    aclptiTaskPmuData task;
+    task.aic = aclptiTaskPmuCoreData{100, false, {{0x308, 5}, {0x00F, 20}}};
+    task.aiv = aclptiTaskPmuCoreData{
+        100,
+        false,
+        {{0x00F, 10},
+         {0x54D, 30},
+         {0x563, 20},
+         {0x56D, 1},
+         {0x56E, 2},
+         {0x56F, 3},
+         {0x570, 4},
+         {0x502, 5},
+         {0x52B, 15},
+         {0x504, 4},
+         {0x5C9, 4},
+         {0x5CA, 8},
+         {0x5CB, 20}}};
+    const auto arithmetic = PmuMetricBuilder::BuildTask("ArithmeticUtilization", task, config);
+    ExpectPmuField(arithmetic, "ArithmeticUtilization", "aiv_simd_vf_ipc", "3.000000");
+    ExpectPmuField(arithmetic, "ArithmeticUtilization", "aiv_simt_vf_ipc", "2.000000");
+    const auto conflicts = PmuMetricBuilder::BuildTask("ResourceConflictRatio", task, config);
+    ExpectPmuField(conflicts, "ResourceConflictRatio", "aiv_vec_sfu_cflt_ratio", "0.100000");
+    ExpectPmuField(conflicts, "ResourceConflictRatio", "aiv_vec_stu_cflt_ratio", "0.200000");
+    ExpectPmuField(conflicts, "ResourceConflictRatio", "aiv_vec_ldu_cflt_ratio", "0.300000");
+    ExpectPmuField(conflicts, "ResourceConflictRatio", "aic_mte3_wait_ratio", "NA");
+    ExpectPmuField(conflicts, "ResourceConflictRatio", "aiv_mte3_wait_ratio", "0.100000");
+    ExpectPmuField(
+        PmuMetricBuilder::BuildTask("MemoryL0", task, config, 1.0), "MemoryL0", "aic_l0c_write_bw_cube(GB/s)", "NA");
+}

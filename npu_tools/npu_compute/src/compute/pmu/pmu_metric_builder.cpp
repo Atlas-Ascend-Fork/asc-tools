@@ -7,6 +7,7 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#include "common/hardware_profile.h"
 #include "pmu/pmu_metric_builder.h"
 
 #include "acl_pti/data/data_types.h"
@@ -44,17 +45,6 @@ constexpr double MEMORY_EVENT_UNIT_BYTES = 128.0;
 constexpr double L1_READ_BYTES_PER_EVENT = 256.0;
 constexpr double UB_TRANSFER_BYTES_PER_EVENT = 256.0;
 
-struct BandwidthLimits {
-    double gmToL1;
-    double l0cToL1;
-    double l0cToGm;
-    double gmToUb;
-    double ubToGm;
-};
-// Per-channel peak bandwidth in GB/s for the existing SoC selection.
-constexpr BandwidthLimits SOC_959_BANDWIDTH_GBPS{177.57, 412.15, 142.05, 177.96, 143.74};
-constexpr BandwidthLimits DEFAULT_BANDWIDTH_GBPS{162.77, 377.80, 130.21, 163.13, 131.76};
-
 constexpr double BYTES_PER_KB = 1024.0;
 constexpr double A5_TASK_SCHEDULER_FREQUENCY_KHZ = 1000000.0;
 // Block-level rows start with block_id and sub_block_id; task-level rows omit both.
@@ -65,12 +55,14 @@ struct TypeMetrics {
     double totalCycles = 0.0;
     bool overflow = false;
     std::map<uint32_t, double> values;
+    std::int64_t architecture = 0;
 
     double Cycles() const { return totalCycles; }
 
     Metric Value(uint32_t eventId) const
     {
-        const auto value = values.find(eventId);
+        // Rows are keyed by the physical ID sent to Msprof. Translate logical keys only here.
+        const auto value = values.find(pmu::ResolvePmuEventId(architecture, eventId));
         if (value == values.end()) {
             return std::nullopt;
         }
@@ -250,11 +242,13 @@ void AddCore(TypeMetrics& metrics, const aclptiPmuDataRow::CoreData& core)
     }
 }
 
-RowMetrics MakeRowMetrics(aclptiBlockKey key, const aclptiPmuDataRow& row)
+RowMetrics MakeRowMetrics(aclptiBlockKey key, const aclptiPmuDataRow& row, const ReportConfig& config)
 {
     RowMetrics metrics;
     metrics.key = key;
     if (!row.coreData.empty()) {
+        metrics.aic.architecture = config.architecture;
+        metrics.aiv.architecture = config.architecture;
         for (const auto& core : row.coreData) {
             if (core.coreType == key.coreType) {
                 AddCore(key.coreType == ACLPTI_CORE_TYPE_AIC ? metrics.aic : metrics.aiv, core);
@@ -264,7 +258,7 @@ RowMetrics MakeRowMetrics(aclptiBlockKey key, const aclptiPmuDataRow& row)
     }
 
     (row.coreType == ACLPTI_CORE_TYPE_AIC ? metrics.aic : metrics.aiv) =
-        TypeMetrics{true, row.totalCycles, row.overflow, row.values};
+        TypeMetrics{true, row.totalCycles, row.overflow, row.values, config.architecture};
     return metrics;
 }
 
@@ -479,8 +473,11 @@ double AivFrequencyMhz(const ReportConfig& config)
 
 double MaxBandwidth(std::string_view soc, std::string_view kind)
 {
-    const bool is959 = soc.find("959") != std::string_view::npos || soc.find("95A") != std::string_view::npos;
-    const BandwidthLimits& limits = is959 ? SOC_959_BANDWIDTH_GBPS : DEFAULT_BANDWIDTH_GBPS;
+    const auto* product = FindProduct(soc);
+    if (!product) {
+        return 0.0; // UsageRate treats a missing denominator as unavailable.
+    }
+    const auto& limits = product->channels;
     if (kind == "GM_TO_L1") {
         return limits.gmToL1;
     }
@@ -858,7 +855,16 @@ CsvRow MemoryL0Row(const RowMetrics& row, const ReportConfig& config, Metric ope
                                             "aic_l0c_read_bw_cube(GB/s)", "aic_l0c_write_bw_cube(GB/s)"};
     std::size_t index = 0;
     for (const auto& [event, bytes] : std::initializer_list<std::pair<uint32_t, double>>{
-             {0x304U, 64.0}, {0x703U, 256.0}, {0x306U, 256.0}, {0x705U, 256.0}, {0x30aU, 1024.0}, {0x308U, 1024.0}}) {
+             {pmu::L0A_READ_EVENT, 64.0},
+             {pmu::L0A_WRITE_EVENT, 256.0},
+             {pmu::L0B_READ_EVENT, 256.0},
+             {pmu::L0B_WRITE_EVENT, 256.0},
+             {pmu::L0C_READ_EVENT, 1024.0},
+             {pmu::L0C_WRITE_EVENT, 1024.0}}) {
+        if (event == pmu::L0C_WRITE_EVENT && pmu::IsA6Architecture(config.architecture)) {
+            SetMetric(fields, names[index++], std::nullopt, MissingReason::EventMissing);
+            continue;
+        }
         SetMetric(
             fields, names[index++], EventBandwidth(row.aic, event, bytes, aicFrequencyMhz, operationDurationUs),
             EventBandwidthReason(row.aic, {event}, aicFrequencyMhz, operationDurationUs));
@@ -1173,25 +1179,30 @@ CsvRow ResourceConflictRow(const RowMetrics& row, const ReportConfig& config)
 {
     CsvFields fields = CommonFields(row, config);
     for (const auto& [name, event] : std::initializer_list<std::pair<const char*, uint32_t>>{
-             {"aic_cube_wait_ratio", 11},
-             {"aic_mte1_wait_ratio", 13},
-             {"aic_mte2_wait_ratio", 14},
-             {"aic_mte3_wait_ratio", 15}}) {
+             {"aic_cube_wait_ratio", pmu::AIC_CUBE_WAIT_EVENT},
+             {"aic_mte1_wait_ratio", pmu::MTE1_WAIT_EVENT},
+             {"aic_mte2_wait_ratio", pmu::MTE2_WAIT_EVENT},
+             {"aic_mte3_wait_ratio", pmu::MTE3_WAIT_EVENT}}) {
+        if (event == pmu::MTE3_WAIT_EVENT && pmu::IsA6Architecture(config.architecture)) {
+            SetMetric(fields, name, std::nullopt, MissingReason::EventMissing);
+            continue;
+        }
         SetMetric(fields, name, ValueRatio(row.aic, event), RatioReason(row.aic, {event}));
     }
     for (const auto& [name, event] : std::initializer_list<std::pair<const char*, uint32_t>>{
-             {"aiv_vec_stu_cflt_ratio", 1366},
-             {"aiv_vec_ldu_cflt_ratio", 1344},
-             {"aiv_vec_wait_ratio", 12},
-             {"aiv_mte2_wait_ratio", 14},
-             {"aiv_mte3_wait_ratio", 15}}) {
+             {"aiv_vec_stu_cflt_ratio", pmu::STU_UB_CONFLICT_EVENT},
+             {"aiv_vec_ldu_cflt_ratio", pmu::LDU_UB_CONFLICT_EVENT},
+             {"aiv_vec_wait_ratio", pmu::AIV_VEC_WAIT_EVENT},
+             {"aiv_mte2_wait_ratio", pmu::MTE2_WAIT_EVENT},
+             {"aiv_mte3_wait_ratio", pmu::MTE3_WAIT_EVENT}}) {
         SetMetric(fields, name, ValueRatio(row.aiv, event), RatioReason(row.aiv, {event}));
     }
-    // Ascend950 SFU conflicts combine four counters before normalization.
-    const auto sfu = SumEvents(row.aiv, {1376, 1377, 1378, 1379});
+    const std::initializer_list<uint32_t> sfuEvents = {
+        pmu::SFU_RW_CONFLICT_EVENT, pmu::SFU_RR_CONFLICT_EVENT, pmu::SFU_WW_CONFLICT_EVENT, pmu::SFU_RMW_EVENT};
+    const auto sfu = SumEvents(row.aiv, sfuEvents);
     SetMetric(
         fields, "aiv_vec_sfu_cflt_ratio", sfu.has_value() ? Ratio(*sfu, row.aiv.Cycles()) : std::nullopt,
-        RatioReason(row.aiv, {1376, 1377, 1378, 1379}));
+        RatioReason(row.aiv, sfuEvents));
     return BuildRow(ResourceConflictHeader(), fields);
 }
 
@@ -1243,7 +1254,7 @@ PmuMetricRow PmuMetricBuilder::BuildBlock(
     std::optional<double> duration)
 {
     const auto* writer = FindWriter(section);
-    return writer == nullptr ? PmuMetricRow{} : writer->row(MakeRowMetrics(key, row), config, duration);
+    return writer == nullptr ? PmuMetricRow{} : writer->row(MakeRowMetrics(key, row, config), config, duration);
 }
 
 PmuMetricRow PmuMetricBuilder::BuildTask(
@@ -1261,9 +1272,11 @@ PmuMetricRow PmuMetricBuilder::BuildTask(
     }
     // Reuse the Section writer with both Task sides and no Block identity.
     RowMetrics metrics;
-    const auto assignCoreMetrics = [](TypeMetrics& coreMetrics, const std::optional<aclptiTaskPmuCoreData>& coreData) {
+    const auto assignCoreMetrics = [&config](
+                                       TypeMetrics& coreMetrics, const std::optional<aclptiTaskPmuCoreData>& coreData) {
         if (coreData) {
-            coreMetrics = TypeMetrics{true, coreData->totalCycles, coreData->overflow, coreData->values};
+            coreMetrics =
+                TypeMetrics{true, coreData->totalCycles, coreData->overflow, coreData->values, config.architecture};
         }
     };
     assignCoreMetrics(metrics.aic, taskPmuData.aic);

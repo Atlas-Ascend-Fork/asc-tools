@@ -328,8 +328,10 @@ bool Decoder::Decode(
         return true;
     } else if (rawType == kTaskLog) {
         data::TaskLog32 task{};
+        const auto architecture = deviceArchitectures_.find(raw.deviceId);
+        const std::int64_t layout = architecture == deviceArchitectures_.end() ? 0 : architecture->second;
         // Borrow the byte representation for synchronous decoding only; no aligned struct cast.
-        if (data::DecodeTaskLog(reinterpret_cast<const std::byte*>(bytes), size, task) != ACLPTI_SUCCESS) {
+        if (data::DecodeTaskLog(reinterpret_cast<const std::byte*>(bytes), size, task, layout) != ACLPTI_SUCCESS) {
             return Fail("Invalid task log magic");
         }
         if (!task.IsTaskStart() && !task.IsTaskEnd() && !task.IsBlock()) {

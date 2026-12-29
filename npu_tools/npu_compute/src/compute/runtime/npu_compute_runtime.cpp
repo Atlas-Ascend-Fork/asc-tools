@@ -26,6 +26,7 @@
 #include "pm_sampling/pm_sampling_sqlite_writer.h"
 #include "pm_sampling/pm_sampling_artifacts.h"
 
+#include <acl/acl_platform.h>
 #include <boost/filesystem.hpp>
 #include <boost/system/error_code.hpp>
 
@@ -66,7 +67,6 @@ constexpr std::array<aclptiCallbackId, 9> HARDWARE_INFO_TRIGGER_CALLBACK_IDS = {
     ACLPTI_RUNTIME_CBID_aclrtBinaryUnLoad,
     ACLPTI_RUNTIME_CBID_aclrtGetFuncBySymbol,
 };
-constexpr double A5_FALLBACK_FREQUENCY_MHZ = 1650.0;
 constexpr int REPORT_SEQUENCE_WIDTH = 4;
 constexpr double HZ_PER_MHZ = 1000000.0;
 
@@ -499,6 +499,12 @@ void LoadCsvDeviceInfo(ReportConfig* config, int32_t deviceId)
             static_cast<int>(message.size()), message.data());
     };
 
+    std::int64_t architecture = 0;
+    if (api.GetDeviceAttribute(deviceId, ACL_DEV_ATTR_NPU_ARCH, &architecture)) {
+        config->architecture = architecture;
+    } else {
+        ASCTOOL_WARNING("[npu-compute] Cannot query PMU architecture for device %d", deviceId);
+    }
     std::string detectedSoc;
     if (api.GetSocName(&detectedSoc) && !detectedSoc.empty()) {
         config->socName = std::move(detectedSoc);
@@ -506,17 +512,12 @@ void LoadCsvDeviceInfo(ReportConfig* config, int32_t deviceId)
     std::uint32_t aiCubeFrequencyMhz = 0;
     std::uint32_t aiVectorFrequencyMhz = 0;
     CollectAiCoreFrequencies(api, &aiCubeFrequencyMhz, &aiVectorFrequencyMhz, &diagnostics, deviceId);
-    if (aiCubeFrequencyMhz != 0) {
-        config->aicFrequencyMhz = static_cast<double>(aiCubeFrequencyMhz);
-    }
-    if (aiVectorFrequencyMhz != 0) {
-        config->aivFrequencyMhz = static_cast<double>(aiVectorFrequencyMhz);
-    }
+    config->aicFrequencyMhz = aiCubeFrequencyMhz;
+    config->aivFrequencyMhz = aiVectorFrequencyMhz;
     ASCTOOL_DEBUG(
-        "[npu-compute] "
-        "CSV hardware config: source=DeviceApi socName=%s fallbackFrequency=%f MHz aicFrequency=%f MHz "
-        "aivFrequency=%f MHz",
-        config->socName.c_str(), config->frequencyMhz, config->aicFrequencyMhz, config->aivFrequencyMhz);
+        "[npu-compute] CSV hardware config: device=%d arch=%lld socName=%s aicFrequency=%f MHz aivFrequency=%f MHz",
+        deviceId, static_cast<long long>(config->architecture), config->socName.c_str(), config->aicFrequencyMhz,
+        config->aivFrequencyMhz);
 }
 
 bool ValidPmuRows(const aclptiProfilingDataResult& result)
@@ -845,10 +846,8 @@ bool NpuComputeRuntime::ConfigureReports(const RuntimeConfig& config)
             error.c_str(), NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
         return false;
     }
-    csv_device_info_loaded_ = false;
-    csv_config_.frequencyMhz = A5_FALLBACK_FREQUENCY_MHZ;
-    csv_config_.aicFrequencyMhz = 0.0;
-    csv_config_.aivFrequencyMhz = 0.0;
+    csv_device_id_ = -1;
+    csv_config_ = {};
     pm_sampling_enabled_ = section_config_.Params()->collectPcSampling;
     pipeline_enabled_ = section_config_.PipelineEnabled();
     return true;
@@ -1332,16 +1331,16 @@ void NpuComputeRuntime::CaptureReportEnvironment()
     int32_t device = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (csv_device_info_loaded_) {
-            return;
-        }
         using GetDevice = aclError (*)(int32_t*);
         const auto getDevice = reinterpret_cast<GetDevice>(::dlsym(RTLD_DEFAULT, "aclrtGetDevice"));
-        device = -1;
-        if (getDevice != nullptr) {
-            (void)getDevice(&device);
+        if (getDevice == nullptr || getDevice(&device) != ACL_SUCCESS) {
+            device = -1;
+        }
+        if (device >= 0 && device == csv_device_id_ && csv_config_.architecture != 0) {
+            return;
         }
         const auto reportDevice = device >= 0 ? device : 0;
+        csv_config_ = {};
         LoadCsvDeviceInfo(&csv_config_, reportDevice);
         report_metadata_ = CollectReportMetadata(reportDevice);
         int32_t logicDeviceId = -1;
@@ -1352,7 +1351,7 @@ void NpuComputeRuntime::CaptureReportEnvironment()
             DynamicHardwareDeviceApi api(false);
             (void)api.GetSyscntFrequencyHz(logicDeviceId, &csv_config_.syscntFrequencyHz);
         }
-        csv_device_info_loaded_ = true;
+        csv_device_id_ = device;
     }
     // A launch callback runs on the application's thread: never change its device or context.
     hardware_info_collector_.CollectOnKernelLaunch(device >= 0 ? device : 0);

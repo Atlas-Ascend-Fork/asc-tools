@@ -224,13 +224,18 @@ void DataProcessor::Process(DataItem& item)
     auto& replay = replays_.at(item.replayId);
     if (const auto* raw = std::get_if<RawRecord>(&item.payload)) {
         AllocationFailure("NPU_COMPUTE_TEST_DECODE_OOM");
-        auto decoded = DecodeRawRecord(raw->bytes.data(), raw->size, raw->recordIndex, raw->events);
+        auto decoded = DecodeRawRecord(raw->bytes.data(), raw->size, raw->recordIndex, raw->events, raw->architecture);
         LogDecodedRecord(item.replayId, raw->recordIndex, decoded);
         if (!decoded.Ok()) {
             ++replay.stats.failedRecordCount;
             return;
         }
-        AddDecodedRecord(item.replayId, decoded.Value());
+        std::vector<DecodedRecord> expanded;
+        expanded.reserve(kExpandedRecordReserve);
+        ExpandDecodedRecord(decoded.Value(), expanded);
+        for (const auto& one : expanded) {
+            AddDecodedRecord(item.replayId, one);
+        }
     } else if (auto* biu = std::get_if<BiuChunk>(&item.payload)) {
         AllocationFailure("NPU_COMPUTE_TEST_OPAQUE_AGGREGATE_OOM");
         replay.pipelineData[biu->key].push_back({std::move(biu->bytes), biu->discontinuity});

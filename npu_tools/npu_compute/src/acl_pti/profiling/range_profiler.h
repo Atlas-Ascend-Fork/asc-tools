@@ -77,7 +77,7 @@ private:
         const SourceCounterSynchronize& synchronizeSourceCounter) const;
 
     /// Expands the logical collection request into deterministic PMU and instruction rounds.
-    std::vector<ReplayRound> BuildReplayRounds() const;
+    std::vector<ReplayRound> BuildReplayRounds(std::int64_t architecture) const;
 
     /// Builds the Msprof and data-module configuration owned by one replay round.
     void ConfigureProfilingRound(
@@ -120,6 +120,7 @@ private:
         aclrtFuncHandle function, bool pcSampling, bool pipeline, bool samplingInstrumented);
 
     aclptiCacheControl cacheControl_ = ACLPTI_CACHE_CONTROL_NONE;
+    // Logical section keys. Never replace these with the physical IDs of a particular device.
     std::vector<uint32_t> pmuEvents_;
     aclptiBlockResultMode blockResult_ = ACLPTI_BLOCK_RESULT_DISABLED;
     bool collectSourceCounter_ = false;

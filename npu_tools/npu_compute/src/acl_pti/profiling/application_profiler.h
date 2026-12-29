@@ -55,6 +55,7 @@ struct ApplicationRawRecord {
     size_t offset = 0;
     bool isLastChunk = false;
     bool interceptedAicoreTimestamp = false;
+    std::int64_t architecture = 0;
     std::vector<uint8_t> bytes;
     std::vector<data::DecodedRecord> decoded;
     uint64_t decodeErrors = 0;

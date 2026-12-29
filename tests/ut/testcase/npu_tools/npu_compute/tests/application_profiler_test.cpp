@@ -9,10 +9,12 @@
  */
 #include "acl_pti/profiling/application_profiler.h"
 #include "acl_pti/data/data_types.h"
+#include "injection/injection_hook.h"
 #include "profiling/prof_api.h"
 #include <acl/acl_rt.h>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <atomic>
 #include <condition_variable>
@@ -39,6 +41,7 @@ int32_t startStatus = 0;
 int32_t stopStatus = 0;
 bool callbackDuringStart = false;
 int32_t uploaderStatus = 0;
+std::int64_t g_applicationArchitecture = 0;
 
 aclError DeviceCall(int32_t) { return ACL_SUCCESS; }
 
@@ -795,6 +798,21 @@ extern "C" aclError aclrtApiInjectionGetFunc(const char* name, aclrtApiFunc* ori
     };
     *original = reinterpret_cast<aclrtApiFunc>(reinterpret_cast<void*>(convert));
     return ACL_SUCCESS;
+}
+
+extern "C" void* acltoolGetOriginalRuntimeApi(aclrtApiId id)
+{
+    if (id != ACL_RT_API_aclrtGetDeviceInfo) {
+        return nullptr;
+    }
+    const aclrtGetDeviceInfoFunc getInfo = +[](uint32_t, aclrtDevAttr attr, int64_t* value) -> aclError {
+        if (attr != ACL_DEV_ATTR_NPU_ARCH || value == nullptr) {
+            return ACL_ERROR_INVALID_PARAM;
+        }
+        *value = g_applicationArchitecture;
+        return ACL_SUCCESS;
+    };
+    return reinterpret_cast<void*>(getInfo);
 }
 
 extern "C" int32_t acltoolUploaderInit(MsprofRawDataCallback uploader)

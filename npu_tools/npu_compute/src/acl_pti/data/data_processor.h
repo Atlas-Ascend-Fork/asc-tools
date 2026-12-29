@@ -45,12 +45,13 @@ private:
     struct RawRecord {
         // GCC 7 evaluates variant's constructor traits before the enclosing class is complete.
         // Use a constructor instead of default member initializers for this nested alternative.
-        RawRecord() : bytes{}, size(0), recordIndex(0), events{} {}
+        RawRecord() : bytes{}, size(0), recordIndex(0), events{}, architecture(0) {}
 
         std::array<std::byte, PMU_RECORD_BYTES> bytes;
         size_t size;
         uint64_t recordIndex;
         PmuSlots events;
+        std::int64_t architecture;
     };
     // Owns a raw callback fragment until the worker moves it into the collection result.
     struct BiuChunk {

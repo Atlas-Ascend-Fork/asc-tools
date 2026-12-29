@@ -389,7 +389,7 @@ When multiple collection processes connect, each process's files follow the stru
 
 ## Constraints
 
-- The tool currently supports Ascend 950PR and 950DT series products only.
+- The tool supports Ascend 950PR and 950DT series products. On Ascend 960DT series products, the tool currently supports PMU data collection for the following Sections: `ArithmeticUtilization`, `PipeUtilization`, `Memory`, `MemoryL0`, `MemoryUB`, `L2Cache`, and `ResourceConflictRatio`.
 - Operators must be written in Ascend C.
 - You can invoke operators through `<<<>>>` or `aclnn`.
 - The target program must have execute permission, can be an executable or a script, and must run correctly without `npu-compute`.

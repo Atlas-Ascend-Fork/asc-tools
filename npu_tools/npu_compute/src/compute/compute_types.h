@@ -21,11 +21,12 @@ enum class PmuDataLevel {
 };
 
 struct ReportConfig {
-    double frequencyMhz = 1000.0;
+    double frequencyMhz = 0.0;
     double aicFrequencyMhz = 0.0;
     double aivFrequencyMhz = 0.0;
-    std::string socName = "950X"; // Selects model-specific theoretical transfer bandwidths.
+    std::string socName; // Selects model-specific theoretical transfer bandwidths.
     double syscntFrequencyHz = 0.0;
+    std::int64_t architecture = 0;
 };
 
 enum class KernelKind {

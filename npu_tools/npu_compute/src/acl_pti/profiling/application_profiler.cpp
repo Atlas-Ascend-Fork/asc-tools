@@ -13,6 +13,7 @@
 #include "acl_pti/data/pmu_events.h"
 #include "acl_pti/data/raw_data_decoder.h"
 #include "injection/injection_hook.h"
+#include "pmu_architecture.h"
 #include "profiling/prof_api.h"
 #include "profiling/prof_common.h"
 
@@ -22,7 +23,9 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <type_traits>
@@ -182,11 +185,27 @@ struct ApplicationProfiler::Impl {
         return ACLPTI_SUCCESS;
     }
 
-    void Decode(ApplicationRawRecord& record) const
+    std::int64_t Architecture(int32_t deviceId)
+    {
+        {
+            std::lock_guard<std::mutex> lock(receiveMutex);
+            const auto found = architectures.find(deviceId);
+            if (found != architectures.end()) {
+                return found->second;
+            }
+        }
+        const auto architecture = DetectPmuArchitecture(deviceId);
+        std::lock_guard<std::mutex> lock(receiveMutex);
+        return architectures.emplace(deviceId, architecture).first->second;
+    }
+
+    void Decode(ApplicationRawRecord& record)
     {
         if (record.type != LOG_DATA_TYPE && record.type != PMU_DATA_TYPE) {
             return;
         }
+        const auto architecture = Architecture(record.deviceId);
+        record.architecture = architecture;
         const size_t size = record.type == LOG_DATA_TYPE ? data::TASK_LOG_BYTES : data::PMU_RECORD_BYTES;
         if (record.bytes.size() % size != 0) {
             ++record.decodeErrors;
@@ -195,10 +214,15 @@ struct ApplicationProfiler::Impl {
         for (size_t offset = 0; offset < record.bytes.size(); offset += size) {
             const auto result = data::DecodeRawRecord(
                 reinterpret_cast<const std::byte*>(record.bytes.data() + offset), size, offset / size,
-                kApplicationSummaryPmuSlots);
+                kApplicationSummaryPmuSlots, architecture);
             // Unsupported scheduler records remain in the raw artifact, like unknown raw types.
             if (result.Ok()) {
-                record.decoded.push_back(result.Value());
+                std::vector<data::DecodedRecord> expanded;
+                expanded.reserve(data::kExpandedRecordReserve);
+                data::ExpandDecodedRecord(result.Value(), expanded);
+                record.decoded.insert(
+                    record.decoded.end(), std::make_move_iterator(expanded.begin()),
+                    std::make_move_iterator(expanded.end()));
             } else if (record.type != LOG_DATA_TYPE || result.Status() != ACLPTI_ERROR_NOT_SUPPORTED) {
                 // Bad framing and errors in supported records still make collection incomplete.
                 ++record.decodeErrors;
@@ -333,6 +357,7 @@ struct ApplicationProfiler::Impl {
     ApplicationDeviceStartCallback beforeDeviceStart = nullptr;
     std::map<int32_t, ApplicationDeviceSummary> devices;
     std::map<int32_t, uint64_t> receiveEpochs;
+    std::map<int32_t, std::int64_t> architectures;
     std::deque<ApplicationRawRecord> queue;
     ApplicationSummary summary;
     std::thread worker;
@@ -473,6 +498,13 @@ aclError ApplicationProfiler::SetDevice(aclError (*original)(int32_t), int32_t d
             if (++reference.count == 1) {
                 const auto status = npucompute::ResolveLogicDeviceId(deviceId, reference.logicDeviceId);
                 if (status == ACL_SUCCESS) {
+                    // Raw callbacks identify the collection device by its logical ID; query architecture with
+                    // the user device ID that was passed to SetDevice and cache it under the logical ID.
+                    const auto architecture = DetectPmuArchitecture(deviceId);
+                    {
+                        std::lock_guard<std::mutex> lock(impl_->receiveMutex);
+                        impl_->architectures[reference.logicDeviceId] = architecture;
+                    }
                     (void)impl_->StartDevice(reference.logicDeviceId);
                 } else {
                     ASCTOOL_ERROR(

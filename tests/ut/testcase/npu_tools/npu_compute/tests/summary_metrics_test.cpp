@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "artifact_sink.h"
+#include "common/hardware_profile.h"
 #include "report_test_sink.h"
 #include "report/report_writer.h"
 #include <boost/json.hpp>
@@ -247,6 +248,10 @@ TEST(SummaryMetrics, RooflineFrequencyFallbackAndMissingInputsRemainVisible)
     metadata.hardware.currentAivFrequencyMhz.reset();
     auto roofline = Render(result, metadata, {"Roofline"}).records.front();
     auto point = roofline.at("aiv_simd_b32").as_object();
+    Na(point, "p_peak");
+    ReportConfig config;
+    config.aivFrequencyMhz = 1650;
+    point = Render(result, metadata, {"Roofline"}, config).records.front().at("aiv_simd_b32").as_object();
     Near(point, "p_peak", 48.0 * 64 * 2 * 1650 * 1e6);
     EXPECT_DOUBLE_EQ(point.at("t").to_number<double>(), 0.25 / 1e6);
     metadata.hardware.ratedAivFrequencyMhz = 1500;
@@ -572,6 +577,39 @@ TEST(SummaryMetrics, SupportsActual950ProductNames)
     metadata.hardware.socName = "Ascend910B1";
     Na(Render(result, metadata).records.back(), "aic_flops_theoretical");
 }
+TEST(SummaryMetrics, A6PeaksFollowSocFrequency)
+{
+    const auto* low = npucompute::FindProduct("Ascend960DT_961BY");
+    const auto* defaultProfile = npucompute::FindProduct("Ascend960DT_968B7");
+    const auto* high = npucompute::FindProduct("Ascend960DT_969Aw");
+    const auto* maximum = npucompute::FindProduct("Ascend960DT_969A5");
+    ASSERT_NE(low, nullptr);
+    ASSERT_NE(defaultProfile, nullptr);
+    ASSERT_NE(high, nullptr);
+    ASSERT_NE(maximum, nullptr);
+    EXPECT_NEAR(low->channels.gmToL1, 333.7860, 0.0001);
+    EXPECT_NEAR(defaultProfile->channels.gmToL1, 429.1534, 0.0001);
+    EXPECT_NEAR(high->channels.gmToL1, 452.9953, 0.0001);
+    EXPECT_NEAR(maximum->channels.gmToL1, 476.8372, 0.0001);
+    EXPECT_EQ(npucompute::FindSocFrequencyMhz("", npucompute::DAV_9201_ARCH), 1800U);
+    EXPECT_EQ(npucompute::FindSocFrequencyMhz("Ascend960DT_969Aw", 0), 1900U);
+    EXPECT_EQ(npucompute::FindSocFrequencyMhz("Ascend950PR_9599", npucompute::DAV_3510_ARCH), 1800U);
+    EXPECT_EQ(npucompute::FindSocFrequencyMhz("Ascend950PR_9500", npucompute::DAV_3510_ARCH), 1650U);
+}
+
+TEST(SummaryMetrics, Ascend960DtUsesA6Peaks)
+{
+    aclptiProfilingDataResult result;
+    Duration(result);
+    Row(result, 0, 0, ACLPTI_CORE_TYPE_AIV, 8000);
+    auto metadata = Metadata(KernelKind::Vector, 1);
+    metadata.hardware.socName = "Ascend960DT";
+    const auto info = Render(result, metadata, {"Memory"}).records.back();
+    Near(info, "aicore_parallel_utilization", 0.8);
+    Near(info, "aiv_flops_theoretical", 12.29);
+    Near(info, "aicore_gm_bw_theoretical(GB/s)", 1600.0);
+}
+
 TEST(SummaryMetrics, FixedMetricsAreIndependentOfSelectedSections)
 {
     aclptiProfilingDataResult result;

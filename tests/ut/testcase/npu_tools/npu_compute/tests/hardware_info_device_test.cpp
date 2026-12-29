@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "hardware/hardware_info_device.h"
+#include "common/hardware_profile.h"
 
 #include <acl/acl_rt.h>
 #include <acl/acl_platform.h>
@@ -305,10 +306,27 @@ bool TestCollectAiCoreFrequencies()
     cubeFrequency = 99;
     vectorFrequency = 99;
     api.failAiCoreFrequencies = true;
+    api.deviceAttributeValues[ACL_DEV_ATTR_NPU_ARCH] = npucompute::DAV_3510_ARCH;
     CHECK(!npucompute::CollectAiCoreFrequencies(api, &cubeFrequency, &vectorFrequency, &sink));
-    CHECK(cubeFrequency == 1650);
-    CHECK(vectorFrequency == 1650);
+    CHECK(cubeFrequency == 1800);
+    CHECK(vectorFrequency == 1800);
     CHECK(Contains(diagnostics, "GetAiCoreFrequencies"));
+
+    api.failAiCoreFrequencies = false;
+    api.deviceAttributeValues[ACL_DEV_ATTR_NPU_ARCH] = 9201;
+    api.aicFrequency = 1725;
+    api.aivFrequency = 0;
+    CHECK(!npucompute::CollectAiCoreFrequencies(api, &cubeFrequency, &vectorFrequency, &sink));
+    CHECK(cubeFrequency == 1725);
+    CHECK(vectorFrequency == 1800);
+
+    api.deviceAttributeValues[ACL_DEV_ATTR_NPU_ARCH] = 9999;
+    api.aicFrequency = 0;
+    api.aivFrequency = 1500;
+    CHECK(!npucompute::CollectAiCoreFrequencies(api, &cubeFrequency, &vectorFrequency, &sink));
+    CHECK(cubeFrequency == 0);
+    CHECK(vectorFrequency == 1500);
+    CHECK(Contains(diagnostics, "frequency unavailable"));
 
     api = FakeHardwareDeviceApi{};
     diagnostics.clear();
@@ -446,6 +464,31 @@ bool TestHbmCapacityParsing()
 }
 
 } // namespace
+
+TEST(NpuComputeHardwareInfoDevice, FrequencyFallbackUsesSocRatedFrequency)
+{
+    struct Case {
+        const char* soc;
+        std::uint32_t expectedMhz;
+    };
+    const Case cases[] = {
+        {"Ascend960DT_961BY", 1400U},
+        {"Ascend960DT_968B7", 1800U},
+        {"Ascend960DT_969Aw", 1900U},
+        {"Ascend960DT_969A5", 2000U},
+    };
+    for (const auto& test : cases) {
+        FakeHardwareDeviceApi api;
+        api.socName = test.soc;
+        api.deviceAttributeValues[ACL_DEV_ATTR_NPU_ARCH] = npucompute::DAV_9201_ARCH;
+        api.failAiCoreFrequencies = true;
+        std::uint32_t cubeFrequency = 0;
+        std::uint32_t vectorFrequency = 0;
+        EXPECT_FALSE(npucompute::CollectAiCoreFrequencies(api, &cubeFrequency, &vectorFrequency, nullptr));
+        EXPECT_EQ(cubeFrequency, test.expectedMhz);
+        EXPECT_EQ(vectorFrequency, test.expectedMhz);
+    }
+}
 
 TEST(NpuComputeHardwareInfoDevice, CoreCountsRetainValidSideWhenOtherSideFails)
 {

@@ -405,7 +405,7 @@ npu-compute --import ./reports/profile.npu-rep --export ./restored
 
 ## 约束说明
 
-- 芯片类型：当前仅支持Ascend 950PR&950DT系列产品。
+- 芯片类型：支持Ascend 950PR&950DT系列产品。Ascend 960DT系列产品当前支持PMU性能数据采集，包括`ArithmeticUtilization`、`PipeUtilization`、`Memory`、`MemoryL0`、`MemoryUB`、`L2Cache`和`ResourceConflictRatio`。
 - 编程语言：待采集的算子当前仅支持Ascend C。
 - 算子调用方式：支持通过`<<<>>>`或`aclnn`调用算子。
 - 目标程序必须具有执行权限，可以是可执行文件或脚本，能够在未使用`npu-compute`时正确执行。

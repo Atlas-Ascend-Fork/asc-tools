@@ -23,6 +23,10 @@ public:
     explicit Decoder(bool interceptAicoreTimestamps = false) : interceptAicoreTimestamps_(interceptAicoreTimestamps) {}
     bool Feed(const MsprofRawData& raw, std::vector<Record>& records);
     bool FeedAicoreTimestamp(const MsprofRawData& raw, std::vector<Record>& records);
+    void SetDeviceArchitecture(int32_t deviceId, std::int64_t architecture)
+    {
+        deviceArchitectures_[deviceId] = architecture;
+    }
     bool Finish();
     const std::string& Error() const { return error_; }
 
@@ -45,6 +49,7 @@ private:
     bool BufferRaw(Stream& stream, const MsprofRawData& raw);
     bool DecodeBuffered(Stream& stream, int32_t type, const MsprofRawData& raw, std::vector<Record>& records);
     std::map<std::tuple<int32_t, int32_t, int32_t>, Stream> streams_;
+    std::map<int32_t, std::int64_t> deviceArchitectures_;
     std::string error_;
     bool interceptAicoreTimestamps_;
 };

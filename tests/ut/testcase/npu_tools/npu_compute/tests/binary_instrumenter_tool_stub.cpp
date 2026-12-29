@@ -137,9 +137,10 @@ void CompileProbe(const boost::filesystem::path& root, const std::vector<std::st
             probeSource.find("__npu_compute_before_kernel_end") == std::string::npos,
             "Sampling companion must not contain the Pipeline end probe");
     } else {
-        Require(
-            std::find(args.begin(), args.end(), "--npu-arch=dav-3510") != args.end(),
-            "Pipeline probe architecture must remain unchanged");
+        const auto target =
+            std::find_if(args.begin(), args.end(), [](const auto& arg) { return arg.rfind("--npu-arch=", 0) == 0; });
+        Require(target != args.end(), "Pipeline probe needs an architecture");
+        AppendLine(root / "targets", *target);
         Require(
             probeSource.find("__npu_compute_before_kernel_end") != std::string::npos,
             "Embedded Pipeline probe source is missing its entry point");

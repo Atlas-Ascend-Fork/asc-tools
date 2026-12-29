@@ -17,29 +17,12 @@
 
 namespace npucompute {
 namespace {
-constexpr double AIC_FLOPS_PER_CYCLE = 8192.0;
-constexpr double AIV_FLOPS_PER_CYCLE = 256.0;
 constexpr double MICROSECONDS_PER_SECOND = 1000000.0;
 SummaryMetric Positive(SummaryMetric value)
 {
     return value && std::isfinite(*value) && *value > 0 ? value : std::nullopt;
 }
 bool Nonnegative(double value) { return std::isfinite(value) && value >= 0; }
-bool SupportsSummary(const KernelMetadata& metadata, const ReportConfig& config)
-{
-    const auto soc =
-        metadata.hardware.collected ? metadata.hardware.socName : std::optional<std::string>(config.socName);
-    if (!soc) {
-        return false;
-    }
-    constexpr std::string_view kSupportedSocPrefixes[] = {"950", "Ascend950PR", "Ascend950DT"};
-    for (const auto prefix : kSupportedSocPrefixes) {
-        if (soc->compare(0, prefix.size(), prefix) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
 SummaryMetric Cycles(const aclptiBlockKey& key, const aclptiPmuDataRow& row)
 {
     if (row.coreData.empty()) {
@@ -153,7 +136,8 @@ std::pair<SummaryMetric, SummaryMetric> Parallel(
         duration ? SummaryMetric(sum / static_cast<double>(expected) / *duration) : std::nullopt,
         maximum > 0 ? SummaryMetric(sum / static_cast<double>(expected) / maximum) : std::nullopt};
 }
-SummaryMetric Estimate(const aclptiProfilingDataResult& result, const ReportConfig& config, bool aic)
+SummaryMetric Estimate(
+    const aclptiProfilingDataResult& result, const ReportConfig& config, bool aic, double opsPerCycle)
 {
     const auto duration = Positive(PmuMetricBuilder::TaskDuration(result));
     if (!duration) {
@@ -175,9 +159,7 @@ SummaryMetric Estimate(const aclptiProfilingDataResult& result, const ReportConf
     const auto cycles = fields.at(cycleIndex).value;
     const auto ratio = fields.at(ratioIndex).value;
     return cycles && ratio && Nonnegative(*cycles) && Nonnegative(*ratio) ?
-               SummaryMetric(
-                   *cycles * *ratio * (aic ? AIC_FLOPS_PER_CYCLE : AIV_FLOPS_PER_CYCLE) /
-                   (*duration * MICROSECONDS_PER_SECOND)) :
+               SummaryMetric(*cycles * *ratio * opsPerCycle / (*duration * MICROSECONDS_PER_SECOND)) :
                std::nullopt;
 }
 } // namespace
@@ -196,7 +178,7 @@ SummaryMetric SummaryEffectiveFrequency(const KernelMetadata& metadata, const Re
         current = Positive(aic ? metadata.hardware.currentAicFrequencyMhz : metadata.hardware.currentAivFrequencyMhz);
     } else {
         const double side = aic ? config.aicFrequencyMhz : config.aivFrequencyMhz;
-        // Generic frequencyMhz includes the CSV default and cannot prove availability.
+        // A generic clock does not establish the frequency of either core type.
         current = Positive(side);
     }
     return current ? current : SummaryRatedFrequency(metadata, aic);
@@ -239,26 +221,28 @@ SummaryMetrics BuildSummaryMetrics(
     const aclptiProfilingDataResult& result, const ReportConfig& config, const KernelMetadata& metadata)
 {
     SummaryMetrics metrics;
-    if (!SupportsSummary(metadata, config)) {
-        return metrics;
-    }
     const auto parallel = Parallel(result, config, metadata);
     metrics.parallelUtilization = parallel.first;
     metrics.parallelBalance = parallel.second;
-    const auto theoretical = [&metadata, &config](bool aic) -> SummaryMetric {
+    const auto* product = SummaryProduct(metadata, config);
+    if (!product) {
+        return metrics;
+    }
+    const auto theoretical = [&metadata, &config, product](bool aic) -> SummaryMetric {
         const auto count = aic ? metadata.hardware.cubeCoreCount : metadata.hardware.vectorCoreCount;
         const auto frequency = SummaryEffectiveFrequency(metadata, config, aic);
-        return count && *count > 0 && frequency ? SummaryMetric(
-                                                      *count * (aic ? AIC_FLOPS_PER_CYCLE : AIV_FLOPS_PER_CYCLE) *
-                                                      *frequency / MICROSECONDS_PER_SECOND) :
-                                                  std::nullopt;
+        return count && *count > 0 && frequency ?
+                   SummaryMetric(
+                       *count * (aic ? product->cubeOpsPerCycle : product->vectorOpsPerCycle) * *frequency /
+                       MICROSECONDS_PER_SECOND) :
+                   std::nullopt;
     };
     metrics.aicFlopsTheoretical = theoretical(true);
     metrics.aivFlopsTheoretical = theoretical(false);
     const bool hasAic = !metadata.kind || *metadata.kind != KernelKind::Vector;
     const bool hasAiv = !metadata.kind || *metadata.kind != KernelKind::Cube;
-    metrics.aicFlops = hasAic ? Estimate(result, config, true) : std::nullopt;
-    metrics.aivFlops = hasAiv ? Estimate(result, config, false) : std::nullopt;
+    metrics.aicFlops = hasAic ? Estimate(result, config, true, product->cubeOpsPerCycle) : std::nullopt;
+    metrics.aivFlops = hasAiv ? Estimate(result, config, false, product->vectorOpsPerCycle) : std::nullopt;
     return metrics;
 }
 } // namespace npucompute

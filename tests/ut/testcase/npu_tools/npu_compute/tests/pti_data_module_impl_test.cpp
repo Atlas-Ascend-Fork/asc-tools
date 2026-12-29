@@ -314,6 +314,108 @@ TEST(NpuComputePtiDataModule, RawDataDecoder)
     ASSERT_TRUE(data::DecodeRawRecord(taskLog.data(), taskLog.size(), 0).Status() == ACLPTI_ERROR_NOT_SUPPORTED);
 }
 
+TEST(NpuComputePtiDataModule, A6PmuAndBlockLogDecodeAndExpandByArchitecture)
+{
+    std::array<std::byte, data::PMU_RECORD_BYTES> pmu{};
+    StoreWord(pmu.data(), 0, 0x6bd30029U);
+    StoreWord(pmu.data(), 1, (0x1234U << 16U) | 0x0078U);
+    StoreWord(pmu.data(), 4, (0x002aU << 16U) | (1U << 9U));         // bikID=42; mix=1, OV=0
+    StoreWord(pmu.data(), 5, (0x0007U << 16U) | (0x5aU << 8U) | 1U); // subIkID=7, coreId=0x5a, AIV
+    StoreWord(pmu.data(), 6, 0x1111AAAAU);                           // A5 block identity; A6 fake end time
+    StoreWord(pmu.data(), 7, 0x2222BBBBU);
+
+    const auto a6Pmu = data::DecodeRawRecord(pmu.data(), pmu.size(), 0, PmuEvents({0x10}), 9201);
+    ASSERT_TRUE(a6Pmu.Ok());
+    const auto& a6PmuRecord = std::get<data::PmuRecord128>(a6Pmu.Value().payload);
+    EXPECT_EQ(a6PmuRecord.blockId, 0x002aU);
+    EXPECT_EQ(a6PmuRecord.subBlockId, 0x0007U);
+    EXPECT_EQ(a6PmuRecord.coreType, ACLPTI_CORE_TYPE_AIV);
+    EXPECT_EQ(a6PmuRecord.coreId, 0x5aU);
+
+    const auto a5Pmu = data::DecodeRawRecord(pmu.data(), pmu.size(), 0, PmuEvents({0x10}), 3510);
+    ASSERT_TRUE(a5Pmu.Ok());
+    const auto& a5PmuRecord = std::get<data::PmuRecord128>(a5Pmu.Value().payload);
+    EXPECT_EQ(a5PmuRecord.blockId, 0x1111U);
+    EXPECT_EQ(a5PmuRecord.subBlockId, 0xAAAAU);
+    EXPECT_EQ(a5PmuRecord.coreType, ACLPTI_CORE_TYPE_AIV);
+    EXPECT_EQ(a5PmuRecord.coreId, 0x5aU);
+
+    std::array<std::byte, data::TASK_LOG_BYTES> blockLog{};
+    StoreWord(blockLog.data(), 0, 0x6bd30024U);
+    StoreWord(blockLog.data(), 1, (0x1234U << 16U) | 0x0078U);
+    StoreWord(blockLog.data(), 2, 1U);
+    StoreWord(blockLog.data(), 3, 2U);
+    StoreWord(blockLog.data(), 4, (0x0007U << 16U) | (1U << 10U) | (1U << 9U) | (1U << 8U) | 0x33U);
+    StoreWord(blockLog.data(), 5, (0x000EU << 16U) | 5U); // base=5, bitmap bits 1..3
+    const auto a6Block = data::DecodeRawRecord(blockLog.data(), blockLog.size(), 0, PmuEvents({}), 9201);
+    ASSERT_TRUE(a6Block.Ok());
+    const auto& a6BlockRecord = std::get<data::TaskLog32>(a6Block.Value().payload);
+    EXPECT_TRUE(a6BlockRecord.blockRange);
+    EXPECT_EQ(a6BlockRecord.blockId, 5U);
+    EXPECT_EQ(a6BlockRecord.subBlockId, 7U);
+    EXPECT_EQ(a6BlockRecord.coreType, ACLPTI_CORE_TYPE_AIV);
+    EXPECT_EQ(a6BlockRecord.coreTypeId, 0U);
+    EXPECT_EQ(a6BlockRecord.mix, 1U);
+    EXPECT_EQ(a6BlockRecord.mst, 1U);
+    EXPECT_EQ(a6BlockRecord.ctxType, 0x33U);
+    EXPECT_EQ(a6BlockRecord.systemCounter, 0x0000000200000001ULL);
+    EXPECT_EQ(a6BlockRecord.blockBitmap[0], 0x000EU);
+    EXPECT_EQ(a6BlockRecord.blockBitmap[1], 0U);
+    EXPECT_EQ(a6BlockRecord.blockBitmap[2], 0U);
+
+    std::vector<data::DecodedRecord> expanded;
+    data::ExpandDecodedRecord(a6Block.Value(), expanded);
+    ASSERT_EQ(expanded.size(), 3U);
+    for (size_t index = 0; index < expanded.size(); ++index) {
+        const auto& block = std::get<data::TaskLog32>(expanded[index].payload);
+        EXPECT_EQ(block.blockId, 5U + index);
+        EXPECT_FALSE(block.blockRange);
+        EXPECT_EQ(block.blockBitmap, (std::array<uint32_t, 3>{}));
+        EXPECT_EQ(block.systemCounter, a6BlockRecord.systemCounter);
+        EXPECT_EQ(block.taskId, a6BlockRecord.taskId);
+        EXPECT_EQ(block.rtStreamId, a6BlockRecord.rtStreamId);
+    }
+
+    // Bits are mapped by set-bit rank, including bits across all three bitmap words.
+    StoreWord(blockLog.data(), 5, (0x8001U << 16U) | 10U);
+    StoreWord(blockLog.data(), 6, 0x00010000U);
+    StoreWord(blockLog.data(), 7, 0x80008000U);
+    const auto wide = data::DecodeRawRecord(blockLog.data(), blockLog.size(), 0, PmuEvents({}), 9201);
+    ASSERT_TRUE(wide.Ok());
+    std::vector<data::DecodedRecord> wideExpanded;
+    data::ExpandDecodedRecord(wide.Value(), wideExpanded);
+    ASSERT_EQ(wideExpanded.size(), 5U);
+    for (size_t index = 0; index < wideExpanded.size(); ++index) {
+        EXPECT_EQ(std::get<data::TaskLog32>(wideExpanded[index].payload).blockId, 10U + index);
+    }
+
+    // Empty bitmap encodes a single block at base_blkid.
+    StoreWord(blockLog.data(), 5, 5U);
+    StoreWord(blockLog.data(), 6, 0U);
+    StoreWord(blockLog.data(), 7, 0U);
+    const auto empty = data::DecodeRawRecord(blockLog.data(), blockLog.size(), 0, PmuEvents({}), 9201);
+    ASSERT_TRUE(empty.Ok());
+    std::vector<data::DecodedRecord> emptyExpanded;
+    data::ExpandDecodedRecord(empty.Value(), emptyExpanded);
+    ASSERT_EQ(emptyExpanded.size(), 1U);
+    EXPECT_EQ(std::get<data::TaskLog32>(emptyExpanded[0].payload).blockId, 5U);
+
+    // The same bytes under the A5 layout retain the legacy w6 block/subBlock identity and do not expand.
+    StoreWord(blockLog.data(), 5, 0x00000001U);
+    StoreWord(blockLog.data(), 6, 0x43215678U);
+    StoreWord(blockLog.data(), 7, 0U);
+    const auto a5Block = data::DecodeRawRecord(blockLog.data(), blockLog.size(), 0, PmuEvents({}));
+    ASSERT_TRUE(a5Block.Ok());
+    const auto& a5BlockRecord = std::get<data::TaskLog32>(a5Block.Value().payload);
+    EXPECT_FALSE(a5BlockRecord.blockRange);
+    EXPECT_EQ(a5BlockRecord.blockId, 0x4321U);
+    EXPECT_EQ(a5BlockRecord.subBlockId, 0x5678U);
+    std::vector<data::DecodedRecord> a5Expanded;
+    data::ExpandDecodedRecord(a5Block.Value(), a5Expanded);
+    ASSERT_EQ(a5Expanded.size(), 1U);
+    EXPECT_EQ(std::get<data::TaskLog32>(a5Expanded[0].payload).blockId, 0x4321U);
+}
+
 TEST(NpuComputePtiDataModule, BlockAndTaskPmuAreAggregatedSeparately)
 {
     ResultSink sink;

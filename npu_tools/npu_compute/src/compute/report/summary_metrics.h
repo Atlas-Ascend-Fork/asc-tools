@@ -8,12 +8,21 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #pragma once
+#include "common/hardware_profile.h"
 #include "compute_types.h"
 #include "pmu/pmu_metric_builder.h"
 #include <map>
 #include <string>
 
 namespace npucompute {
+inline const ProductProfile* SummaryProduct(const KernelMetadata& metadata, const ReportConfig& config)
+{
+    if (metadata.hardware.collected) {
+        return metadata.hardware.socName ? FindProduct(*metadata.hardware.socName) : nullptr;
+    }
+    return FindProduct(config.socName);
+}
+
 using SummaryMetric = std::optional<double>;
 struct SummaryField {
     SummaryMetric value;

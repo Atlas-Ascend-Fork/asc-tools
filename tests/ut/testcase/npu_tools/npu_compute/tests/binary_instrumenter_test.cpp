@@ -9,6 +9,8 @@
  */
 #include "acl_pti/profiling/kernel_instrumenter.h"
 #include "isolated_gtest.h"
+#include "injection/injection_hook.h"
+#include <acl/acl_platform.h>
 #include "plog_capture.h"
 
 #include <boost/filesystem.hpp>
@@ -30,6 +32,24 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+static std::int64_t g_probeArch = 3510;
+
+extern "C" void* acltoolGetOriginalRuntimeApi(aclrtApiId id)
+{
+    if (id == ACL_RT_API_aclrtGetDeviceInfo) {
+        const aclrtGetDeviceInfoFunc getInfo = +[](uint32_t device, aclrtDevAttr attr, int64_t* value) -> aclError {
+            if (device != 0 || attr != ACL_DEV_ATTR_NPU_ARCH || value == nullptr) {
+                return ACL_ERROR_INVALID_PARAM;
+            }
+            *value = g_probeArch;
+            return ACL_SUCCESS;
+        };
+        return reinterpret_cast<void*>(getInfo);
+    }
+    // No current device is bound at binary registration.
+    return nullptr;
+}
 
 namespace {
 
@@ -291,12 +311,18 @@ std::vector<std::string> ReadLines(const boost::filesystem::path& path)
 void CheckToolCallsAndCleanup(const boost::filesystem::path& root, bool toolsUsed, bool simtStart)
 {
     const std::size_t linkAttempts = toolsUsed ? (simtStart ? 2U : 7U) : 0U;
+    const std::size_t probeCount = toolsUsed ? (simtStart ? 1U : 2U) : 0U;
+    if (toolsUsed && !simtStart) {
+        EXPECT_EQ(
+            ReadLines(root / "targets"), (std::vector<std::string>{"--npu-arch=dav-3510", "--npu-arch=dav-9201"}));
+    }
     const std::size_t tuneAttempts = toolsUsed ? linkAttempts - 1 : 0U;
     const auto calls = ReadLines(root / "calls");
-    EXPECT_EQ(std::count(calls.begin(), calls.end(), "bisheng"), toolsUsed ? 1 : 0);
+    EXPECT_EQ(std::count(calls.begin(), calls.end(), "bisheng"), probeCount);
     EXPECT_EQ(std::count(calls.begin(), calls.end(), "ld.lld"), linkAttempts);
     EXPECT_EQ(std::count(calls.begin(), calls.end(), "bisheng-tune"), tuneAttempts);
-    EXPECT_EQ(calls.size(), toolsUsed ? 1 + linkAttempts + tuneAttempts + (simtStart ? 2 * linkAttempts : 0U) : 0U);
+    EXPECT_EQ(
+        calls.size(), toolsUsed ? probeCount + linkAttempts + tuneAttempts + (simtStart ? 2 * linkAttempts : 0U) : 0U);
     const auto caches = ReadLines(root / "caches");
     const auto workdirs = ReadLines(root / "workdirs");
     const auto sources = ReadLines(root / "probe_sources");
@@ -305,8 +331,8 @@ void CheckToolCallsAndCleanup(const boost::filesystem::path& root, bool toolsUse
     const std::set<std::string> uniqueSources(sources.begin(), sources.end());
     EXPECT_EQ(caches.size(), linkAttempts);
     EXPECT_EQ(workdirs.size(), linkAttempts);
-    EXPECT_EQ(sources.size(), toolsUsed ? 1U : 0U);
-    EXPECT_EQ(uniqueCaches.size(), toolsUsed ? 1U : 0U);
+    EXPECT_EQ(sources.size(), probeCount);
+    EXPECT_EQ(uniqueCaches.size(), probeCount);
     EXPECT_EQ(uniqueWorkdirs.size(), linkAttempts);
     EXPECT_EQ(uniqueSources, uniqueCaches);
     for (const auto& paths : {caches, workdirs, sources}) {
@@ -484,6 +510,8 @@ TEST(NpuComputeBinaryInstrumenter, ReusesProbeAcrossLinkFailureAndConcurrentInst
         std::uint32_t traceOffset = 123;
         ASSERT_TRUE(aclpti::profiling::InstrumentKernelEnd(input.data(), input.size(), output, &traceOffset));
         EXPECT_EQ(traceOffset, 232U);
+        // A second architecture must not reuse the probe compiled by the workers.
+        g_probeArch = 9201;
         std::vector<char> aggregateOutput;
         ASSERT_TRUE(aclpti::profiling::InstrumentKernelEnd(
             aggregateInput.data(), aggregateInput.size(), aggregateOutput, &traceOffset));

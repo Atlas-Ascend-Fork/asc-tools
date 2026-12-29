@@ -18,11 +18,13 @@
 #include "binary_registry.h"
 #include "common/section_names.h"
 #include "kernel_instrumenter.h"
+#include "pmu_architecture.h"
 #include "source_counter_collector.h"
 #include "acl_pti/data/pmu_events.h"
 #include "npubit_simt_warp_collector.h"
 
 #include "profiling/prof_api.h"
+#include <acl/acl_platform.h>
 
 #include <algorithm>
 #include <array>
@@ -56,11 +58,41 @@ constexpr uint32_t ARITHMETIC_UTILIZATION[] = {
 constexpr uint32_t kPipeUtilization[] = {
     0,    1,    10,  36, 52, 53, 514, 515, data::pmu::CUBE_ACTIVE_CYCLES_EVENT, data::pmu::VECTOR_ACTIVE_CYCLES_EVENT,
     1794, 1812, 1813};
-constexpr uint32_t kResourceConflictRatio[] = {11, 12, 13, 14, 15, 1344, 1366, 1376, 1377, 1378, 1379};
-constexpr uint32_t kMemory[] = {512,  513,  514,  515,  516,  518,  1058, 1059, 1391, 1395, 1396, 1397,
-                                1398, 1400, 1404, 1407, 1408, 1792, 1794, 1799, 1801, 1804, 1806, 1815};
-constexpr uint32_t kMemoryL0[] = {772, 774, 776, 778, 1795, 1797};
-constexpr uint32_t kMemoryUb[] = {1058, 1059, 1393, 1394, 1397, 1398, 1407, 1408};
+constexpr uint32_t kResourceConflictRatio[] = {
+    data::pmu::AIC_CUBE_WAIT_EVENT,   data::pmu::AIV_VEC_WAIT_EVENT,    data::pmu::MTE1_WAIT_EVENT,
+    data::pmu::MTE2_WAIT_EVENT,       data::pmu::MTE3_WAIT_EVENT,       data::pmu::LDU_UB_CONFLICT_EVENT,
+    data::pmu::STU_UB_CONFLICT_EVENT, data::pmu::SFU_RW_CONFLICT_EVENT, data::pmu::SFU_RR_CONFLICT_EVENT,
+    data::pmu::SFU_WW_CONFLICT_EVENT, data::pmu::SFU_RMW_EVENT};
+constexpr uint32_t kMemory[] = {
+    512,
+    513,
+    514,
+    515,
+    516,
+    518,
+    data::pmu::GM_TO_L1_EVENT,
+    data::pmu::L0C_TO_GM_EVENT,
+    data::pmu::UB_EXT_READ_INSTRUCTION_EVENT,
+    data::pmu::LDG_EVENT,
+    data::pmu::LDK_EVENT,
+    data::pmu::STG_EVENT,
+    data::pmu::STK_EVENT,
+    data::pmu::RED_GM_EVENT,
+    data::pmu::ATOM_GM_EVENT,
+    data::pmu::UB_TO_GM_EVENT,
+    data::pmu::UB_TO_GM_ALT_EVENT,
+    1792,
+    1794,
+    1799,
+    1801,
+    1804,
+    1806,
+    1815};
+constexpr uint32_t kMemoryL0[] = {data::pmu::L0A_READ_EVENT, data::pmu::L0B_READ_EVENT,  data::pmu::L0C_WRITE_EVENT,
+                                  data::pmu::L0C_READ_EVENT, data::pmu::L0A_WRITE_EVENT, data::pmu::L0B_WRITE_EVENT};
+constexpr uint32_t kMemoryUb[] = {data::pmu::GM_TO_L1_EVENT, data::pmu::L0C_TO_GM_EVENT,   data::pmu::UB_READ_EVENT,
+                                  data::pmu::UB_WRITE_EVENT, data::pmu::STG_EVENT,         data::pmu::STK_EVENT,
+                                  data::pmu::UB_TO_GM_EVENT, data::pmu::UB_TO_GM_ALT_EVENT};
 constexpr uint32_t kL2Cache[] = {1060, 1061, 1062, 1063, 1064, 1065, 1066, 1067, 1068, 1069, 1070, 1071};
 
 constexpr uint32_t kRoofline[] = {data::pmu::CUBE_ACTIVE_CYCLES_EVENT, data::pmu::VECTOR_ACTIVE_CYCLES_EVENT};
@@ -202,25 +234,11 @@ aclptiResult ParseSectionConfig(const aclptiRangeProfilerSetConfigParams& params
     return ACLPTI_SUCCESS;
 }
 
-const uint32_t* GetRoundPmuEvents(data::ReplayKind kind, const uint32_t* pmuEvents)
-{
-    switch (kind) {
-        case data::ReplayKind::Pmu:
-            return pmuEvents;
-        case data::ReplayKind::RooflinePmu:
-            return kRoofline;
-        case data::ReplayKind::AiCoreOverhead:
-            return kAiCoreOverheadEvents;
-        default:
-            return nullptr;
-    }
-}
-
 } // namespace
 
 struct RangeProfiler::ReplayRound {
     data::ReplayKind kind;
-    std::size_t firstPmuEvent = 0;
+    std::array<uint32_t, COMPUTE_AICORE_METRICS_NUM> events{};
     std::size_t pmuEventCount = 0;
 };
 
@@ -395,24 +413,33 @@ aclptiResult RangeProfiler::PrepareReplayEnvironment(
     return ACLPTI_SUCCESS;
 }
 
-std::vector<RangeProfiler::ReplayRound> RangeProfiler::BuildReplayRounds() const
+std::vector<RangeProfiler::ReplayRound> RangeProfiler::BuildReplayRounds(std::int64_t architecture) const
 {
     std::vector<ReplayRound> rounds;
-    const std::size_t pmuRoundCount = (pmuEvents_.size() + COMPUTE_AICORE_METRICS_NUM - 1) / COMPUTE_AICORE_METRICS_NUM;
-    rounds.reserve(
-        pmuRoundCount + static_cast<std::size_t>(collectRoofline_) + static_cast<std::size_t>(collectPipeline_) +
-        static_cast<std::size_t>(collectPcSampling_) + static_cast<std::size_t>(collectOverhead_));
+    // Resolve before partitioning: the same physical counter must not occupy two slots.
+    // Roofline and overhead each require a separate replay, even when sharing a counter.
+    const auto appendPmu = [&rounds, architecture](data::ReplayKind kind, const auto& events) {
+        std::unordered_set<uint32_t> seen;
+        ReplayRound round{kind};
+        for (const auto key : events) {
+            const auto event = data::pmu::ResolvePmuEventId(architecture, key);
+            if (!seen.insert(event).second) {
+                continue;
+            }
+            round.events[round.pmuEventCount++] = event;
+            if (round.pmuEventCount == round.events.size()) {
+                rounds.push_back(round);
+                round = ReplayRound{kind};
+            }
+        }
+        if (round.pmuEventCount != 0) {
+            rounds.push_back(round);
+        }
+    };
     if (collectRoofline_) {
-        rounds.push_back(ReplayRound{data::ReplayKind::RooflinePmu, 0, std::size(kRoofline)});
+        appendPmu(data::ReplayKind::RooflinePmu, kRoofline);
     }
-    for (std::size_t round = 0; round < pmuRoundCount; ++round) {
-        const std::size_t firstEvent = round * COMPUTE_AICORE_METRICS_NUM;
-        rounds.push_back(ReplayRound{
-            data::ReplayKind::Pmu,
-            firstEvent,
-            std::min(pmuEvents_.size() - firstEvent, static_cast<std::size_t>(COMPUTE_AICORE_METRICS_NUM)),
-        });
-    }
+    appendPmu(data::ReplayKind::Pmu, pmuEvents_);
     if (collectPipeline_) {
         rounds.push_back(ReplayRound{data::ReplayKind::Pipeline});
     }
@@ -420,7 +447,7 @@ std::vector<RangeProfiler::ReplayRound> RangeProfiler::BuildReplayRounds() const
         rounds.push_back(ReplayRound{data::ReplayKind::PcSampling});
     }
     if (collectOverhead_) {
-        rounds.push_back(ReplayRound{data::ReplayKind::AiCoreOverhead, 0, std::size(kAiCoreOverheadEvents)});
+        appendPmu(data::ReplayKind::AiCoreOverhead, kAiCoreOverheadEvents);
     }
     return rounds;
 }
@@ -433,13 +460,12 @@ void RangeProfiler::ConfigureProfilingRound(
     config->prepareInfo.kind = round.kind;
     config->prepareInfo.pmuEventIds.fill(data::kInvalidPmuEvent);
     MsprofConfigAttr& primaryAttr = config->attrs[0];
-    const uint32_t* events = GetRoundPmuEvents(round.kind, pmuEvents_.data());
-    if (events != nullptr) {
+    if (round.pmuEventCount != 0) {
         config->msprof.profSwitch = PROF_TASK_TIME_MASK | PROF_AICORE_METRICS_MASK;
         primaryAttr.id = PROF_CONFIG_ATTR_AICORE_METRICS;
         std::fill_n(primaryAttr.value.aicoreMetrics, COMPUTE_AICORE_METRICS_NUM, MSPROF_INVALID_AICORE_METRIC);
         for (std::size_t index = 0; index < round.pmuEventCount; ++index) {
-            const uint32_t event = events[round.firstPmuEvent + index];
+            const uint32_t event = round.events[index];
             primaryAttr.value.aicoreMetrics[index] = event;
             config->prepareInfo.pmuEventIds[index] = event;
         }
@@ -621,6 +647,7 @@ struct RangeProfiler::ReplayInvocation {
     const SamplingOffsetReader& readSamplingOffset;
     std::int32_t userDeviceId;
     std::int32_t logicDeviceId;
+    std::int64_t architecture;
     aclrtSynchronizeStreamFunc synchronizeFunction;
     const SourceCounterSynchronize& synchronizeSourceCounter;
     L2Cleaner* cleaner;
@@ -663,8 +690,17 @@ aclptiResult RangeProfiler::ReplayKernel(
         }
         ASCTOOL_DEBUG("[aclpti] replay user_device=%d logic_device=%d", userDeviceId, logicDeviceId);
 
-        const std::vector<ReplayRound> rounds = BuildReplayRounds();
-        ASCTOOL_DEBUG("[aclpti] replay rounds=%zu events=%zu", rounds.size(), pmuEvents_.size());
+        // SetConfig can run before aclInit. Use the application's current ACL device, not the remapped driver ID.
+        // Detect even when no PMU section is selected: task/block logs still need the same architecture to decode.
+        const auto architecture = DetectPmuArchitecture(userDeviceId);
+        if (architecture == 0) {
+            ASCTOOL_WARNING(
+                "[aclpti] Cannot query PMU architecture for device %d, using default event IDs", userDeviceId);
+        }
+        const auto rounds = BuildReplayRounds(architecture);
+        ASCTOOL_DEBUG(
+            "[aclpti] replay arch=%lld rounds=%zu events=%zu", static_cast<long long>(architecture), rounds.size(),
+            pmuEvents_.size());
 
         L2Cleaner cleaner;
         const ReplayInvocation invocation{
@@ -676,6 +712,7 @@ aclptiResult RangeProfiler::ReplayKernel(
             readSamplingOffset,
             userDeviceId,
             logicDeviceId,
+            architecture,
             synchronizeFunction,
             synchronizeSourceCounter,
             cacheControl_ == ACLPTI_CACHE_CONTROL_ALL ? &cleaner : nullptr};
@@ -977,6 +1014,7 @@ aclptiResult RangeProfiler::ReplayProfilingRound(
 {
     ProfilingRoundConfig config{};
     ConfigureProfilingRound(replayRound, round, invocation.logicDeviceId, &config);
+    config.prepareInfo.architecture = invocation.architecture;
     if (replayRound.kind == data::ReplayKind::AiCoreOverhead) {
         return ReplayOverheadRound(invocation, replayRound, config);
     }

@@ -13,10 +13,13 @@
 #include "data_types.h"
 #include <type_traits>
 #include <limits>
+#include <vector>
 
 namespace aclpti::data {
 inline constexpr std::size_t TASK_LOG_BYTES = 32;
 inline constexpr std::size_t PMU_RECORD_BYTES = 128;
+// Reserve space for the largest block-range expansion observed in one raw record.
+inline constexpr std::size_t kExpandedRecordReserve = 80;
 
 // Caller validates sizeof(Integer) readable bytes; supports unaligned uint8_t/std::byte buffers.
 template <typename Integer, typename Byte>
@@ -36,7 +39,8 @@ uint32_t ReadLittleEndianWord(const uint8_t* bytes);
 
 // Decode one complete wire record, including Chip6 SQE/fusion identity. Unknown function IDs
 // retain their common fields; each caller selects the task/block functions it supports.
-aclptiResult DecodeTaskLog(const std::byte* data, std::size_t size, TaskLog32& record);
+// architecture selects the A6 block-log layout; zero retains the legacy A5 layout.
+aclptiResult DecodeTaskLog(const std::byte* data, std::size_t size, TaskLog32& record, std::int64_t architecture = 0);
 
 // Without slot configuration, decode metadata only and leave the PMU event map empty.
 DecodeResult DecodeRawRecord(const std::byte* data, std::size_t size, uint64_t recordIndex);
@@ -44,7 +48,12 @@ DecodeResult DecodeRawRecord(const std::byte* data, std::size_t size, uint64_t r
 // Accepts exactly one 32-byte task log or 128-byte PMU record; never retains data.
 // A correctly framed task log with an unknown function returns NOT_SUPPORTED.
 DecodeResult DecodeRawRecord(
-    const std::byte* data, std::size_t size, uint64_t recordIndex, const PmuSlots& pmuEventIds);
+    const std::byte* data, std::size_t size, uint64_t recordIndex, const PmuSlots& pmuEventIds,
+    std::int64_t architecture = 0);
+
+// Expand an A6 block-log range into one decoded block record per set bitmap bit.
+// Non-block records, legacy A5 records, and A6 single-block records pass through unchanged.
+void ExpandDecodedRecord(const DecodedRecord& record, std::vector<DecodedRecord>& out);
 } // namespace aclpti::data
 
 #endif // NPU_TOOLS_NPU_COMPUTE_SRC_ACL_PTI_DATA_RAW_DATA_DECODER_H

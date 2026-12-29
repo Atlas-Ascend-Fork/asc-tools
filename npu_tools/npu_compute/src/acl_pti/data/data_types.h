@@ -22,6 +22,7 @@
 namespace aclpti::data {
 
 inline constexpr std::size_t kMaxPmuSlots = 10;
+inline constexpr std::size_t kBlockBitmapWordCount = 3;
 inline constexpr uint32_t kInvalidPmuEvent = 0xffffffffU;
 // Hardware slot order matters; unused slots form a suffix filled with kInvalidPmuEvent.
 using PmuSlots = std::array<uint32_t, kMaxPmuSlots>;
@@ -33,6 +34,7 @@ struct ReplayPrepareInfo {
     uint64_t replayId;
     PmuSlots pmuEventIds;
     ReplayKind kind = ReplayKind::Pmu;
+    std::int64_t architecture = 0;
     std::shared_ptr<const aclptiPmSamplingContext> pmSamplingContext;
     std::shared_ptr<const aclptiTraceRegionNames> traceRegionNames{};
 };
@@ -81,6 +83,11 @@ struct TaskLog32 {
     uint8_t sqeType = ACLPTI_SQE_TYPE_UNAVAILABLE;
     uint8_t fusionType;
     uint8_t missionId;
+    bool blockRange = false;
+    std::array<uint32_t, kBlockBitmapWordCount> blockBitmap{};
+    uint8_t mix = 0;
+    uint8_t mst = 0;
+    uint8_t ctxType = 0;
 
     bool IsTaskStart() const { return funcType == kTaskStartFunctionType || funcType == kFusionStartFunction; }
     bool IsTaskEnd() const { return funcType == kTaskEndFunctionType || funcType == kFusionEndFunction; }
