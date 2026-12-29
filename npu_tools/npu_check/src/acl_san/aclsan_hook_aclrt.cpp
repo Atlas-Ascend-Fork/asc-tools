@@ -1441,7 +1441,7 @@ template <typename Launch>
 aclError LaunchKernelWithHostArgs(
     aclrtFuncHandle funcHandle, uint32_t numBlocks, aclrtStream stream, aclrtLaunchKernelCfg* config, void* hostArgs,
     size_t argsSize, aclrtPlaceHolderInfo* placeHolderArray, size_t placeHolderNum, const char* apiName,
-    Launch&& launch, bool pureSimt = false) noexcept
+    Launch&& launch, bool pureSimt = false, size_t pureSimtDynUbufBytes = 0) noexcept
 {
     constexpr int hostArgsMode = 0;
     TraceLaunchContext context{funcHandle, numBlocks, stream, config, apiName};
@@ -1469,7 +1469,7 @@ aclError LaunchKernelWithHostArgs(
     prepared.launchId = context.deferred.launchId;
     const auto traceStatus = aclsan::PrepareTraceLaunch(
         funcHandle, numBlocks, hostArgs, argsSize, placeHolderArray, placeHolderNum,
-        aclsan::TraceArgumentMode::HOST_ARGS, prepared, config, pureSimt);
+        aclsan::TraceArgumentMode::HOST_ARGS, prepared, config, pureSimt, pureSimtDynUbufBytes);
     if (traceStatus != ACL_SUCCESS) {
         return context.Fail(traceStatus, "trace_preparation_failed");
     }
@@ -1509,7 +1509,7 @@ aclError LaunchKernelWithHostArgs(
 template <typename Launch>
 aclError LaunchKernelWithArgsArray(
     void* func, uint32_t numBlocks, aclrtStream stream, aclrtLaunchKernelCfg* config, void** args, const char* apiName,
-    Launch&& launch, bool pureSimt = false) noexcept
+    Launch&& launch, bool pureSimt = false, size_t pureSimtDynUbufBytes = 0) noexcept
 {
     TraceLaunchContext context{func, numBlocks, stream, config, apiName};
     if (!aclsan::ShouldCheckLaunch(func, context.deferred.selection)) {
@@ -1532,7 +1532,8 @@ aclError LaunchKernelWithArgsArray(
     prepared.launchId = context.deferred.launchId;
     // 原始参数由 ArgsArray 直接传递，这里只准备隐藏参数及其所属的 trace buffer。
     const auto traceStatus = aclsan::PrepareTraceLaunch(
-        func, numBlocks, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::ARGS_ARRAY, prepared, config, pureSimt);
+        func, numBlocks, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::ARGS_ARRAY, prepared, config, pureSimt,
+        pureSimtDynUbufBytes);
     if (traceStatus != ACL_SUCCESS) {
         return context.Fail(traceStatus, "trace_preparation_failed");
     }
@@ -1618,7 +1619,8 @@ aclError aclrtLaunchSIMTKernelWithHostArgsHook(
             placeholderCount);
     };
     return LaunchKernelWithHostArgs(
-        func, numBlocks, stream, config, hostArgs, argsSize, placeHolderArray, placeHolderNum, apiName, launch, true);
+        func, numBlocks, stream, config, hostArgs, argsSize, placeHolderArray, placeHolderNum, apiName, launch, true,
+        dynUbufSize);
 }
 
 aclError aclrtLaunchSIMTKernelWithArgsArrayHook(
@@ -1635,7 +1637,7 @@ aclError aclrtLaunchSIMTKernelWithArgsArrayHook(
                             void** arguments) {
         return original(function, gridDim, blockDim, dynUbufSize, launchStream, cfg, arguments);
     };
-    return LaunchKernelWithArgsArray(func, numBlocks, stream, config, args, apiName, launch, true);
+    return LaunchKernelWithArgsArray(func, numBlocks, stream, config, args, apiName, launch, true, dynUbufSize);
 }
 
 void DispatchStreamSync(AclsanSynchronizeData data, uint64_t frontier, uint64_t asyncWriteFrontier) noexcept

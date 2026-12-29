@@ -693,5 +693,31 @@ TEST(SimtUbMemcheckTest, ConvertedRecordCarriesLaunchLayoutIntoCheckerAndReport)
     EXPECT_FALSE(incomplete.AnalysisComplete());
 }
 
+TEST(SimtUbMemcheckTest, GenericStInputsUseTheUnchangedUbLayoutRules)
+{
+    const AclsanUbLaunchMetadata metadata{
+        0x5000, 0x3000, 0x10001, 3, ACLSAN_UB_METADATA_COMPILER | ACLSAN_UB_METADATA_STATIC};
+    AclsanUbLayout layout{};
+    ASSERT_TRUE(aclsan::BuildSimtUbLayout(aclsan::SocVersion::DAV_3510, metadata, layout));
+    aclsan::ParsedSimtTraceRecord parsed{};
+    parsed.launchId = 17;
+    parsed.instrExecId = 3;
+    parsed.record.instructionId = static_cast<uint32_t>(InstrType::SIMT_ST_B32);
+    parsed.record.reserved =
+        aclsan::MakeSimtRecordReserved(aclsan::AclsanSimtRecordKind::Memory, aclsan::AclsanSimtRecordAddressSpace::UB);
+    parsed.record.blockDimX = 32;
+    parsed.record.blockDimY = parsed.record.blockDimZ = 1;
+    for (const auto& test : {std::pair<uint64_t, size_t>{0x15080U, 1U}, {0x3fffcU, 0U}, {0x50000U, 1U}}) {
+        parsed.record.base = test.first;
+        const auto converted = aclsan::TranslateSimtUbTraceRecord(parsed, layout);
+        ASSERT_TRUE(converted);
+        EXPECT_EQ(converted->instructionId, static_cast<uint32_t>(InstrType::SIMT_ST_B32));
+        EXPECT_EQ(converted->memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_UB);
+        Memcheck checker;
+        checker.QueueSimtUbMemoryAccess(*converted);
+        EXPECT_EQ(checker.OnSynchronization().size(), test.second);
+    }
+}
+
 } // namespace
 } // namespace npucheck

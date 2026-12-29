@@ -668,6 +668,32 @@ TEST_F(SimtFifoRuntimeTest, SelectsOnlineFifoForSimtOnlyVf)
     EXPECT_EQ(simtHeader.version, aclsan::ASCSAN_SIMT_FIFO_VERSION);
 }
 
+TEST_F(SimtFifoRuntimeTest, PureSimtDynamicUbSizeReachesTheUbLayout)
+{
+    constexpr std::array<uint8_t, sizeof(uint64_t)> simtRet{0x5c, 0x3e, 0x26, 0x06, 0x00, 0x00, 0x00, 0x00};
+    const auto image =
+        aclsan::test::MakeKernelArgumentSizeElf(sizeof(void*), ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY, simtRet);
+    ASSERT_FALSE(image.empty());
+    const auto binary = reinterpret_cast<aclrtBinHandle>(0x100);
+    const auto function = reinterpret_cast<aclrtFuncHandle>(0x200);
+    aclsan::RecordTraceBinaryLoadFromData(binary, true, sizeof(void*), image.data(), image.size());
+    aclsan::RecordTraceBinaryFunctionLookup(binary, function, "FullFlowKernel");
+    aclsan::PreparedTraceLaunch prepared{};
+    constexpr uint64_t dynamicBytes = 0x10001U;
+    ASSERT_EQ(
+        aclsan::PrepareTraceLaunch(
+            function, 1, nullptr, 0, nullptr, 0, aclsan::TraceArgumentMode::HOST_ARGS, prepared, nullptr, true,
+            dynamicBytes),
+        ACL_SUCCESS);
+    PreparedTestLaunch launch(prepared, function);
+    EXPECT_EQ(prepared.ubMetadata.dynamicBytes, dynamicBytes);
+    ASSERT_TRUE(aclsan::BuildSimtUbLayout(aclsan::SocVersion::DAV_3510, prepared.ubMetadata, prepared.ubLayout));
+    EXPECT_EQ(prepared.ubLayout.regions[ACLSAN_UB_REGION_STATIC].begin, 0U);
+    EXPECT_EQ(prepared.ubLayout.regions[ACLSAN_UB_REGION_STATIC].end, 0x3000U);
+    EXPECT_EQ(prepared.ubLayout.regions[ACLSAN_UB_REGION_DYNAMIC].begin, 0x3000U);
+    EXPECT_EQ(prepared.ubLayout.regions[ACLSAN_UB_REGION_DYNAMIC].end, 0x13080U);
+}
+
 TEST_F(SimtFifoRuntimeTest, CoalescesMixedVfLanesAndDispatchesWrappedRecordsInOrder)
 {
     ASSERT_NO_FATAL_FAILURE(CollectWrappedFifo(false, ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF));

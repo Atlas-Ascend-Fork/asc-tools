@@ -642,11 +642,11 @@ __simt_callee__ __aicore__ inline void WriteSimtFifoRecord(
         MarkSimtFifoLoss(write, firstLoss, reason, core, slot, sequence, ack);
     } else {
         payload.invocationId = lane->invocationId;
-        payload.reserved = static_cast<uint32_t>(
-            begin   ? AclsanSimtRecordKind::Begin :
-            end     ? AclsanSimtRecordKind::End :
-            barrier ? AclsanSimtRecordKind::Barrier :
-                      AclsanSimtRecordKind::Memory);
+        const auto kind = begin   ? AclsanSimtRecordKind::Begin :
+                          end     ? AclsanSimtRecordKind::End :
+                          barrier ? AclsanSimtRecordKind::Barrier :
+                                    AclsanSimtRecordKind::Memory;
+        payload.reserved = MakeSimtRecordReserved(kind, SimtRecordAddressSpace(payload.reserved));
         auto* record = reinterpret_cast<__gm__ AclsanSimtRawTraceRecord*>(coreAddress + SimtFifoRecordsOffset) +
                        slot * ASCSAN_SIMT_FIFO_CAPACITY + sequence % ASCSAN_SIMT_FIFO_CAPACITY;
         StoreSimtFifoPayload(record, payload);
@@ -697,6 +697,27 @@ __simt_callee__ __aicore__ inline void WriteSimtTraceRecord(
     const uint64_t linear = x + static_cast<uint64_t>(dimX) * (y + static_cast<uint64_t>(dimY) * z);
     auto* coreAddress = memInfo + ASCSAN_SIMT_SEGMENT_OFFSET + sizeof(AclsanSimtTraceHeader) +
                         static_cast<uint64_t>(coreId) * ASCSAN_SIMT_CORE_BYTES;
+    // Generic LD/ST uses a SYS_VA aperture for both GM and UB. Resolve that
+    // aperture before selecting the FIFO or legacy trace format so both paths
+    // classify the same access consistently.
+    const bool genericLoad = instructionId >= SIMT_LD_FIRST && instructionId <= SIMT_LD_LAST;
+    const bool genericStore = instructionId >= SIMT_ST_FIRST && instructionId <= SIMT_ST_LAST;
+    auto addressSpace = AclsanSimtRecordAddressSpace::Unspecified;
+    uint64_t memcheckUbOffset = 0U;
+    bool genericUbForMemcheck = false;
+    if ((genericLoad || genericStore) && sidecar->shadowCount == 0U) {
+        const uint64_t sysVaBase = static_cast<uint64_t>(__cce_scalar::get_sys_va_base());
+        if (ResolveSimtUbOffset(base, offset, elementBytes, sysVaBase, memcheckUbOffset)) {
+            // UB memcheck currently reports writes. A UB load must not be
+            // misrouted to the GM checker, while a store is normalized to the
+            // physical UB offset and retains its original opcode.
+            genericUbForMemcheck = true;
+            addressSpace = AclsanSimtRecordAddressSpace::UB;
+            if (genericLoad) {
+                return;
+            }
+        }
+    }
     if (fifo) {
         bool ubAccess = false;
         if (sidecar->shadowCount != 0U && IsSimtGenericMemoryInstruction(instructionId)) {
@@ -708,6 +729,9 @@ __simt_callee__ __aicore__ inline void WriteSimtTraceRecord(
             } else if (!sidecar->collectGm) {
                 return;
             }
+        } else if (genericUbForMemcheck) {
+            base = memcheckUbOffset;
+            offset = 0;
         }
         const uint32_t blockId = static_cast<uint32_t>(__cce_simt_get_BLOCKID());
         const uint32_t aiv = sidecar->shadowCount == SIMT_AIV_COUNT ?
@@ -737,7 +761,7 @@ __simt_callee__ __aicore__ inline void WriteSimtTraceRecord(
             static_cast<uint16_t>(dimX),
             static_cast<uint16_t>(dimY),
             static_cast<uint16_t>(dimZ),
-            0U};
+            MakeSimtRecordReserved(AclsanSimtRecordKind::Memory, addressSpace)};
         if (instructionId == ASCSAN_SIMT_START_INSTRUCTION_ID) {
             payload.base = static_cast<uint64_t>(__cce_simt_get_para_base_imp());
         }
@@ -810,7 +834,7 @@ __simt_callee__ __aicore__ inline void WriteSimtTraceRecord(
     record->blockDimX = dimX;
     record->blockDimY = dimY;
     record->blockDimZ = dimZ;
-    record->reserved = 0;
+    record->reserved = MakeSimtRecordReserved(AclsanSimtRecordKind::Memory, addressSpace);
     // Host consumes this sidecar only after successful stream synchronization.
     thread->recordCount = index + 1U;
 }

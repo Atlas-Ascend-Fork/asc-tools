@@ -1893,7 +1893,7 @@ void DispatchSimtFifoBatch(PendingTrace& pending, const SimtFifoBatch& batch)
             }
             continue;
         }
-        const auto kind = static_cast<AclsanSimtRecordKind>(record.reserved);
+        const auto kind = SimtRecordKind(record.reserved);
         if (kind == AclsanSimtRecordKind::Begin) {
             fifo.cores[batch.core].parameterBases[batch.slot] = pending.pureSimt ? record.base : 0U;
             continue;
@@ -3184,7 +3184,8 @@ static aclError ReservePendingTrace(PreparedTraceLaunch& prepared, TraceArgument
 aclError PrepareTraceLaunch(
     aclrtFuncHandle function, uint32_t blockCount, const void* hostArgs, size_t argsSize,
     const aclrtPlaceHolderInfo* placeholders, size_t placeholderCount, TraceArgumentMode argumentMode,
-    PreparedTraceLaunch& prepared, const aclrtLaunchKernelCfg* config, bool pureSimt) noexcept
+    PreparedTraceLaunch& prepared, const aclrtLaunchKernelCfg* config, bool pureSimt,
+    uint64_t pureSimtDynUbufBytes) noexcept
 {
     try {
         const auto launchId = prepared.launchId;
@@ -3213,6 +3214,11 @@ aclError PrepareTraceLaunch(
                     prepared.ubMetadata.dynamicBytes = config->attrs[index].value.dynUBufSize;
                 }
             }
+        }
+        if (pureSimt) {
+            // The SIMT launch APIs pass the dynamic UB size as a dedicated parameter instead of a
+            // launch attribute, so the config scan above cannot see it.
+            prepared.ubMetadata.dynamicBytes = pureSimtDynUbufBytes;
         }
         prepared.instrumented = true;
         prepared.blockCount = blockCount;

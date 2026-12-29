@@ -125,6 +125,18 @@ bool RendersNewPipelineDefinitions()
     const std::string_view reduce = FindProbeDefinition(simt.source, "__npu_check_probe_red_g_u32");
     CHECK(reduce.find("uint64_t base)") != std::string_view::npos);
     CHECK(reduce.find("WriteSimtTraceRecord(memInfo, pc, bid, 356, base, 0, 4U)") != std::string_view::npos);
+    const std::string_view ubStore = FindProbeDefinition(simt.source, "__npu_check_probe_simt_sts_b32");
+    CHECK(ubStore.find("WriteSimtTraceRecord(memInfo, pc, bid, 344, base, offset, 4U)") != std::string_view::npos);
+    const GeneratedProbeSource simtUbAtomicReduce = GenerateProbeSource("dav-3510", ProbeGroup::SimtUbAtomicReduce);
+    CHECK(simtUbAtomicReduce.success);
+    const std::string_view ubAtomicAdd =
+        FindProbeDefinition(simtUbAtomicReduce.source, "__npu_check_probe_atom_add_s_u32");
+    CHECK(ubAtomicAdd.find("WriteSimtTraceRecord(memInfo, pc, bid, 365, base, 0, 4U)") != std::string_view::npos);
+    const std::string_view ubReduce = FindProbeDefinition(simtUbAtomicReduce.source, "__npu_check_probe_red_s_u32");
+    CHECK(ubReduce.find("WriteSimtTraceRecord(memInfo, pc, bid, 350, base, 0, 4U)") != std::string_view::npos);
+    const std::string_view ubReduceHalf =
+        FindProbeDefinition(simtUbAtomicReduce.source, "__npu_check_probe_red_s_fp16");
+    CHECK(ubReduceHalf.find("WriteSimtTraceRecord(memInfo, pc, bid, 353, base, 0, 2U)") != std::string_view::npos);
     return true;
 }
 

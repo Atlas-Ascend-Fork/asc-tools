@@ -234,6 +234,32 @@ TEST(SimtUbHostTest, StoresAtomicsAndReductionsPreserveThreadAndLaunchContext)
     EXPECT_TRUE(TranslateSimtUbTraceRecord(parsed, layout).has_value()); // Collector established UB.
     EXPECT_FALSE(TranslateSimtUbTraceRecord(Record(InstrType::SIMT_LDG_B32), layout));
 }
+TEST(SimtUbHostTest, GenericStKeepsOpcodeWhenAddressSpaceIsTaggedAsUb)
+{
+    AclsanUbLayout layout{};
+    ASSERT_TRUE(BuildSimtUbLayout(SocVersion::DAV_3510, Metadata(), layout));
+    for (const auto instruction : {InstrType::SIMT_ST_B8, InstrType::SIMT_ST_B16, InstrType::SIMT_ST_B32}) {
+        auto parsed = Record(instruction);
+        parsed.record.offset = 0;
+        EXPECT_FALSE(IsSimtUbTraceRecord(parsed)); // Without a space tag, generic ST stays on the GM path.
+        parsed.record.reserved = MakeSimtRecordReserved(AclsanSimtRecordKind::Memory, AclsanSimtRecordAddressSpace::UB);
+        EXPECT_TRUE(IsSimtUbTraceRecord(parsed));
+        const auto data = TranslateSimtUbTraceRecord(parsed, layout);
+        ASSERT_TRUE(data);
+        EXPECT_EQ(data->instructionId, static_cast<uint32_t>(instruction));
+        EXPECT_EQ(data->memorySpace, ACLSAN_DEVICE_MEMORY_SPACE_UB);
+        EXPECT_EQ(data->address, 0x13078U);
+        const uint32_t expectedBytes = instruction == InstrType::SIMT_ST_B8  ? 1U :
+                                       instruction == InstrType::SIMT_ST_B16 ? 2U :
+                                                                               4U;
+        EXPECT_EQ(data->layout.range.bytes, expectedBytes);
+    }
+    auto invalid = Record(InstrType::SIMT_ST_B32);
+    invalid.record.reserved =
+        MakeSimtRecordReserved(AclsanSimtRecordKind::Memory, AclsanSimtRecordAddressSpace::UB) | 0x10U;
+    EXPECT_FALSE(IsSimtUbTraceRecord(invalid));
+    EXPECT_FALSE(TranslateSimtUbTraceRecord(invalid, layout));
+}
 TEST(SimtUbHostTest, UbMemoryOwnerMatchesTheExecutingVectorCoreAndBlock)
 {
     for (const auto instruction : {InstrType::SIMT_STS_B32, InstrType::ATOM_CAS_S_U32, InstrType::RED_S_FP32}) {
@@ -271,6 +297,9 @@ TEST(SimtUbHostTest, AddressExpressionOverflowCannotWrapIntoAllocatedUb)
     ASSERT_TRUE(data);
     EXPECT_EQ(data->address, 4U);
     parsed.record.reserved = 1;
+    EXPECT_FALSE(TranslateSimtUbTraceRecord(parsed, {}));
+    parsed.record.reserved =
+        MakeSimtRecordReserved(AclsanSimtRecordKind::Memory, AclsanSimtRecordAddressSpace::UB) | 0x10U;
     EXPECT_FALSE(TranslateSimtUbTraceRecord(parsed, {}));
     parsed.record.reserved = 0;
     parsed.record.threadX = 32;

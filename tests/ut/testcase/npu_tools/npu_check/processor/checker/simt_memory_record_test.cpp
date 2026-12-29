@@ -271,6 +271,22 @@ TEST(SimtTraceTest, TranslatesGmAccessWidthsAndRejectsUnknownInstructions)
     }
     ParsedSimtTraceRecord unknown{};
     EXPECT_FALSE(TranslateSimtTraceRecord(unknown).has_value());
+
+    ParsedSimtTraceRecord ubTagged{};
+    ubTagged.record.instructionId = static_cast<uint32_t>(InstrType::SIMT_ST_B32);
+    ubTagged.record.reserved = MakeSimtRecordReserved(AclsanSimtRecordKind::Memory, AclsanSimtRecordAddressSpace::UB);
+    EXPECT_FALSE(TranslateSimtTraceRecord(ubTagged).has_value());
+
+    ParsedSimtTraceRecord nonMemoryKind{};
+    nonMemoryKind.record.instructionId = static_cast<uint32_t>(InstrType::SIMT_ST_B32);
+    nonMemoryKind.record.reserved =
+        MakeSimtRecordReserved(AclsanSimtRecordKind::Begin, AclsanSimtRecordAddressSpace::Unspecified);
+    EXPECT_FALSE(TranslateSimtTraceRecord(nonMemoryKind).has_value());
+
+    ParsedSimtTraceRecord invalidBits{};
+    invalidBits.record.instructionId = static_cast<uint32_t>(InstrType::SIMT_ST_B32);
+    invalidBits.record.reserved = 0x10U;
+    EXPECT_FALSE(TranslateSimtTraceRecord(invalidBits).has_value());
 }
 
 TEST(SimtTraceTest, RejectsMissingOrTruncatedSidecar)
@@ -322,6 +338,48 @@ TEST(SimtTraceTest, FifoTracksManyCoresAcrossOutOfOrderCompletions)
     EXPECT_FALSE(observe(core, 65, 0, false));
     EXPECT_FALSE(observe(core, 256, 1, true));
     EXPECT_FALSE(tracker.Complete(1));
+}
+
+TEST(SimtTraceTest, ResolvesSharedUbWindowWithoutArithmeticWraparound)
+{
+    constexpr uint64_t sysVaBase = 0x100000000ULL;
+    constexpr uint64_t sharedBase = sysVaBase + SIMT_SHARED_BASE_OFFSET;
+    uint64_t ubOffset = UINT64_MAX;
+    EXPECT_TRUE(ResolveSimtUbOffset(sharedBase, 0, 4, sysVaBase, ubOffset));
+    EXPECT_EQ(ubOffset, 0U);
+    EXPECT_TRUE(ResolveSimtUbOffset(sharedBase + SIMT_SHARED_WINDOW_BYTES - 4U, 0, 4, sysVaBase, ubOffset));
+    EXPECT_EQ(ubOffset, SIMT_SHARED_WINDOW_BYTES - 4U);
+    EXPECT_TRUE(ResolveSimtUbOffset(sharedBase + 4U, -1, 4, sysVaBase, ubOffset));
+    EXPECT_EQ(ubOffset, 0U);
+    EXPECT_FALSE(ResolveSimtUbOffset(sharedBase + SIMT_SHARED_WINDOW_BYTES, 0, 4, sysVaBase, ubOffset));
+    EXPECT_FALSE(ResolveSimtUbOffset(sharedBase, INT64_MIN, 4, sysVaBase, ubOffset));
+    EXPECT_FALSE(ResolveSimtUbOffset(UINT64_MAX, 1, 4, sysVaBase, ubOffset));
+    EXPECT_FALSE(ResolveSimtUbOffset(sharedBase, 0, 0, sysVaBase, ubOffset));
+}
+
+TEST(SimtTraceTest, FifoAcceptsUbSpaceTagOnlyOnWellFormedMemoryRecords)
+{
+    SimtFifoBoundaries tracker;
+    constexpr auto core = ASCSAN_AIC_CORES_PER_DIE;
+    AclsanSimtRawTraceRecord record{};
+    record.invocationId = 1;
+    record.blockDimX = record.blockDimY = record.blockDimZ = 1;
+    const auto observe = [&](AclsanSimtRecordKind kind, AclsanSimtRecordAddressSpace space, uint32_t instruction) {
+        record.reserved = MakeSimtRecordReserved(kind, space);
+        record.instructionId = instruction;
+        return tracker.Observe(record, core, 0, 1);
+    };
+    EXPECT_FALSE(
+        observe(AclsanSimtRecordKind::Begin, AclsanSimtRecordAddressSpace::UB, ASCSAN_SIMT_START_INSTRUCTION_ID));
+    ASSERT_TRUE(observe(
+        AclsanSimtRecordKind::Begin, AclsanSimtRecordAddressSpace::Unspecified, ASCSAN_SIMT_START_INSTRUCTION_ID));
+    ASSERT_TRUE(observe(
+        AclsanSimtRecordKind::Memory, AclsanSimtRecordAddressSpace::UB, static_cast<uint32_t>(InstrType::SIMT_ST_B32)));
+    record.reserved = MakeSimtRecordReserved(AclsanSimtRecordKind::Memory, AclsanSimtRecordAddressSpace::UB) | 0x10U;
+    EXPECT_FALSE(tracker.Observe(record, core, 0, 1));
+    ASSERT_TRUE(
+        observe(AclsanSimtRecordKind::End, AclsanSimtRecordAddressSpace::Unspecified, ASCSAN_SIMT_END_INSTRUCTION_ID));
+    EXPECT_TRUE(tracker.Complete(1));
 }
 
 TEST(SimtTraceTest, RetiringNewerCallDoesNotHideOlderCall)

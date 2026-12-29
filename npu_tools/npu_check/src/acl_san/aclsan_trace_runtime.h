@@ -150,7 +150,8 @@ uint64_t ReserveTraceLaunchId();
 aclError PrepareTraceLaunch(
     aclrtFuncHandle function, uint32_t blockCount, const void* hostArgs, size_t argsSize,
     const aclrtPlaceHolderInfo* placeholders, size_t placeholderCount, TraceArgumentMode argumentMode,
-    PreparedTraceLaunch& prepared, const aclrtLaunchKernelCfg* config = nullptr, bool pureSimt = false) noexcept;
+    PreparedTraceLaunch& prepared, const aclrtLaunchKernelCfg* config = nullptr, bool pureSimt = false,
+    uint64_t pureSimtDynUbufBytes = 0) noexcept;
 void CompleteTraceLaunch(
     PreparedTraceLaunch&& prepared, aclrtFuncHandle function, aclrtStream stream, aclError launchResult) noexcept;
 uint64_t CompletedLaunchBeforeFree(uint32_t deviceId) noexcept;

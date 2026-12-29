@@ -308,6 +308,50 @@ constexpr uint32_t ASCSAN_SIMT_RECORDS_PER_THREAD = static_cast<uint32_t>(
     sizeof(AclsanSimtRawTraceRecord));
 
 enum class AclsanSimtRecordKind : uint32_t { Memory = 0, Begin, End, Barrier, Summary, Conflict };
+enum class AclsanSimtRecordAddressSpace : uint32_t { Unspecified = 0, UB = 1 };
+
+constexpr uint32_t SIMT_RECORD_KIND_MASK = 0x7U;
+constexpr uint32_t SIMT_RECORD_ADDRESS_SPACE_SHIFT = 3U;
+constexpr uint32_t SIMT_RECORD_ADDRESS_SPACE_MASK = 0x3U << SIMT_RECORD_ADDRESS_SPACE_SHIFT;
+static_assert((SIMT_RECORD_KIND_MASK & SIMT_RECORD_ADDRESS_SPACE_MASK) == 0U);
+
+#if defined(__NPU_ARCH__)
+#define ACLSAN_DEVICE_INLINE __simt_callee__ __aicore__ inline
+#else
+#define ACLSAN_DEVICE_INLINE inline
+#endif
+
+ACLSAN_DEVICE_INLINE uint32_t MakeSimtRecordReserved(
+    AclsanSimtRecordKind kind, AclsanSimtRecordAddressSpace space = AclsanSimtRecordAddressSpace::Unspecified) noexcept
+{
+    return (static_cast<uint32_t>(kind) & SIMT_RECORD_KIND_MASK) |
+           ((static_cast<uint32_t>(space) << SIMT_RECORD_ADDRESS_SPACE_SHIFT) & SIMT_RECORD_ADDRESS_SPACE_MASK);
+}
+
+ACLSAN_DEVICE_INLINE AclsanSimtRecordKind SimtRecordKind(uint32_t reserved) noexcept
+{
+    return static_cast<AclsanSimtRecordKind>(reserved & SIMT_RECORD_KIND_MASK);
+}
+
+ACLSAN_DEVICE_INLINE AclsanSimtRecordAddressSpace SimtRecordAddressSpace(uint32_t reserved) noexcept
+{
+    return static_cast<AclsanSimtRecordAddressSpace>(
+        (reserved & SIMT_RECORD_ADDRESS_SPACE_MASK) >> SIMT_RECORD_ADDRESS_SPACE_SHIFT);
+}
+
+ACLSAN_DEVICE_INLINE bool IsValidSimtRecordReserved(uint32_t reserved) noexcept
+{
+    if ((reserved & ~(SIMT_RECORD_KIND_MASK | SIMT_RECORD_ADDRESS_SPACE_MASK)) != 0U) {
+        return false;
+    }
+    const auto kind = SimtRecordKind(reserved);
+    const auto space = SimtRecordAddressSpace(reserved);
+    if (static_cast<uint32_t>(kind) > static_cast<uint32_t>(AclsanSimtRecordKind::Conflict) ||
+        (space != AclsanSimtRecordAddressSpace::Unspecified && space != AclsanSimtRecordAddressSpace::UB)) {
+        return false;
+    }
+    return kind == AclsanSimtRecordKind::Memory || space == AclsanSimtRecordAddressSpace::Unspecified;
+}
 
 constexpr uint32_t SIMT_UB_BYTES = 256U * 1024U;
 constexpr uint32_t SIMT_REGION_BYTES = 256U;
@@ -323,6 +367,8 @@ constexpr uint32_t SIMT_ST_LAST = 114U;
 constexpr uint32_t SIMT_LDS_FIRST = 335U;
 constexpr uint32_t SIMT_STS_FIRST = 342U;
 constexpr uint32_t SIMT_STS_LAST = 346U;
+constexpr uint64_t SIMT_SHARED_BASE_OFFSET = 0x80000U;
+constexpr uint64_t SIMT_SHARED_WINDOW_BYTES = 512U * 1024U;
 
 #if defined(__CCE__)
 #define ACLSAN_SIMT_ACCESS_FUNCTION __simt_callee__ __aicore__
@@ -381,7 +427,24 @@ ACLSAN_SIMT_ACCESS_FUNCTION constexpr SimtAction TrackSimtAccess(SimtTidState& s
 
 #include "simt_access.inl"
 
+ACLSAN_SIMT_ACCESS_FUNCTION inline bool ResolveSimtUbOffset(
+    uint64_t base, int64_t offset, uint32_t elementBytes, uint64_t sysVaBase, uint64_t& ubOffset) noexcept
+{
+    uint64_t address = 0U;
+    if (!ResolveSimtEffectiveAddress(base, offset, elementBytes, address) ||
+        sysVaBase > UINT64_MAX - SIMT_SHARED_BASE_OFFSET) {
+        return false;
+    }
+    const uint64_t sharedBase = sysVaBase + SIMT_SHARED_BASE_OFFSET;
+    if (address < sharedBase) {
+        return false;
+    }
+    ubOffset = address - sharedBase;
+    return ubOffset < SIMT_SHARED_WINDOW_BYTES;
+}
+
 #undef ACLSAN_SIMT_ACCESS_FUNCTION
+#undef ACLSAN_DEVICE_INLINE
 
 static_assert(sizeof(TrackingEntry) == 12U && sizeof(SimtTidState) == sizeof(uint32_t));
 

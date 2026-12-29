@@ -14,6 +14,12 @@
 
 namespace aclsan {
 namespace {
+static_assert(SIMT_LD_FIRST == static_cast<uint32_t>(InstrType::SIMT_LD_U8));
+static_assert(SIMT_LD_LAST == static_cast<uint32_t>(InstrType::SIMT_LD_B32));
+static_assert(SIMT_ST_FIRST == static_cast<uint32_t>(InstrType::SIMT_ST_B8));
+static_assert(SIMT_ST_LAST == static_cast<uint32_t>(InstrType::SIMT_ST_B32));
+static_assert(SIMT_STS_FIRST == static_cast<uint32_t>(InstrType::SIMT_STS_B8));
+
 uint32_t WriteBytes(InstrType instruction)
 {
     constexpr uint32_t byteStoreBytes = sizeof(uint8_t);
@@ -110,6 +116,15 @@ void SetSimtUbExecutionContext(const ParsedSimtTraceRecord& parsed, uint32_t byt
         static_cast<uint32_t>(ACLSAN_SIMT_CONTEXT_INVOCATION) | static_cast<uint32_t>(ACLSAN_SIMT_CONTEXT_THREAD) |
         static_cast<uint32_t>(ACLSAN_SIMT_CONTEXT_BLOCK_DIM) | static_cast<uint32_t>(ACLSAN_SIMT_CONTEXT_ADDRESS);
 }
+
+// Evaluate the addressing expression before narrowing, so overflowing a 64-bit
+// base cannot wrap an invalid UB address back into a valid region.
+uint64_t SimtUbAccessAddress(const AclsanSimtRawTraceRecord& raw, uint32_t bytes)
+{
+    const __int128 address = static_cast<__int128>(raw.base) + static_cast<__int128>(raw.offset) * bytes;
+    return address < 0 || address > std::numeric_limits<uint64_t>::max() ? std::numeric_limits<uint64_t>::max() :
+                                                                           static_cast<uint64_t>(address);
+}
 } // namespace
 
 AclsanDeviceSimtUbRaceAccessData TranslateSimtUbRaceAccessCall(const ParsedTraceRecord& parsed) noexcept
@@ -186,9 +201,17 @@ AclsanDeviceSimtUbRaceAccessData TranslateSimtUbRaceAccess(const ParsedSimtTrace
 
 bool IsSimtUbTraceRecord(const ParsedSimtTraceRecord& parsed) noexcept
 {
-    const auto instruction = static_cast<InstrType>(parsed.record.instructionId);
-    return WriteBytes(instruction) != 0 && instruction != InstrType::SIMT_ST_B8 &&
-           instruction != InstrType::SIMT_ST_B16 && instruction != InstrType::SIMT_ST_B32;
+    const auto& raw = parsed.record;
+    if (!IsValidSimtRecordReserved(raw.reserved) || SimtRecordKind(raw.reserved) != AclsanSimtRecordKind::Memory) {
+        return false;
+    }
+    const auto instruction = static_cast<InstrType>(raw.instructionId);
+    if (WriteBytes(instruction) == 0) {
+        return false;
+    }
+    return SimtRecordAddressSpace(raw.reserved) == AclsanSimtRecordAddressSpace::UB ||
+           (instruction != InstrType::SIMT_ST_B8 && instruction != InstrType::SIMT_ST_B16 &&
+            instruction != InstrType::SIMT_ST_B32);
 }
 
 std::optional<AclsanSimtUbMemoryAccessData> TranslateSimtUbTraceRecord(
@@ -197,16 +220,13 @@ std::optional<AclsanSimtUbMemoryAccessData> TranslateSimtUbTraceRecord(
     const auto& raw = parsed.record;
     const auto instruction = static_cast<InstrType>(raw.instructionId);
     const uint32_t bytes = WriteBytes(instruction);
-    if (bytes == 0 || raw.reserved != 0 || raw.blockDimX == 0 || raw.blockDimY == 0 || raw.blockDimZ == 0 ||
-        raw.threadX >= raw.blockDimX || raw.threadY >= raw.blockDimY || raw.threadZ >= raw.blockDimZ) {
+    if (bytes == 0 || !IsValidSimtRecordReserved(raw.reserved) ||
+        SimtRecordKind(raw.reserved) != AclsanSimtRecordKind::Memory || raw.blockDimX == 0 || raw.blockDimY == 0 ||
+        raw.blockDimZ == 0 || raw.threadX >= raw.blockDimX || raw.threadY >= raw.blockDimY ||
+        raw.threadZ >= raw.blockDimZ) {
         return std::nullopt;
     }
-    // Evaluate the addressing expression before narrowing, so overflowing a
-    // 64-bit base cannot wrap an invalid UB address back into a valid region.
-    const __int128 address = static_cast<__int128>(raw.base) + static_cast<__int128>(raw.offset) * bytes;
-    const uint64_t ubAddress = address < 0 || address > std::numeric_limits<uint64_t>::max() ?
-                                   std::numeric_limits<uint64_t>::max() :
-                                   static_cast<uint64_t>(address);
+    const uint64_t ubAddress = SimtUbAccessAddress(raw, bytes);
     AclsanSimtUbMemoryAccessData data{};
     SetSimtUbExecutionContext(parsed, bytes, data);
     data.address = ubAddress;

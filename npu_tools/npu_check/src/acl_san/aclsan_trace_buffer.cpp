@@ -107,13 +107,16 @@ bool SimtFifoBoundaries::Observe(
         record.threadY >= record.blockDimY || record.threadZ >= record.blockDimZ) {
         return false;
     }
+    if (!IsValidSimtRecordReserved(record.reserved)) {
+        return false;
+    }
     const uint32_t lane =
         record.threadX + static_cast<uint32_t>(record.blockDimX) *
                              (record.threadY + static_cast<uint32_t>(record.blockDimY) * record.threadZ);
     if (slot != SimtFifoLaneSlot(record.blockId, static_cast<uint32_t>(lanes), lane)) {
         return false;
     }
-    const auto kind = static_cast<AclsanSimtRecordKind>(record.reserved);
+    const auto kind = SimtRecordKind(record.reserved);
     const bool race = kind == AclsanSimtRecordKind::Summary || kind == AclsanSimtRecordKind::Conflict;
     const bool needsBegin = race || kind == AclsanSimtRecordKind::Memory || kind == AclsanSimtRecordKind::Barrier ||
                             kind == AclsanSimtRecordKind::End;

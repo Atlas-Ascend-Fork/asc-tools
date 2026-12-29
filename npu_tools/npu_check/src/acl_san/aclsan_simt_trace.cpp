@@ -122,6 +122,10 @@ AclsanDeviceSimtSyncData TranslateSimtBarrier(const ParsedSimtTraceRecord& parse
 std::optional<AclsanDeviceMemoryAccessData> TranslateSimtTraceRecord(const ParsedSimtTraceRecord& parsed) noexcept
 {
     const auto& raw = parsed.record;
+    if (!IsValidSimtRecordReserved(raw.reserved) || SimtRecordKind(raw.reserved) != AclsanSimtRecordKind::Memory ||
+        SimtRecordAddressSpace(raw.reserved) != AclsanSimtRecordAddressSpace::Unspecified) {
+        return std::nullopt;
+    }
     const uint32_t width = SimtInstructionElementBytes(raw.instructionId);
     if (width == 0) {
         return std::nullopt;
