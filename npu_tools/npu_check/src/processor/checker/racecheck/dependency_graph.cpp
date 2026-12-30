@@ -17,6 +17,7 @@
 #include "dbi/trace_buffer_abi.h"
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <set>
@@ -390,22 +391,22 @@ private:
                     static_cast<unsigned long long>(access.header.pc));
         }
     }
-    using FragmentCounts = std::map<Instruction, std::pair<uint32_t, std::set<uint32_t>>>;
     using VfEventCounts = std::map<Instruction, size_t>;
 
     void ValidateInstructionIdentities()
     {
-        std::map<std::pair<uint64_t, std::optional<uint64_t>>, std::pair<AclsanDeviceEventHeader, InstructionKind>>
+        // The input vectors remain in place until SortEvents. Retain the first header by reference.
+        std::map<
+            std::pair<uint64_t, std::optional<uint64_t>>, std::pair<const AclsanDeviceEventHeader*, InstructionKind>>
             identities;
         const auto identity = [this, &identities](
                                   const AclsanDeviceEventHeader& h, const Instruction& key, InstructionKind kind) {
             const auto& [domain, instructionId, vfSequence, launchId] = key;
-            const auto [it, inserted] =
-                identities.emplace(std::make_pair(instructionId, vfSequence), std::make_pair(h, kind));
+            const auto& [first, firstKind] =
+                identities.try_emplace(identities.end(), std::make_pair(instructionId, vfSequence), &h, kind)->second;
             if (h.instrExecId == 0 ||
-                (!inserted && (it->second.second != kind || DomainOf(it->second.first) != DomainOf(h) ||
-                               it->second.first.pc != h.pc || it->second.first.siteId != h.siteId ||
-                               it->second.first.pipeline != h.pipeline))) {
+                (first != &h && (firstKind != kind || DomainOf(*first) != domain || first->pc != h.pc ||
+                                 first->siteId != h.siteId || first->pipeline != h.pipeline))) {
                 reasons.insert("instruction_identity_mismatch");
             }
         };
@@ -423,14 +424,26 @@ private:
         }
     }
 
+    template <class T, class Less>
+    static void SortEventsIfNeeded(std::vector<T>& records, Less less)
+    {
+        // A single producer often emits the final order. Still sort ties so that duplicate
+        // handling selects exactly the same representative for conflicting descriptors.
+        const auto unordered = [&](const T& a, const T& b) { return !less(a, b); };
+        if (std::adjacent_find(records.begin(), records.end(), unordered) != records.end()) {
+            std::sort(records.begin(), records.end(), less);
+        }
+    }
+
     void SortEvents()
     {
         // Stable identities, independent of callback interleaving, determine tie breaks only.
-        std::sort(memory.begin(), memory.end(), [](const auto& a, const auto& b) {
+        SortEventsIfNeeded(memory, [](const auto& a, const auto& b) {
             return std::make_pair(Key(a), a.accessIndex) < std::make_pair(Key(b), b.accessIndex);
         });
-        std::sort(sync.begin(), sync.end(), [](const auto& a, const auto& b) { return Key(a.header) < Key(b.header); });
-        std::sort(vfs.begin(), vfs.end(), [](const auto& a, const auto& b) { return Key(a.header) < Key(b.header); });
+        const auto byHeader = [](const auto& a, const auto& b) { return Key(a.header) < Key(b.header); };
+        SortEventsIfNeeded(sync, byHeader);
+        SortEventsIfNeeded(vfs, byHeader);
     }
 
     void NormalizeVfMetadata()
@@ -533,16 +546,20 @@ private:
         return access;
     }
 
-    void NormalizeMemoryOperands(FragmentCounts& counts, VfEventCounts& vfAccessCounts)
+    size_t NormalizeInstruction(size_t index, const Instruction& key, VfEventCounts& vfAccessCounts)
     {
-        std::map<std::pair<Instruction, uint32_t>, size_t> accessKeys;
-        std::map<Instruction, const AclsanDeviceMemoryAccessData*> instructionMetadata;
-        for (const auto& a : memory) {
-            const auto key = Key(a);
-            const auto accessKey = std::make_pair(key, a.accessIndex);
-            const auto old = accessKeys.lower_bound(accessKey);
-            if (old != accessKeys.end() && old->first == accessKey) {
-                if (!SameMemory(accesses[old->second].data, a))
+        // SortEvents groups each instruction and its access indices. Keep only the current
+        // group's metadata and the last operand that actually produced an access node.
+        const AclsanDeviceMemoryAccessData* first = nullptr;
+        const AclsanDeviceMemoryAccessData* accepted = nullptr;
+        const auto skipped = skippedFragments.find(key);
+        uint32_t lastIndex = UINT32_MAX;
+        uint32_t expected = 0;
+        size_t observed = 0;
+        for (; index < memory.size() && Key(memory[index]) == key; ++index) {
+            const auto& a = memory[index];
+            if (accepted && accepted->accessIndex == a.accessIndex) {
+                if (!SameMemory(*accepted, a))
                     reasons.insert("conflicting_duplicate");
                 continue;
             }
@@ -551,41 +568,45 @@ private:
                 reasons.insert("invalid_access_identity");
                 continue;
             }
-            const auto [metadata, inserted] = instructionMetadata.try_emplace(key, &a);
-            if (!inserted) {
-                const auto& first = *metadata->second;
-                if (first.vfInstrValid != a.vfInstrValid ||
-                    (a.vfInstrValid != 0U &&
-                     (first.accessMode != a.accessMode || first.vfInstrExecSeq != a.vfInstrExecSeq))) {
-                    reasons.insert("vf_group_identity_mismatch");
-                }
+            if (!first) {
+                first = &a;
+            } else if (
+                first->vfInstrValid != a.vfInstrValid ||
+                (a.vfInstrValid != 0U &&
+                 (first->accessMode != a.accessMode || first->vfInstrExecSeq != a.vfInstrExecSeq))) {
+                reasons.insert("vf_group_identity_mismatch");
             }
-            auto& count = counts.try_emplace(counts.end(), key)->second;
-            if (count.first != 0 && count.first != a.accessCount)
+            if (expected != 0 && expected != a.accessCount)
                 reasons.insert("access_count_mismatch");
-            count.first = a.accessCount;
-            count.second.insert(a.accessIndex);
+            expected = a.accessCount;
+            // Account for the union with skipped fragments, including valid descriptors
+            // whose access node is subsequently rejected.
+            if (a.accessIndex != lastIndex) {
+                if (skipped == skippedFragments.end() || skipped->second.count(a.accessIndex) == 0)
+                    ++observed;
+                lastIndex = a.accessIndex;
+            }
             const auto node = NormalizeAccessNode(a, key, vfAccessCounts);
             if (!node.has_value()) {
                 continue;
             }
-            auto access = NormalizeAccessCoverage(a, *node);
-            accessKeys.emplace_hint(old, accessKey, accesses.size());
-            accesses.push_back(std::move(access));
+            accesses.push_back(NormalizeAccessCoverage(a, *node));
+            accepted = &a;
         }
+        if (skipped != skippedFragments.end()) {
+            observed += std::distance(skipped->second.begin(), skipped->second.lower_bound(expected));
+        }
+        if (expected != observed)
+            reasons.insert("missing_access_fragment");
+        return index;
     }
 
-    void ValidateAccessFragments(FragmentCounts& counts)
+    void NormalizeMemoryOperands(VfEventCounts& vfAccessCounts)
     {
-        for (auto& c : counts) {
-            auto& observed = c.second.second;
-            const auto skipped = skippedFragments.find(c.first);
-            if (skipped != skippedFragments.end()) {
-                const auto end = skipped->second.lower_bound(c.second.first);
-                observed.insert(skipped->second.begin(), end);
-            }
-            if (c.second.first != observed.size())
-                reasons.insert("missing_access_fragment");
+        accesses.reserve(memory.size());
+        size_t index = 0;
+        while (index < memory.size()) {
+            index = NormalizeInstruction(index, Key(memory[index]), vfAccessCounts);
         }
     }
 
@@ -669,11 +690,9 @@ private:
         SortEvents();
         NormalizeVfMetadata();
         AnalysisPhaseTimer phase(ObservedLaunchId(), "normalize_operands");
-        FragmentCounts counts;
         VfEventCounts vfAccessCounts;
         VfEventCounts vfBarrierCounts;
-        NormalizeMemoryOperands(counts, vfAccessCounts);
-        ValidateAccessFragments(counts);
+        NormalizeMemoryOperands(vfAccessCounts);
         NormalizeVfBarriers(vfBarrierCounts);
         FinalizeVfGraphs(vfAccessCounts, vfBarrierCounts);
         NormalizeSyncEvents();
@@ -777,6 +796,7 @@ private:
         std::vector<UnitAccess> reads;
     };
     struct UnitPartition {
+        bool needsExpansion = false;
         std::map<std::tuple<Domain, uint64_t, uint64_t>, UnitQueues> units;
         std::map<Domain, std::set<uint64_t>> boundaries;
         std::map<std::pair<Instruction, uint64_t>, size_t> nodes;
@@ -806,6 +826,8 @@ private:
         // protocol histories. Partition at every observed unit boundary, retaining
         // byte-precise footprints while avoiding one node per 512 bytes of a tile.
         for (const auto& access : accesses) {
+            if (access.data.unitFlag != 0 || access.data.header.pipeline == ACLSAN_DEVICE_PIPE_FIXPIPE)
+                partition.needsExpansion = true;
             if (access.data.unitFlag == 0 || access.data.memorySpace != ACLSAN_DEVICE_MEMORY_SPACE_L0C)
                 continue;
             auto& boundaries = partition.boundaries[DomainOf(access.data.header)];
@@ -997,8 +1019,10 @@ private:
         }
         {
             AnalysisPhaseTimer phase(ObservedLaunchId(), "unit_partition");
-            PartitionUnitAccesses(partition);
-            accesses = std::move(partition.expanded);
+            if (partition.needsExpansion) {
+                PartitionUnitAccesses(partition);
+                accesses = std::move(partition.expanded);
+            }
         }
         {
             AnalysisPhaseTimer phase(ObservedLaunchId(), "unit_queue_match");

@@ -167,14 +167,6 @@ bool ResolveNpubitAccessMode(NpubitUbAccessType type, AclsanDeviceMemoryAccessMo
     }
 }
 
-void SetVfAccessCounts(std::vector<VfCallbackData>& events, const std::map<uint64_t, uint32_t>& fragmentCounts)
-{
-    for (auto& event : events) {
-        if (auto* access = std::get_if<AclsanDeviceMemoryAccessData>(&event); access != nullptr) {
-            access->accessCount = fragmentCounts.at(access->vfInstrExecSeq);
-        }
-    }
-}
 } // namespace
 
 VfPbState::Key VfPbState::Identity(const ParsedTraceRecord& record)
@@ -297,8 +289,41 @@ std::vector<VfCallbackData> NpubitUbHandle::Query(
         std::vector<VfCallbackData> result;
         result.reserve(count);
         uint32_t accessCount = 0;
-        std::set<uint64_t> executions;
-        std::map<uint64_t, uint32_t> fragmentCounts;
+        // Most VF queries contain one dynamic range. Keep the common case
+        // allocation-free while retaining duplicate and fragment validation
+        // for multi-range vendor responses.
+        struct FragmentCount {
+            uint64_t sequence = 0;
+            uint32_t count = 0;
+        };
+        std::array<FragmentCount, 4> inlineCounts{};
+        std::vector<FragmentCount> overflowCounts;
+        size_t executionCount = 0;
+        const auto findExecution = [&](uint64_t sequence) -> FragmentCount* {
+            const size_t inlineCount = std::min(executionCount, inlineCounts.size());
+            for (size_t index = 0; index < inlineCount; ++index) {
+                if (inlineCounts[index].sequence == sequence) {
+                    return &inlineCounts[index];
+                }
+            }
+            for (auto& entry : overflowCounts) {
+                if (entry.sequence == sequence) {
+                    return &entry;
+                }
+            }
+            return nullptr;
+        };
+        const auto addExecution = [&](uint64_t sequence) {
+            if (executionCount < inlineCounts.size()) {
+                inlineCounts[executionCount++] = {sequence, 0};
+                return;
+            }
+            if (overflowCounts.empty()) {
+                overflowCounts.reserve(count - inlineCounts.size());
+            }
+            overflowCounts.push_back({sequence, 0});
+            ++executionCount;
+        };
         std::optional<uint64_t> previousSequence;
         uint64_t previousPc = 0;
         NpubitUbAccessType previousType{};
@@ -314,8 +339,10 @@ std::vector<VfCallbackData> NpubitUbHandle::Query(
                     LocalMemBarrierTypes(range.access_type)) {
                     return {};
                 }
-            } else if (!executions.insert(*dynamicIndex).second) {
+            } else if (findExecution(*dynamicIndex) != nullptr) {
                 return {};
+            } else {
+                addExecution(*dynamicIndex);
             }
             previousSequence = *dynamicIndex;
             previousPc = range.pc;
@@ -370,11 +397,23 @@ std::vector<VfCallbackData> NpubitUbHandle::Query(
             access.memoryOwner = header.executor;
             access.vfInstrExecSeq = *dynamicIndex;
             access.vfInstrValid = 1;
-            access.accessIndex = fragmentCounts[*dynamicIndex]++;
+            const auto execution = findExecution(*dynamicIndex);
+            if (execution == nullptr) {
+                return {};
+            }
+            access.accessIndex = execution->count++;
             ++accessCount;
             result.emplace_back(access);
         }
-        SetVfAccessCounts(result, fragmentCounts);
+        for (auto& event : result) {
+            if (auto* access = std::get_if<AclsanDeviceMemoryAccessData>(&event); access != nullptr) {
+                const auto execution = findExecution(access->vfInstrExecSeq);
+                if (execution == nullptr) {
+                    return {};
+                }
+                access->accessCount = execution->count;
+            }
+        }
         info.status = ACLSAN_DEVICE_VF_SUCCESS;
         info.accessCount = accessCount;
         info.eventCount = static_cast<uint32_t>(result.size());

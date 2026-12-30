@@ -3051,6 +3051,66 @@ static aclError RecheckTraceLaunchContext(PreparedTraceLaunch& prepared)
 
 uint64_t ReserveTraceLaunchId() { return AllocateLaunchId(); }
 
+static bool NeedsSimtSnapshot(const PreparedTraceLaunch& prepared)
+{
+    // Only omit the snapshot when metadata or the launch topology rules out a SIMT writer.
+    const auto vfType = prepared.ubMetadata.kernelVfType;
+    const bool simdOnly = (prepared.ubMetadata.flags & ACLSAN_UB_METADATA_UNAVAILABLE) == 0U &&
+                          (vfType == ACLSAN_KERNEL_VF_TYPE_NO_VF || vfType == ACLSAN_KERNEL_VF_TYPE_SIMD_VF_ONLY);
+    const bool cubeOnly = prepared.kernelEndExpectation.known && prepared.kernelEndExpectation.aivCores == 0U;
+    return prepared.simtMemoryEnabled && !simdOnly && !cubeOnly;
+}
+
+static aclError AllocateTraceBuffer(PreparedTraceLaunch& prepared, const AclsanTraceBufferHeader& segment, bool race)
+{
+    const auto mallocFunction = GetOriginalRuntimeFunction<aclrtMallocFunc>(ACL_RT_API_aclrtMalloc, "aclrtMalloc");
+    const uint32_t shadowCount = race ? SimtShadowCount(prepared.kernelEndExpectation) : 0U;
+    const size_t shadowBytes = sizeof(SimtRaceShadow) * shadowCount;
+    const size_t bytes = segment.segmentBytes + shadowBytes;
+    aclError status = mallocFunction(&prepared.deviceBuffer, bytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    if (status == ACL_SUCCESS &&
+        (prepared.deviceBuffer == nullptr ||
+         reinterpret_cast<uintptr_t>(prepared.deviceBuffer) % alignof(AclsanTraceBufferHeader) != 0U)) {
+        status = ACL_ERROR_INVALID_PARAM;
+    }
+    if (status == ACL_SUCCESS && race) {
+        auto* sidecar =
+            reinterpret_cast<AclsanSimtTraceHeader*>(prepared.hostBuffer.data() + segment.simtSegmentOffset);
+        sidecar->shadowCount = shadowCount;
+        sidecar->collectGm = prepared.simtMemoryEnabled;
+        const auto clear = GetOriginalRuntimeFunction<aclrtMemsetFunc>(ACL_RT_API_aclrtMemset, "aclrtMemset");
+        status =
+            clear(static_cast<uint8_t*>(prepared.deviceBuffer) + segment.segmentBytes, shadowBytes, 0, shadowBytes);
+    }
+    return status;
+}
+
+static aclError InitializeSimtPayload(
+    const PreparedTraceLaunch& prepared, const AclsanTraceBufferHeader& segment, bool onlineSimt,
+    aclrtMemcpyFunc memcpyFunction)
+{
+    auto* device = static_cast<uint8_t*>(prepared.deviceBuffer);
+    const auto* zeros = prepared.hostBuffer.data() + sizeof(segment);
+    aclError status = ACL_SUCCESS;
+    if (onlineSimt) {
+        // Producers publish complete records after a fence. Only reset the per-core control and lane state.
+        static_assert(SimtFifoRecordsOffset <= ASCSAN_SIMD_SEGMENT_BYTES);
+        for (uint32_t core = 0; status == ACL_SUCCESS && core < segment.physicalCoreCount; ++core) {
+            status = memcpyFunction(
+                device + SimtFifoCoreOffset(core), SimtFifoRecordsOffset, zeros, SimtFifoRecordsOffset,
+                ACL_MEMCPY_HOST_TO_DEVICE);
+        }
+    } else {
+        // Snapshot thread headers are interleaved with records throughout the segment.
+        for (size_t offset = prepared.hostBuffer.size(); status == ACL_SUCCESS && offset < segment.segmentBytes;) {
+            const size_t bytes = std::min(SIMT_TRANSFER_BYTES, static_cast<size_t>(segment.segmentBytes - offset));
+            status = memcpyFunction(device + offset, bytes, zeros, bytes, ACL_MEMCPY_HOST_TO_DEVICE);
+            offset += bytes;
+        }
+    }
+    return status;
+}
+
 // A terminal result can be success when non-strict mode falls back without a trace buffer.
 static std::optional<aclError> PrepareTraceBuffer(
     PreparedTraceLaunch& prepared, TraceArgumentMode argumentMode, bool pureSimt, uint32_t blockCount)
@@ -3059,13 +3119,17 @@ static std::optional<aclError> PrepareTraceBuffer(
     const auto plan = SnapshotActiveProbePlan();
     const bool syncEnabled = (plan & PROBE_GROUP_SIMT_SYNC) != 0U;
     const auto vfType = prepared.ubMetadata.kernelVfType;
-    // Missing metadata cannot rule out barriers. Keep the memory-only snapshot path unchanged.
+    // Missing metadata cannot rule out barriers.
     const bool onlineSimt = pureSimt || vfType == ACLSAN_KERNEL_VF_TYPE_SIMT_VF_ONLY ||
                             vfType == ACLSAN_KERNEL_VF_TYPE_SIMD_SIMT_MIX_VF ||
                             (syncEnabled && vfType == ACLSAN_KERNEL_VF_TYPE_UNKNOWN);
     // Use the same launch plan for buffer allocation and asynchronous UB layout checks.
     prepared.simtMemoryEnabled = (plan & PROBE_GROUP_SIMT_MEMORY) != 0U;
-    const bool enableSimt = prepared.simtMemoryEnabled || (onlineSimt && syncEnabled);
+    // Probe selection is shared by memcheck and racecheck. Only racecheck owns the
+    // device-side shadow, so memcheck continues to receive every raw SIMT memory record.
+    const bool race = onlineSimt && (plan & PROBE_GROUP_SIMT_RACE_SHADOW) != 0U;
+    const bool enableSimt =
+        onlineSimt ? (prepared.simtMemoryEnabled || syncEnabled || race) : NeedsSimtSnapshot(prepared);
     if (!InitializeTraceBuffer(
             prepared.hostBuffer, prepared.physicalCoreSlotCount, blockCount, prepared.launchId, error, enableSimt,
             onlineSimt, true)) {
@@ -3079,43 +3143,15 @@ static std::optional<aclError> PrepareTraceBuffer(
         ASCTOOL_ERROR("acl_san trace: cannot copy launch trace header");
         return ACL_ERROR_FAILURE;
     }
-    const auto mallocFunction = GetOriginalRuntimeFunction<aclrtMallocFunc>(ACL_RT_API_aclrtMalloc, "aclrtMalloc");
     const auto memcpyFunction = GetOriginalRuntimeFunction<aclrtMemcpyFunc>(ACL_RT_API_aclrtMemcpy, "aclrtMemcpy");
-    // Probe selection is shared by memcheck and racecheck. Only racecheck owns the
-    // device-side shadow, so memcheck continues to receive every raw SIMT memory record.
-    const bool race = onlineSimt && (plan & PROBE_GROUP_SIMT_RACE_SHADOW) != 0U;
-    const uint32_t shadowCount = race ? SimtShadowCount(prepared.kernelEndExpectation) : 0U;
-    const size_t shadowBytes = sizeof(SimtRaceShadow) * shadowCount;
-    const size_t bytes = segment.segmentBytes + shadowBytes;
-    aclError status = mallocFunction(&prepared.deviceBuffer, bytes, ACL_MEM_MALLOC_HUGE_FIRST);
-    if (status == ACL_SUCCESS && race) {
-        auto* sidecar =
-            reinterpret_cast<AclsanSimtTraceHeader*>(prepared.hostBuffer.data() + segment.simtSegmentOffset);
-        sidecar->shadowCount = shadowCount;
-        sidecar->collectGm = prepared.simtMemoryEnabled;
-        const auto clear = GetOriginalRuntimeFunction<aclrtMemsetFunc>(ACL_RT_API_aclrtMemset, "aclrtMemset");
-        status =
-            clear(static_cast<uint8_t*>(prepared.deviceBuffer) + segment.segmentBytes, shadowBytes, 0, shadowBytes);
-    }
-    if (status == ACL_SUCCESS &&
-        (prepared.deviceBuffer == nullptr ||
-         reinterpret_cast<uintptr_t>(prepared.deviceBuffer) % alignof(AclsanTraceBufferHeader) != 0U)) {
-        status = ACL_ERROR_INVALID_PARAM;
-    }
+    aclError status = AllocateTraceBuffer(prepared, segment, race);
     if (status == ACL_SUCCESS) {
         status = memcpyFunction(
             prepared.deviceBuffer, prepared.hostBuffer.size(), prepared.hostBuffer.data(), prepared.hostBuffer.size(),
             ACL_MEMCPY_HOST_TO_DEVICE);
     }
-    // Only a SIMT prefix contains the zeroed SIMD payload used as the source for the remaining chunks.
-    if (segment.simtSegmentBytes != 0U) {
-        for (size_t offset = prepared.hostBuffer.size(); status == ACL_SUCCESS && offset < segment.segmentBytes;) {
-            const size_t bytes = std::min(SIMT_TRANSFER_BYTES, static_cast<size_t>(segment.segmentBytes - offset));
-            status = memcpyFunction(
-                static_cast<uint8_t*>(prepared.deviceBuffer) + offset, bytes,
-                prepared.hostBuffer.data() + sizeof(segment), bytes, ACL_MEMCPY_HOST_TO_DEVICE);
-            offset += bytes;
-        }
+    if (status == ACL_SUCCESS && segment.simtSegmentBytes != 0U) {
+        status = InitializeSimtPayload(prepared, segment, onlineSimt, memcpyFunction);
     }
     if (status != ACL_SUCCESS) {
         ASCTOOL_ERROR("acl_san trace: cannot allocate or initialize launch GM buffer, status=%d", status);
