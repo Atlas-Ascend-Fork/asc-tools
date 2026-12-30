@@ -99,10 +99,8 @@ ipc::ArtifactBegin ArtifactPublisher::PrepareArtifact(const std::string& name) c
     if (finishing_ || interrupted_) {
         throw std::runtime_error("ARTIFACT: collection is draining");
     }
-    for (const auto& entry : manifest_) {
-        if (entry.name == name) {
-            throw std::runtime_error("ARTIFACT: duplicate name");
-        }
+    if (artifact_names_.count(name) != 0) {
+        throw std::runtime_error("ARTIFACT: duplicate name");
     }
     return {manifest_.size() + 1, ipc::KindForName(name), name, ipc::ArtifactTypeForName(name)};
 }
@@ -134,6 +132,7 @@ void ArtifactPublisher::Commit(uint64_t records)
     }
     Enqueue({ipc::Type::DataEnd, ipc::EncodeArtifactEnd({current_.id, bytes_, records})});
     manifest_.push_back({current_.id, current_.name, bytes_});
+    artifact_names_.insert(current_.name);
     artifact_lock_.unlock();
 }
 void ArtifactPublisher::PublishOptional(const std::string& name, std::string_view contents, uint64_t records)
@@ -162,6 +161,7 @@ void ArtifactPublisher::PublishOptional(const std::string& name, std::string_vie
         throw std::runtime_error("ARTIFACT: publisher unavailable or backpressure timeout");
     }
     manifest_.push_back({artifact.id, name, offset});
+    artifact_names_.insert(name);
     queue_.swap(frames);
     available_.notify_all();
 }
@@ -208,8 +208,6 @@ void ArtifactPublisher::HandleControl(const ipc::Frame& frame)
         throw ipc::Exception({2, "unexpected or repeated control", "PROTOCOL", "collect"});
     }
     flush_requested_ = true;
-    // Publication drains continuously. Only ACLPTI's shutdown callback may end
-    // the consumer; a flush request must never race an active kernel.
     available_.notify_all();
     ASCTOOL_DEBUG("[npu-compute ipc] phase=flush");
 }
@@ -358,15 +356,10 @@ void ArtifactPublisher::RequestFinish(ipc::Result result)
         finishing_ = true;
         const auto deadline = ipc::After(ipc::kDrainTimeout);
         drain_deadline_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(deadline.time_since_epoch()).count();
-        auto next = manifest_.begin();
-        while (static_cast<size_t>(manifest_.end() - next) > ipc::kMaxManifestEntriesPerFrame) {
-            const auto end = next + ipc::kMaxManifestEntriesPerFrame;
-            result.manifest.assign(next, end);
-            Enqueue({ipc::Type::ResultManifest, ipc::EncodeResult(result)});
-            next = end;
+        result.manifest = std::move(manifest_);
+        for (auto& frame : ipc::EncodeResultFrames(std::move(result))) {
+            Enqueue(std::move(frame));
         }
-        result.manifest.assign(next, manifest_.end());
-        Enqueue({ipc::Type::Result, ipc::EncodeResult(result)});
     } catch (...) {
         if (!interrupted_) {
             MarkFailed();

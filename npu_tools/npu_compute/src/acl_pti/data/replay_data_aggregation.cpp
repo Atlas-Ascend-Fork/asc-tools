@@ -11,6 +11,7 @@
 #include "data_processor.h"
 #include <algorithm>
 #include <iterator>
+#include <utility>
 
 namespace aclpti::data {
 namespace {
@@ -257,7 +258,7 @@ aclptiResult DataProcessor::FinishReplayResult(
     return status;
 }
 
-void DataProcessor::PreserveReplayData(uint64_t replayId, ReplayData& replay)
+void DataProcessor::PreserveReplayData(uint64_t replayId, ReplayData& replay, aclptiProfilingDataResult& result)
 {
     aclptiReplayData snapshot;
     snapshot.deviceId = replay.deviceId;
@@ -273,17 +274,22 @@ void DataProcessor::PreserveReplayData(uint64_t replayId, ReplayData& replay)
         static_cast<void>(key);
         snapshot.blockLogs.insert(snapshot.blockLogs.end(), rows.begin(), rows.end());
     }
-    result_.replayData.emplace(replayId, std::move(snapshot));
+    result.replayData.emplace(replayId, std::move(snapshot));
 }
 
-void DataProcessor::AssembleProfilingResult()
+std::optional<aclptiProfilingDataResult> DataProcessor::TakeResult()
 {
+    if (replays_.empty()) {
+        return std::nullopt;
+    }
+    auto replays = std::exchange(replays_, {});
+    auto result = std::exchange(result_, {});
     std::map<LogicalKey, RowAccumulator> pmuRows;
     const bool hasPmuReplay = std::any_of(
-        replays_.begin(), replays_.end(), [](const auto& item) { return item.second.kind == ReplayKind::Pmu; });
-    for (auto& [replayId, replay] : replays_) {
-        PreserveReplayData(replayId, replay);
-        AccumulateReplayStats(replayId, replay.stats, result_);
+        replays.begin(), replays.end(), [](const auto& item) { return item.second.kind == ReplayKind::Pmu; });
+    for (auto& [replayId, replay] : replays) {
+        PreserveReplayData(replayId, replay, result);
+        AccumulateReplayStats(replayId, replay.stats, result);
         if (replay.kind == ReplayKind::AiCoreOverhead) {
             continue;
         }
@@ -291,37 +297,37 @@ void DataProcessor::AssembleProfilingResult()
             continue;
         }
         for (auto& [key, rows] : replay.taskLogs) {
-            auto& destination = result_.taskLogs[key];
+            auto& destination = result.taskLogs[key];
             destination.insert(destination.end(), rows.begin(), rows.end());
         }
         if (replay.kind == ReplayKind::RooflinePmu) {
             // Other PMU sections must not include counters from the extra Roofline replay.
-            result_.rooflineReplayId = replayId;
+            result.rooflineReplayId = replayId;
             if (hasPmuReplay) {
                 continue;
             }
         }
         for (auto& [key, rows] : replay.blockLogs) {
-            auto& destination = result_.blockLogs[key];
+            auto& destination = result.blockLogs[key];
             destination.insert(destination.end(), rows.begin(), rows.end());
         }
         if ((replay.kind == ReplayKind::Pmu || replay.kind == ReplayKind::RooflinePmu) &&
             replay.status == ACLPTI_SUCCESS) {
             MergeRows(replay.pmuLogs, &pmuRows);
-            MergeTaskPmuCoreData(replay.taskPmuData.aic, result_.taskPmuData.aic);
-            MergeTaskPmuCoreData(replay.taskPmuData.aiv, result_.taskPmuData.aiv);
+            MergeTaskPmuCoreData(replay.taskPmuData.aic, result.taskPmuData.aic);
+            MergeTaskPmuCoreData(replay.taskPmuData.aiv, result.taskPmuData.aiv);
         }
         if (replay.kind == ReplayKind::Pipeline) {
-            result_.pipelineData.emplace(
+            result.pipelineData.emplace(
                 replayId, aclptiPipelineData{
                               replay.deviceId, replay.status, replay.stats, replay.format,
                               std::move(replay.pipelineData), std::move(replay.traceRegionNames)});
         }
-        result_.pcSamplingData.insert(
-            result_.pcSamplingData.end(), std::make_move_iterator(replay.pcSamplingData.begin()),
+        result.pcSamplingData.insert(
+            result.pcSamplingData.end(), std::make_move_iterator(replay.pcSamplingData.begin()),
             std::make_move_iterator(replay.pcSamplingData.end()));
     }
-    FinishMergedRows(&pmuRows, &result_.pmuLogs);
-    replays_.clear();
+    FinishMergedRows(&pmuRows, &result.pmuLogs);
+    return result;
 }
 } // namespace aclpti::data

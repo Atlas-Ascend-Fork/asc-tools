@@ -563,7 +563,7 @@ TEST(NpuComputeImportedProfileResults, CliImportUnpacksResults)
     ASSERT_TRUE(defaultResult.exit_code == 0);
     boost::filesystem::path defaultOutput;
     ASSERT_TRUE(ExtractUnpackedPath(defaultResult, &defaultOutput));
-    ASSERT_TRUE(defaultOutput.parent_path() == work);
+    ASSERT_TRUE(defaultOutput == work / "npu_rep_input");
     ASSERT_TRUE(!HasRuntimeCollectionOutput(defaultResult.standard_error));
     ASSERT_TRUE(SameDirectoryTrees(fixture, defaultOutput));
     ASSERT_TRUE(boost::filesystem::is_empty(runtime_tmp));
@@ -577,7 +577,7 @@ TEST(NpuComputeImportedProfileResults, CliImportUnpacksResults)
     ASSERT_TRUE(firstResult.exit_code == 0);
     boost::filesystem::path firstOutput;
     ASSERT_TRUE(ExtractUnpackedPath(firstResult, &firstOutput));
-    ASSERT_TRUE(firstOutput.parent_path() == outputRoot);
+    ASSERT_TRUE(firstOutput == outputRoot / "npu_rep_input");
     ASSERT_TRUE(!HasRuntimeCollectionOutput(firstResult.standard_error));
     ASSERT_TRUE(SameDirectoryTrees(fixture, firstOutput));
     ASSERT_TRUE(boost::filesystem::is_empty(runtime_tmp));
@@ -585,12 +585,8 @@ TEST(NpuComputeImportedProfileResults, CliImportUnpacksResults)
     ProcessResult secondResult;
     ASSERT_TRUE(
         RunCli(cli, {"--import", input.string(), "--export", outputRoot.string()}, runtime_tmp, work, &secondResult));
-    ASSERT_TRUE(secondResult.exit_code == 0);
-    boost::filesystem::path secondOutput;
-    ASSERT_TRUE(ExtractUnpackedPath(secondResult, &secondOutput));
-    ASSERT_TRUE(secondOutput.parent_path() == outputRoot);
-    ASSERT_TRUE(firstOutput != secondOutput);
-    ASSERT_TRUE(SameDirectoryTrees(fixture, secondOutput));
+    ASSERT_TRUE(secondResult.exit_code == 4);
+    ASSERT_TRUE(secondResult.standard_error.find("already exists") != std::string::npos);
     std::vector<uint8_t> actual;
     ASSERT_TRUE(ReadFile(outputRoot / "keep.txt", &actual));
     ASSERT_TRUE(actual == Bytes("keep"));

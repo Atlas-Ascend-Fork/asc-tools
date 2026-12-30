@@ -15,12 +15,15 @@
 #include "ipc/ipc.h"
 #include "runtime/npu_compute_runtime.h"
 #include "report/source_counter_sqlite_writer.h"
+#include "acl_pti/initialization.h"
 #include <vector>
 
 #include "artifact_sink.h"
 #include "common/section_names.h"
 #include "occupancy/occupancy_trace.h"
 #include "hardware/hardware_device_api.h"
+#include "hardware/hardware_info_host.h"
+#include "hardware/hardware_info_json.h"
 #include "report/report_writer.h"
 #include "pm_sampling/pm_sampling_decoder.h"
 #include "pm_sampling/pm_sampling_sqlite_writer.h"
@@ -56,7 +59,7 @@
 namespace npucompute {
 namespace {
 
-constexpr std::array<aclptiCallbackId, 9> HARDWARE_INFO_TRIGGER_CALLBACK_IDS = {
+constexpr std::array<aclptiCallbackId, 10> HARDWARE_INFO_TRIGGER_CALLBACK_IDS = {
     ACLPTI_RUNTIME_CBID_aclrtLaunchKernel,
     ACLPTI_RUNTIME_CBID_aclrtLaunchKernelWithHostArgs,
     ACLPTI_RUNTIME_CBID_aclrtLaunchSIMTKernelWithHostArgs,
@@ -64,6 +67,7 @@ constexpr std::array<aclptiCallbackId, 9> HARDWARE_INFO_TRIGGER_CALLBACK_IDS = {
     ACLPTI_RUNTIME_CBID_aclrtLaunchSIMTKernelWithArgsArray,
     ACLPTI_RUNTIME_CBID_aclrtBinaryGetFunction,
     ACLPTI_RUNTIME_CBID_aclrtBinaryGetFunctionByEntry,
+    ACLPTI_RUNTIME_CBID_aclrtBinaryEnumerateFunctions,
     ACLPTI_RUNTIME_CBID_aclrtBinaryUnLoad,
     ACLPTI_RUNTIME_CBID_aclrtGetFuncBySymbol,
 };
@@ -131,25 +135,24 @@ struct WarpTraceTiming {
     double syscntMhz = 0;
 };
 
-const char* SetWarpClockFrequencies(int32_t deviceId, WarpTraceTiming& timing)
+double CaptureSyscntFrequency(int32_t logicDeviceId)
 {
-    DynamicHardwareDeviceApi api;
-    double syscntHz = 0;
-    int32_t logicDeviceId = -1;
-    if (ResolveLogicDeviceId(deviceId, logicDeviceId) != ACL_SUCCESS ||
-        !api.GetSyscntFrequencyHz(logicDeviceId, &syscntHz)) {
+    DynamicHardwareDeviceApi api(false);
+    double frequency = 0;
+    (void)api.GetSyscntFrequencyHz(logicDeviceId, &frequency);
+    return frequency;
+}
+
+const char* SetWarpClockFrequencies(const SummaryHardwareInfo& hardware, double syscntHz, WarpTraceTiming& timing)
+{
+    if (syscntHz <= 0) {
         return "Device syscnt frequency unavailable";
     }
     timing.syscntMhz = syscntHz / HZ_PER_MHZ;
-    uint32_t aicMhz = 0;
-    uint32_t aivMhz = 0;
-    // The driver can provide the current frequency for either core type independently.
-    (void)api.GetCurrentAiCoreFrequencies(deviceId, &aicMhz, &aivMhz);
-    uint32_t ratedAicMhz = 0;
-    uint32_t ratedAivMhz = 0;
-    if (aicMhz == 0 || aivMhz == 0) {
-        (void)api.GetRatedAiCoreFrequencies(deviceId, &ratedAicMhz, &ratedAivMhz);
-    }
+    const auto aicMhz = static_cast<uint32_t>(hardware.currentAicFrequencyMhz.value_or(0));
+    const auto aivMhz = static_cast<uint32_t>(hardware.currentAivFrequencyMhz.value_or(0));
+    const auto ratedAicMhz = static_cast<uint32_t>(hardware.ratedAicFrequencyMhz.value_or(0));
+    const auto ratedAivMhz = static_cast<uint32_t>(hardware.ratedAivFrequencyMhz.value_or(0));
     for (auto& [pid, subcore] : timing.subcores) {
         const auto subcoreId = (pid - 1U) & 0xffU;
         subcore.clockMhz = subcoreId == kWarpAicSubcore ? aicMhz : aivMhz;
@@ -292,7 +295,8 @@ struct WarpTraceLayout {
     uint64_t origin = std::numeric_limits<uint64_t>::max();
 };
 
-WarpTraceLayout BuildWarpTraceLayout(const aclptiSimtWarpData& data)
+WarpTraceLayout BuildWarpTraceLayout(
+    const aclptiSimtWarpData& data, const SummaryHardwareInfo& hardware, double syscntHz)
 {
     WarpTraceLayout layout;
     auto& [timing, windows, rounds, origin] = layout;
@@ -312,7 +316,7 @@ WarpTraceLayout BuildWarpTraceLayout(const aclptiSimtWarpData& data)
             origin = std::min(origin, v.startSyscnt);
         }
     }
-    const auto* frequencyError = SetWarpClockFrequencies(data.deviceId, timing);
+    const auto* frequencyError = SetWarpClockFrequencies(hardware, syscntHz, timing);
     for (const auto& [pid, group] : warps) {
         if (frequencyError != nullptr || windows.count(pid) == 0U) {
             continue;
@@ -407,9 +411,9 @@ void WriteWarpTraceEvents(
     }
 }
 
-std::string WarpTraceText(const aclptiSimtWarpData& data)
+std::string WarpTraceText(const aclptiSimtWarpData& data, const SummaryHardwareInfo& hardware, double syscntHz)
 {
-    auto layout = BuildWarpTraceLayout(data);
+    auto layout = BuildWarpTraceLayout(data, hardware, syscntHz);
     const auto& [timing, windows, rounds, origin] = layout;
     std::ostringstream out;
     out << std::setprecision(std::numeric_limits<double>::digits10);
@@ -430,14 +434,16 @@ std::string WarpTraceText(const aclptiSimtWarpData& data)
     return out.str();
 }
 
-aclptiResult PublishWarpTrace(const aclptiSimtWarpData& data, ArtifactSink& sink, const std::string& prefix)
+aclptiResult PublishWarpTrace(
+    const aclptiSimtWarpData& data, const SummaryHardwareInfo& hardware, double syscntHz, ArtifactSink& sink,
+    const std::string& prefix)
 {
     if (data.status != ACLPTI_SUCCESS || data.records.empty()) {
         return ACLPTI_ERROR_PROFILING_FAILED;
     }
     std::string content;
     try {
-        content = WarpTraceText(data);
+        content = WarpTraceText(data, hardware, syscntHz);
     } catch (const std::exception& error) {
         ASCTOOL_WARNING("[npu-compute] occupancy report generation failed: %s", error.what());
         return ACLPTI_ERROR_PROFILING_FAILED;
@@ -595,7 +601,7 @@ void CopyArtifactBytes(std::istream& input, ArtifactSink& sink, const char* read
     }
 }
 
-bool PublishPipelineFile(const boost::filesystem::path& path, ArtifactSink& sink)
+bool PublishPipelineFile(const boost::filesystem::path& path, ArtifactSink& sink, const std::string& prefix)
 {
     boost::system::error_code statusError;
     const auto status = boost::filesystem::symlink_status(path, statusError);
@@ -608,7 +614,7 @@ bool PublishPipelineFile(const boost::filesystem::path& path, ArtifactSink& sink
     }
     bool artifactStarted = false;
     try {
-        sink.Begin(".biu-staging/process-uds/" + path.filename().string());
+        sink.Begin(prefix + ".biu-staging/process-uds/" + path.filename().string());
         artifactStarted = true;
         CopyArtifactBytes(input, sink, "read Pipeline artifact failed");
         sink.Commit(0);
@@ -798,6 +804,14 @@ struct InstructionReportStaging {
 
 NpuComputeRuntime::~NpuComputeRuntime() { Rollback(); }
 
+NpuComputeRuntime::PipelineStaging::~PipelineStaging()
+{
+    if (!root.empty()) {
+        boost::system::error_code ignored;
+        boost::filesystem::remove_all(root, ignored);
+    }
+}
+
 int NpuComputeRuntime::Initialize(const RuntimeConfig& config, ArtifactSink& sink, aclptiCallbackFunc sessionCallback)
 {
     artifact_sink_ = &sink;
@@ -805,14 +819,11 @@ int NpuComputeRuntime::Initialize(const RuntimeConfig& config, ArtifactSink& sin
     if (!ConfigureReports(config)) {
         return kInitializeFailed;
     }
-    if (pipeline_enabled_ && !PreparePipelineStaging()) {
-        return kInitializeFailed;
-    }
-    const int collectionStatus = StartReportCollection();
+    const int collectionStatus = StartReportCollection(sessionCallback != nullptr);
     if (collectionStatus != ACLPTI_SUCCESS) {
         return collectionStatus;
     }
-    const int callbackStatus = InitializeHardwareCallbacks(sessionCallback);
+    const int callbackStatus = sessionCallback ? InitializeHardwareCallbacks(sessionCallback) : ACLPTI_SUCCESS;
     if (callbackStatus != ACLPTI_SUCCESS) {
         DrainPmuConsumer();
         hardware_info_collector_.Stop();
@@ -853,14 +864,11 @@ bool NpuComputeRuntime::ConfigureReports(const RuntimeConfig& config)
     return true;
 }
 
-bool NpuComputeRuntime::PreparePipelineStaging()
+bool NpuComputeRuntime::PreparePipelineStaging(PipelineStaging& staging)
 {
     std::string error;
-    if (!CreatePrivatePipelineRoot(&pipeline_temporary_root_, &error) ||
-        CreatePipeTraceProcessStaging(pipeline_temporary_root_, &pipeline_process_directory_, &error) !=
-            ACLPTI_SUCCESS ||
-        WritePipeTraceManifest(pipeline_process_directory_, "collecting", ACLPTI_SUCCESS, pipeline_fragments_) !=
-            ACLPTI_SUCCESS) {
+    if (!CreatePrivatePipelineRoot(&staging.root, &error) ||
+        CreatePipeTraceProcessStaging(staging.root, &staging.directory, &error) != ACLPTI_SUCCESS) {
         ASCTOOL_ERROR(
             "[npu-compute] [libnpu-compute] initialize PipeTrace staging failed: %s"
             " code=%u",
@@ -870,11 +878,9 @@ bool NpuComputeRuntime::PreparePipelineStaging()
     return true;
 }
 
-int NpuComputeRuntime::StartReportCollection()
+int NpuComputeRuntime::StartReportCollection(bool legacyCallbacks)
 {
-    std::string error;
-    auto consumer = PmuDataConsumer::Create(
-        [this](std::shared_ptr<const aclptiProfilingDataResult> result) { return ProcessPmuData(std::move(result)); });
+    auto consumer = std::make_shared<PmuDataConsumer>();
     const auto startStatus = consumer->Start();
     if (startStatus != ACLPTI_SUCCESS) {
         ASCTOOL_ERROR(
@@ -884,21 +890,19 @@ int NpuComputeRuntime::StartReportCollection()
         return kInitializeFailed;
     }
     pmu_consumer_ = std::move(consumer);
+    if (!legacyCallbacks) {
+        return ACLPTI_SUCCESS;
+    }
 
+    std::string error;
     const bool hardwareInitialized = hardware_info_collector_.Initialize(
         boost::filesystem::current_path(),
         [this](const boost::filesystem::path&, std::string_view jsonl, std::string* publishError) {
-            bool artifactStarted = false;
+            std::lock_guard<std::mutex> lock(publication_mutex_);
             try {
-                artifact_sink_->Begin("HardwareInfo.jsonl");
-                artifactStarted = true;
-                artifact_sink_->Write(jsonl);
-                artifact_sink_->Commit(1);
+                WriteArtifact(*artifact_sink_, "HardwareInfo.jsonl", jsonl, 1);
                 return PublishResult::Published;
             } catch (const std::exception& exception) {
-                if (artifactStarted) {
-                    artifact_sink_->Abort();
-                }
                 *publishError = exception.what();
                 return PublishResult::Failed;
             }
@@ -969,11 +973,7 @@ void NpuComputeRuntime::Rollback() noexcept
         if (pmu_consumer_) {
             DrainPmuConsumer();
         }
-        if (!pipeline_temporary_root_.empty()) {
-            boost::system::error_code ignored;
-            boost::filesystem::remove_all(pipeline_temporary_root_, ignored);
-            pipeline_temporary_root_.clear();
-        }
+        legacy_pipeline_.reset();
     } catch (...) {
         ASCTOOL_ERROR("[npu-compute] kernel rollback failed");
     }
@@ -982,7 +982,65 @@ void NpuComputeRuntime::Rollback() noexcept
 aclptiResult NpuComputeRuntime::Submit(std::shared_ptr<const aclptiProfilingDataResult> snapshot)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return pmu_consumer_ ? pmu_consumer_->Submit(std::move(snapshot)) : ACLPTI_ERROR_INVALID_STATE;
+    if (!pmu_consumer_) {
+        return ACLPTI_ERROR_INVALID_STATE;
+    }
+    if (!snapshot) {
+        return ACLPTI_ERROR_INVALID_PARAMETER;
+    }
+    ReportTiming timing;
+    DynamicHardwareDeviceApi api(false);
+    for (const auto& replayEntry : snapshot->replayData) {
+        const auto& replay = replayEntry.second;
+        if (replay.kind == aclptiReplayKind::Pmu) {
+            auto [entry, inserted] = timing.occupancyFrequencies.try_emplace(replay.deviceId, 0.0);
+            if (inserted) {
+                (void)api.GetSyscntFrequencyHz(replay.deviceId, &entry->second);
+            }
+        }
+    }
+    if (snapshot->simtWarpData && snapshot->simtWarpData->status == ACLPTI_SUCCESS) {
+        const auto deviceId = snapshot->simtWarpData->deviceId;
+        timing.warpHardware = CollectSummaryHardwareInfo(api, nullptr, deviceId);
+        int32_t logicDeviceId = -1;
+        if (ResolveLogicDeviceId(deviceId, logicDeviceId) == ACL_SUCCESS) {
+            timing.warpSyscntFrequencyHz = CaptureSyscntFrequency(logicDeviceId);
+        }
+    }
+    return pmu_consumer_->SubmitTask(
+        [this, snapshot = std::move(snapshot), timing = std::move(timing), metadata = report_metadata_,
+         environment = legacy_environment_.value_or(DeviceEnvironment{csv_config_, {}, 0.0})] {
+            return ProcessPmuData(*snapshot, environment, metadata, timing);
+        });
+}
+
+aclptiResult NpuComputeRuntime::SubmitKernel(
+    const aclpti::initialization::KernelLaunchInfo& launch, std::shared_ptr<const aclptiProfilingDataResult> snapshot)
+{
+    if (!snapshot) {
+        return ACLPTI_ERROR_INVALID_PARAMETER;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!pmu_consumer_) {
+        return ACLPTI_ERROR_INVALID_STATE;
+    }
+    auto metadata = KernelMetadataCollector::CaptureKernel(launch);
+    auto [device, inserted] = device_environments_.try_emplace(launch.deviceId);
+    if (inserted) {
+        device->second = CaptureDeviceEnvironment(launch.deviceId);
+    }
+    const auto& environment = device->second;
+    const auto reportDevice = environment.logicDeviceId >= 0 ? environment.logicDeviceId : launch.deviceId;
+    metadata.deviceId = reportDevice;
+    if (inserted) {
+        CaptureHardwareInfo(launch.deviceId, reportDevice);
+    }
+    ReportTiming timing{
+        {{reportDevice, environment.syscntFrequencyHz}}, environment.hardware, environment.syscntFrequencyHz};
+    return pmu_consumer_->SubmitTask(
+        [this, snapshot = std::move(snapshot), environment, metadata, timing = std::move(timing)] {
+            return ProcessPmuData(*snapshot, environment, metadata, timing);
+        });
 }
 
 void NpuComputeRuntime::DisableHardwareCallbacks() noexcept
@@ -1002,36 +1060,21 @@ void NpuComputeRuntime::DisableHardwareCallbacks() noexcept
     }
 }
 
-aclptiResult NpuComputeRuntime::FinalizePipeline(aclptiResult status)
+aclptiResult NpuComputeRuntime::FinalizePipeline(
+    const PipelineStaging& staging, const std::string& prefix, aclptiResult status)
 {
-    if (pipeline_enabled_ && !pipeline_finalized_) {
-        if (status == ACLPTI_SUCCESS && pipeline_fragments_.empty()) {
-            status = ACLPTI_ERROR_TRACE_INCOMPLETE;
-        }
-        const std::string state = status == ACLPTI_SUCCESS ? "complete" : "failed";
-        const aclptiResult manifestStatus = WritePipeTraceManifest(
-            pipeline_process_directory_, state, status, pipeline_fragments_,
-            status == ACLPTI_SUCCESS ? std::string() : "pipeline collection or processing failed");
-        if (manifestStatus != ACLPTI_SUCCESS) {
-            status = manifestStatus;
-        }
-        if (manifestStatus == ACLPTI_SUCCESS && artifact_sink_ != nullptr) {
-            const aclptiResult publishStatus = PublishPipelineArtifacts();
-            if (status == ACLPTI_SUCCESS) {
-                status = publishStatus;
-            }
-        }
-        pipeline_finalized_ = true;
+    if (status == ACLPTI_SUCCESS && staging.fragments.empty()) {
+        status = ACLPTI_ERROR_TRACE_INCOMPLETE;
     }
-    if (!pipeline_temporary_root_.empty()) {
-        boost::system::error_code cleanupError;
-        boost::filesystem::remove_all(pipeline_temporary_root_, cleanupError);
-        pipeline_temporary_root_.clear();
-        if (cleanupError && status == ACLPTI_SUCCESS) {
-            status = ACLPTI_ERROR_TRACE_WRITE;
-        }
+    const std::string state = status == ACLPTI_SUCCESS ? "complete" : "failed";
+    const aclptiResult manifestStatus = WritePipeTraceManifest(
+        staging.directory, state, status, staging.fragments,
+        status == ACLPTI_SUCCESS ? std::string() : "pipeline collection or processing failed");
+    if (manifestStatus != ACLPTI_SUCCESS) {
+        return manifestStatus;
     }
-    return status;
+    const aclptiResult publishStatus = PublishPipelineArtifacts(staging, prefix);
+    return status == ACLPTI_SUCCESS ? publishStatus : status;
 }
 
 int NpuComputeRuntime::ShutdownAfterPtiDrain()
@@ -1045,9 +1088,13 @@ int NpuComputeRuntime::ShutdownAfterPtiDrain()
     if (consumer != nullptr) {
         status = consumer->ShutdownAndDrain();
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    status = FinalizePipeline(status);
-    if (pm_sampling_enabled_ && (!PmSamplingComplete() || error_count_ != 0)) {
+    std::lock_guard<std::mutex> lock(publication_mutex_);
+    if (legacy_pipeline_) {
+        status = FinalizePipeline(*legacy_pipeline_, {}, status);
+        legacy_pipeline_.reset();
+    }
+    PublishHardwareInfo();
+    if (pm_sampling_enabled_ && enabled_hardware_callback_count_ != 0 && (!PmSamplingComplete() || error_count_ != 0)) {
         if (error_count_ == 0) {
             ++error_count_;
         }
@@ -1089,7 +1136,7 @@ void NpuComputeRuntime::UpdateCollectionStats(const aclptiProfilingDataResult& r
 }
 
 aclptiResult NpuComputeRuntime::ProcessPipelineReplay(
-    std::uint64_t replayId, const aclptiPipelineData& replay, const BiuClockConfig& clocks)
+    std::uint64_t replayId, const aclptiPipelineData& replay, const BiuClockConfig& clocks, PipelineStaging& staging)
 {
     LogPipelineInput(replayId, replay);
     if (replay.status != ACLPTI_SUCCESS) {
@@ -1104,14 +1151,14 @@ aclptiResult NpuComputeRuntime::ProcessPipelineReplay(
     if (replay.format != aclptiBiuFormat::Chip6) {
         return ACLPTI_ERROR_NOT_SUPPORTED;
     }
-    const std::string fragmentName = "result-" + std::to_string(pipeline_result_sequence_) + "-device-" +
+    const std::string fragmentName = "result-" + std::to_string(staging.sequence) + "-device-" +
                                      std::to_string(replay.deviceId) + "-replay-" + std::to_string(replayId) + ".bin";
-    PipeTraceFragmentInfo fragment{pipeline_result_sequence_, replayId, replay.deviceId, fragmentName, clocks, {},
-                                   replay.traceRegionNames};
-    const auto path = pipeline_process_directory_ / fragmentName;
+    PipeTraceFragmentInfo fragment{staging.sequence, replayId, replay.deviceId,        fragmentName,
+                                   clocks,           {},       replay.traceRegionNames};
+    const auto path = staging.directory / fragmentName;
     const auto status = StageRawPipeline(path, replay.channels, fragment.channels);
     if (status == ACLPTI_SUCCESS) {
-        pipeline_fragments_.push_back(std::move(fragment));
+        staging.fragments.push_back(std::move(fragment));
     } else {
         // The private staging directory owns partial files and is removed during finalization.
         ASCTOOL_ERROR(
@@ -1121,50 +1168,101 @@ aclptiResult NpuComputeRuntime::ProcessPipelineReplay(
     return status;
 }
 
-aclptiResult NpuComputeRuntime::ProcessPipelineData(const aclptiProfilingDataResult& result, const ReportConfig& config)
+aclptiResult NpuComputeRuntime::ProcessPipelineData(
+    const aclptiProfilingDataResult& result, const DeviceEnvironment& environment, PipelineStaging& staging)
 {
     const BiuClockConfig clocks{
-        config.syscntFrequencyHz, config.aicFrequencyMhz * HZ_PER_MHZ, config.aivFrequencyMhz * HZ_PER_MHZ,
+        environment.syscntFrequencyHz, environment.csv.aicFrequencyMhz * HZ_PER_MHZ,
+        environment.csv.aivFrequencyMhz * HZ_PER_MHZ,
         "halGetDeviceInfo device oscillator and device AI-core frequencies"};
     if (!std::isfinite(clocks.aicFrequencyHz) || !std::isfinite(clocks.aivFrequencyHz)) {
         return ACLPTI_ERROR_INVALID_PARAMETER;
     }
     aclptiResult status = result.pipelineData.empty() ? ACLPTI_ERROR_TRACE_INCOMPLETE : ACLPTI_SUCCESS;
     for (const auto& [replayId, replay] : result.pipelineData) {
-        const aclptiResult parseStatus = ProcessPipelineReplay(replayId, replay, clocks);
+        const aclptiResult parseStatus = ProcessPipelineReplay(replayId, replay, clocks, staging);
         if (status == ACLPTI_SUCCESS && parseStatus != ACLPTI_SUCCESS) {
             status = parseStatus;
         }
     }
-    ++pipeline_result_sequence_;
+    ++staging.sequence;
     return status;
 }
 
-KernelMetadata NpuComputeRuntime::CollectReportMetadata(int32_t deviceId)
+NpuComputeRuntime::DeviceEnvironment NpuComputeRuntime::CaptureDeviceEnvironment(int32_t deviceId) const
 {
-    KernelMetadata metadata = kernel_metadata_collector_.Snapshot();
-    DynamicHardwareDeviceApi api;
-    metadata.hardware = CollectSummaryHardwareInfo(api, nullptr, deviceId);
-    metadata.ratedAicFrequencyMhz = metadata.hardware.ratedAicFrequencyMhz;
-    metadata.ratedAivFrequencyMhz = metadata.hardware.ratedAivFrequencyMhz;
-    return metadata;
+    DeviceEnvironment environment;
+    environment.csv = csv_config_;
+    LoadCsvDeviceInfo(&environment.csv, deviceId);
+    DynamicHardwareDeviceApi api(false);
+    environment.hardware = CollectSummaryHardwareInfo(api, nullptr, deviceId);
+    if (deviceId >= 0 && ResolveLogicDeviceId(deviceId, environment.logicDeviceId) == ACL_SUCCESS) {
+        environment.syscntFrequencyHz = CaptureSyscntFrequency(environment.logicDeviceId);
+    }
+    return environment;
 }
 
-aclptiResult NpuComputeRuntime::ProcessPmuData(std::shared_ptr<const aclptiProfilingDataResult> result)
+void NpuComputeRuntime::CaptureHardwareInfo(int32_t userDeviceId, int32_t reportDeviceId)
 {
-    if (result == nullptr) {
-        return ACLPTI_ERROR_INVALID_PARAMETER;
+    DiagnosticSink diagnostics = [](std::string_view message) {
+        ASCTOOL_WARNING("[HardwareInfo] %.*s", static_cast<int>(message.size()), message.data());
+    };
+    if (!hardware_host_) {
+        HostInfo host;
+        if (!CollectHostInfo(boost::filesystem::current_path(), &host, &diagnostics)) {
+            return;
+        }
+        hardware_host_ = std::move(host);
     }
-    const bool validPmuRows = ValidPmuRows(*result);
-    ReportConfig csvConfig;
-    KernelMetadata metadata;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        csvConfig = csv_config_;
-        metadata = report_metadata_;
+    HardwareInfoSnapshot snapshot;
+    snapshot.host = *hardware_host_;
+    snapshot.deviceId = reportDeviceId;
+    DynamicHardwareDeviceApi api(false);
+    if (!CollectDeviceInfo(
+            api, &snapshot.device, &snapshot.cpu, &snapshot.aiCore, &snapshot.memory, &diagnostics, userDeviceId)) {
+        return;
     }
-    UpdateCollectionStats(*result);
-    const auto prefix = ReportPrefix(report_sequence_);
+    std::string jsonl;
+    std::string error;
+    if (!SerializeHardwareInfoJsonl(snapshot, &jsonl, &error)) {
+        ASCTOOL_WARNING("[HardwareInfo] serialization failed: %s", error.c_str());
+        return;
+    }
+    if (hardware_record_count_ != 0) {
+        jsonl.erase(0, jsonl.find('\n') + 1);
+    }
+    hardware_jsonl_ += jsonl;
+    ++hardware_record_count_;
+}
+
+void NpuComputeRuntime::PublishHardwareInfo()
+{
+    if (hardware_jsonl_.empty()) {
+        return;
+    }
+    try {
+        artifact_sink_->PublishOptional("HardwareInfo.jsonl", hardware_jsonl_, hardware_record_count_);
+    } catch (const std::exception& error) {
+        ASCTOOL_WARNING("[HardwareInfo] publication failed: %s", error.what());
+    }
+    hardware_jsonl_.clear();
+}
+
+aclptiResult NpuComputeRuntime::ProcessPmuData(
+    const aclptiProfilingDataResult& result, const DeviceEnvironment& environment, KernelMetadata metadata,
+    const ReportTiming& timing)
+{
+    const auto& csvConfig = environment.csv;
+    metadata.hardware = environment.hardware;
+    metadata.ratedAicFrequencyMhz = metadata.hardware.ratedAicFrequencyMhz;
+    metadata.ratedAivFrequencyMhz = metadata.hardware.ratedAivFrequencyMhz;
+    const bool perHit = metadata.kernelId.has_value();
+    const auto sequence = perHit ? 0 : report_sequence_++;
+    const auto kernelId = metadata.kernelId.value_or(0);
+    const auto prefix = kernelId > 0 ? "kernel-" + std::to_string(kernelId) + '/' : ReportPrefix(sequence);
+    const auto previousErrors = error_count_;
+    UpdateCollectionStats(result);
+    std::lock_guard<std::mutex> lock(publication_mutex_);
     auto pmuSections = section_config_.Sections();
     const auto warp = std::find(pmuSections.begin(), pmuSections.end(), "Occupancy");
     const bool warpRequested = warp != pmuSections.end();
@@ -1174,33 +1272,50 @@ aclptiResult NpuComputeRuntime::ProcessPmuData(std::shared_ptr<const aclptiProfi
     // Every kernel result has a summary, including sampling-only launches with no PMU sections.
     // Merged metric rows are independent of the raw replay data used by occupancy and other sections.
     const aclptiResult csvStatus =
-        validPmuRows ? WritePmuReport(*result, pmuSections, csvConfig, metadata, *artifact_sink_, prefix, &degraded_) :
-                       ACLPTI_ERROR_ASSEMBLE;
-    ++report_sequence_;
-    const aclptiResult pmuResult = result->status == ACLPTI_SUCCESS ? csvStatus : result->status;
-    aclptiResult firstStatus = ProcessAdditionalReports(*result, csvConfig, prefix, pmuResult);
+        ValidPmuRows(result) ?
+            WritePmuReport(result, pmuSections, csvConfig, metadata, *artifact_sink_, prefix, &degraded_) :
+            ACLPTI_ERROR_ASSEMBLE;
+    const aclptiResult pmuResult = result.status == ACLPTI_SUCCESS ? csvStatus : result.status;
+    aclptiResult firstStatus = ProcessAdditionalReports(result, prefix, timing, sequence, pmuResult);
     if (warpRequested) {
         const bool warpRequired = pmuSections.empty() && !pipeline_enabled_ && !pm_sampling_enabled_;
-        const auto warpStatus = ProcessWarpReport(*result, prefix, warpRequired);
+        const auto warpStatus = ProcessWarpReport(result, prefix, timing, warpRequired);
         if (firstStatus == ACLPTI_SUCCESS) {
             firstStatus = warpStatus;
         }
+    }
+    if (pipeline_enabled_) {
+        PipelineStaging hitPipeline;
+        const bool prepare = perHit || !legacy_pipeline_;
+        if (!perHit && prepare) {
+            legacy_pipeline_.emplace();
+        }
+        auto& staging = perHit ? hitPipeline : *legacy_pipeline_;
+        auto pipelineStatus = ACLPTI_ERROR_TRACE_WRITE;
+        if (!prepare || PreparePipelineStaging(staging)) {
+            pipelineStatus = ProcessPipelineData(result, environment, staging);
+            if (perHit) {
+                pipelineStatus = FinalizePipeline(staging, prefix, pipelineStatus);
+            }
+        } else if (!perHit) {
+            legacy_pipeline_.reset();
+        }
+        if (firstStatus == ACLPTI_SUCCESS) {
+            firstStatus = pipelineStatus;
+        }
+    }
+    if (perHit && firstStatus != ACLPTI_SUCCESS && error_count_ == previousErrors) {
+        ++error_count_;
     }
     return firstStatus;
 }
 
 aclptiResult NpuComputeRuntime::ProcessAdditionalReports(
-    const aclptiProfilingDataResult& result, const ReportConfig& config, const std::string& prefix,
+    const aclptiProfilingDataResult& result, const std::string& prefix, const ReportTiming& timing, uint64_t sequence,
     aclptiResult firstStatus)
 {
-    if (pipeline_enabled_) {
-        const aclptiResult pipelineStatus = ProcessPipelineData(result, config);
-        if (firstStatus == ACLPTI_SUCCESS) {
-            firstStatus = pipelineStatus;
-        }
-    }
     try {
-        ProcessOccupancy(result, prefix);
+        ProcessOccupancy(result, prefix, timing, sequence);
     } catch (const std::exception& error) {
         ASCTOOL_WARNING("[npu-compute] Occupancy processing failed: %s", error.what());
     }
@@ -1219,21 +1334,11 @@ aclptiResult NpuComputeRuntime::ProcessAdditionalReports(
     return firstStatus;
 }
 
-void NpuComputeRuntime::ProcessOccupancy(const aclptiProfilingDataResult& result, const std::string& prefix) const
+void NpuComputeRuntime::ProcessOccupancy(
+    const aclptiProfilingDataResult& result, const std::string& prefix, const ReportTiming& timing,
+    uint64_t sequence) const
 {
-    DynamicHardwareDeviceApi deviceApi;
-    std::map<int32_t, double> frequencies;
-    for (const auto& [replayId, replay] : result.replayData) {
-        static_cast<void>(replayId);
-        if (replay.kind != aclptiReplayKind::Pmu || frequencies.count(replay.deviceId) != 0) {
-            continue;
-        }
-        double frequency = 0;
-        if (deviceApi.GetSyscntFrequencyHz(replay.deviceId, &frequency)) {
-            frequencies.emplace(replay.deviceId, frequency);
-        }
-    }
-    const auto trace = BuildOccupancyTrace(result, frequencies, report_sequence_ - 1);
+    const auto trace = BuildOccupancyTrace(result, timing.occupancyFrequencies, sequence);
     const auto status = PublishOccupancyTrace(trace, *artifact_sink_, prefix);
     if (status != ACLPTI_SUCCESS) {
         ASCTOOL_WARNING(
@@ -1245,12 +1350,14 @@ void NpuComputeRuntime::ProcessOccupancy(const aclptiProfilingDataResult& result
 }
 
 aclptiResult NpuComputeRuntime::ProcessWarpReport(
-    const aclptiProfilingDataResult& result, const std::string& prefix, bool required)
+    const aclptiProfilingDataResult& result, const std::string& prefix, const ReportTiming& timing, bool required)
 {
     if (result.simtWarpData && result.simtWarpData->status == ACLPTI_ERROR_NOT_SUPPORTED) {
         return ACLPTI_SUCCESS;
     }
-    const auto status = result.simtWarpData ? PublishWarpTrace(*result.simtWarpData, *artifact_sink_, prefix) :
+    const auto status = result.simtWarpData ? PublishWarpTrace(
+                                                  *result.simtWarpData, timing.warpHardware,
+                                                  timing.warpSyscntFrequencyHz, *artifact_sink_, prefix) :
                                               ACLPTI_ERROR_PROFILING_FAILED;
     if (status == ACLPTI_SUCCESS) {
         row_count_ += result.simtWarpData->records.size();
@@ -1297,19 +1404,16 @@ aclptiResult NpuComputeRuntime::ProcessInstructionReports(
     return ACLPTI_ERROR_TRACE_WRITE;
 }
 
-aclptiResult NpuComputeRuntime::PublishPipelineArtifacts()
+aclptiResult NpuComputeRuntime::PublishPipelineArtifacts(const PipelineStaging& staging, const std::string& prefix)
 {
-    if (artifact_sink_ == nullptr || pipeline_process_directory_.empty()) {
-        return ACLPTI_ERROR_INVALID_STATE;
-    }
     try {
-        std::vector<boost::filesystem::path> files{pipeline_process_directory_ / ipc::kManifestFileName};
-        for (const auto& fragment : pipeline_fragments_) {
-            files.push_back(pipeline_process_directory_ / fragment.file);
+        std::vector<boost::filesystem::path> files{staging.directory / ipc::kManifestFileName};
+        for (const auto& fragment : staging.fragments) {
+            files.push_back(staging.directory / fragment.file);
         }
         aclptiResult result = ACLPTI_SUCCESS;
         for (const auto& path : files) {
-            if (!PublishPipelineFile(path, *artifact_sink_)) {
+            if (!PublishPipelineFile(path, *artifact_sink_, prefix)) {
                 if (path.filename() == ipc::kManifestFileName) {
                     return ACLPTI_ERROR_TRACE_WRITE;
                 }
@@ -1342,7 +1446,7 @@ void NpuComputeRuntime::CaptureReportEnvironment()
         const auto reportDevice = device >= 0 ? device : 0;
         csv_config_ = {};
         LoadCsvDeviceInfo(&csv_config_, reportDevice);
-        report_metadata_ = CollectReportMetadata(reportDevice);
+        report_metadata_ = kernel_metadata_collector_.Snapshot();
         int32_t logicDeviceId = -1;
         const auto& sections = section_config_.Sections();
         const bool overhead = std::find(sections.begin(), sections.end(), "OverheadStat") != sections.end();
@@ -1352,6 +1456,7 @@ void NpuComputeRuntime::CaptureReportEnvironment()
             (void)api.GetSyscntFrequencyHz(logicDeviceId, &csv_config_.syscntFrequencyHz);
         }
         csv_device_id_ = device;
+        legacy_environment_ = CaptureDeviceEnvironment(reportDevice);
     }
     // A launch callback runs on the application's thread: never change its device or context.
     hardware_info_collector_.CollectOnKernelLaunch(device >= 0 ? device : 0);
@@ -1368,6 +1473,7 @@ void NpuComputeRuntime::ObserveRuntime(
         kernel_metadata_collector_.OnCallback(cbid, *data);
         const bool launch = cbid != ACLPTI_RUNTIME_CBID_aclrtBinaryGetFunction &&
                             cbid != ACLPTI_RUNTIME_CBID_aclrtBinaryGetFunctionByEntry &&
+                            cbid != ACLPTI_RUNTIME_CBID_aclrtBinaryEnumerateFunctions &&
                             cbid != ACLPTI_RUNTIME_CBID_aclrtBinaryUnLoad &&
                             cbid != ACLPTI_RUNTIME_CBID_aclrtGetFuncBySymbol;
         if (launch && data->callbackSite == ACLPTI_API_EXIT && data->retval == ACL_SUCCESS) {

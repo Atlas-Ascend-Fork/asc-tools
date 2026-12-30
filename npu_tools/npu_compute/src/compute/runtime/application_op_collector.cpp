@@ -17,7 +17,7 @@
 
 namespace npucompute {
 namespace {
-constexpr std::array<aclptiCallbackId, 11> kObservedCallbacks = {
+constexpr std::array<aclptiCallbackId, 12> kObservedCallbacks = {
     ACLPTI_RUNTIME_CBID_aclrtSetDevice,
     ACLPTI_RUNTIME_CBID_aclrtLaunchKernel,
     ACLPTI_RUNTIME_CBID_aclrtLaunchKernelWithConfig,
@@ -27,6 +27,7 @@ constexpr std::array<aclptiCallbackId, 11> kObservedCallbacks = {
     ACLPTI_RUNTIME_CBID_aclrtLaunchSIMTKernelWithArgsArray,
     ACLPTI_RUNTIME_CBID_aclrtBinaryGetFunction,
     ACLPTI_RUNTIME_CBID_aclrtBinaryGetFunctionByEntry,
+    ACLPTI_RUNTIME_CBID_aclrtBinaryEnumerateFunctions,
     ACLPTI_RUNTIME_CBID_aclrtGetFuncBySymbol,
     ACLPTI_RUNTIME_CBID_aclrtBinaryUnLoad};
 } // namespace

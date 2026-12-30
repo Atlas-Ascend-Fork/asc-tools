@@ -22,7 +22,7 @@ kernel模式按需重新执行目标核函数。application模式在一次应用
 
 受硬件约束，每次Kernel执行时能采集的指标有限。所选指标需要多轮采集时，工具通过重放分轮获取完整数据。两种重放模式均按Kernel调用提供性能数据。
 
-- `kernel`模式（默认）用于分析单次算子调用。工具在同一次应用运行中按需重放目标Kernel。
+- `kernel`模式（默认）用于分析一个进程中的一次或多次业务Kernel下发。工具按选中的业务Kernel调用分别重放目标Kernel。
 - `application`模式用于分析应用中的计算、通信及其重叠情况。当前仅支持采集通信数据，工具在一次应用运行中记录多次Kernel调用和通信活动。
 
 ### 性能指标
@@ -155,6 +155,9 @@ npu-compute [options] [--] <program> [program-arguments]
 | `--set <set-name>` | 是 | 选择要采集的预定义指标组集合。等价于分别用 `--section` 选择集合中的各指标组。<br>可选值：`basic`、`full`。名称区分大小写。<br>在 `kernel` 模式下，省略 `--set` 和 `--section` 时默认使用 `basic`。 |
 | `--replay-mode <mode>` | 否 | 选择采集时的重放方式。<br>可选值：`kernel`、`application`。默认值：`kernel`。<br>使用 `application` 模式时，仅选择 `--section Communication`。详见[重放模式](#重放模式)。 |
 | `--cache-control <mode>` | 否 | 控制重放前的 L2 缓存清理。默认值为 `all`，指定 `none` 时不清理 L2 缓存。<br>`application` 模式接受这两个值，当前不执行清理。详见[控制 L2 缓存](#控制l2缓存)。 |
+| `-s <n>`、`--launch-skip <n>` | 否 | 跳过名称筛选后前 `n` 次业务 Kernel 下发。取值范围：`0` 至 `65535`，默认值：`0`。仅用于 `kernel` 模式。 |
+| `-c <m>`、`--launch-count <m>` | 否 | 采集跳过数量之后最多 `m` 次名称筛选后的业务 Kernel 下发。取值范围：`1` 至 `65535`，省略时采集后续全部匹配调用。仅用于 `kernel` 模式。 |
+| `-k <name>`、`--kernel-name <name>` | 否 | 按 Runtime 注册的 Kernel 名称筛选业务下发。名称区分大小写；支持 `regex:<pattern>` 形式的 ECMAScript 正则表达式。省略时匹配全部名称。仅用于 `kernel` 模式。 |
 | `--no-pack` | 否 | 将原始结果写入唯一的结果子目录，不生成 `.npu-rep` 报告。 |
 | `-o <output-path>`、`--export <output-path>` | 否 | 设置采集结果的输出位置。<br>报告路径和目录要求见[输出路径规则](#输出路径规则)。 |
 
@@ -162,6 +165,13 @@ npu-compute [options] [--] <program> [program-arguments]
 
 - 打包采集时，指定以 `.npu-rep` 结尾的报告文件路径或已有目录。报告文件的父目录必须已存在，且工具不会覆盖已有文件。省略 `--export` 时，报告保存在当前目录。
 - 使用 `--no-pack` 时，指定已有父目录，工具会在其中创建唯一的结果子目录。省略 `--export` 时，使用当前目录作为父目录。
+- `kernel` 模式采集多个业务 Kernel 时，每个 Kernel 的结果保存在独立的 `kernel-<id>/` 目录；打包报告中对应为 `kernel-<id>.npu.rep` 子报告。
+
+#### 多 Kernel 筛选
+
+`kernel` 模式按业务 Kernel 下发顺序处理筛选参数，顺序为：先使用 `-k`/`--kernel-name` 匹配名称，再使用 `-s`/`--launch-skip` 跳过匹配调用，最后使用 `-c`/`--launch-count` 限定采集数量。例如 `-s 1 -c 3 -k A` 表示跳过前一个名称为 `A` 的调用，采集之后最多三个名称为 `A` 的调用。
+
+`-k` 传入 Runtime 注册的完整 Kernel 名称。可通过 [`msobjdump`](../03_msobjdump.md) 的 `msobjdump --dump-elf` 命令查看名称，并保留名称中的 Tiling Key 后缀。多个候选名称使用 `|` 组合，并将整体写在 `regex:` 后，例如 `-k 'regex:^(A|B)$'`。Mix Kernel 使用 Runtime 注册的逻辑名称进行匹配。
 
 ### 解包已有报告
 
@@ -274,8 +284,10 @@ npu-compute: report= <report-path>
 默认报告的名称格式如下：
 
 ```text
-report_<timestamp-ms>_<random-id>.npu-rep
+report_<YYYYMMDDhhmmss>_<8-digit-random-id>.npu-rep
 ```
+
+其中时间戳使用本地时间，随机标识由 8 位数字组成。
 
 将报告保存为`./reports/profile.npu-rep`：
 
@@ -307,7 +319,7 @@ npu-compute --section Memory --no-pack --export ./results ./application
 成功后输出：
 
 ```text
-npu-compute: directory= <parent-directory>/report_<timestamp-ms>_<8-lowercase-hex-random-id>
+npu-compute: directory= <parent-directory>/report_<YYYYMMDDhhmmss>_<8-digit-random-id>
 ```
 
 注意：强制结束进程可能留下不完整目录。当采集任务中存在部分文件采集失败时，仅删除无效文件，保留其他有效文件。
@@ -364,6 +376,8 @@ npu-compute --import ./reports/profile.npu-rep
 npu-compute: unpacked= <unpacked-result-directory>
 ```
 
+解包结果目录名称为 `npu_rep_` 加报告文件名（去除 `.npu-rep` 后缀）。例如，报告 `report_20261226123456_01234567.npu-rep` 解包为 `npu_rep_report_20261226123456_01234567/`。
+
 以下命令将报告解包到`./restored`目录下的结果子目录：
 
 ```bash
@@ -387,6 +401,22 @@ npu-compute --import ./reports/profile.npu-rep --export ./restored
 ├── summary.db               // 性能数据库
 └── summary.jsonl            // 性能汇总、性能提示和算子概览
 ```
+
+**`kernel`模式多次业务Kernel下发的结果目录：**
+
+```text
+<结果目录>/
+├── kernel-1/
+│   ├── HardwareInfo.jsonl
+│   ├── summary.db
+│   └── summary.jsonl
+└── kernel-2/
+    ├── HardwareInfo.jsonl
+    ├── summary.db
+    └── summary.jsonl
+```
+
+每个 `kernel-<id>/` 目录对应一次被筛选并完成采集的业务 Kernel 调用，目录内文件取决于所选 Section。
 
 **`application`模式下单个进程的采集结果目录：**
 
@@ -413,7 +443,7 @@ npu-compute --import ./reports/profile.npu-rep --export ./restored
 
 ### kernel模式调用约束
 
-每条采集命令仅采集一个进程中的一个Kernel。目标程序须成功执行一次算子调用，当前仅支持单算子、单次调用。
+每条采集命令面向一个目标进程，可采集该进程中的多次业务 Kernel 下发。每次选中的 Kernel 调用独立重放并生成对应结果目录。PyTorch 场景按一次算子调用组织采集；一次 PyTorch 算子调用展开的多个 Runtime Kernel 可通过 `-k` 或正则表达式选择。
 
 ### application模式调用约束
 

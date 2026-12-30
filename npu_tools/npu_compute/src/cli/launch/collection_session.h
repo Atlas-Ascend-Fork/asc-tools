@@ -12,12 +12,14 @@
 #include "config/config.h"
 #include "launch/process_launcher.h"
 #include "ipc/ipc.h"
+#include <optional>
 namespace npucompute::cli {
 ipc::Config LoadCollectionConfig(const CliConfig& config);
 struct CollectionOutcome {
     std::string outcome = "infra_failed";
     std::string complete = "unknown";
     size_t artifacts = 0;
+    std::optional<uint64_t> kernelLaunchCount;
     std::string childExit = "not_started";
     std::vector<std::string> issues;
 };

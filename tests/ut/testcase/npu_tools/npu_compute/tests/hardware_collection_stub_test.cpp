@@ -34,7 +34,7 @@ std::size_t CountOccurrences(const std::string& text, const std::string& marker)
 void CheckCallbackFlow(const std::string& log, const std::string& callback)
 {
     EXPECT_EQ(CountOccurrences(log, "[acl_pti_callback_stub] subscribe"), 1U) << log;
-    const std::array<int, 9> callbacks = {13, 0, 16, 17, 18, 3, 12, 15, 14};
+    const std::array<int, 10> callbacks = {13, 0, 16, 17, 18, 3, 12, 23, 15, 14};
     std::vector<std::string> enabled;
     std::vector<std::string> disabled;
     std::istringstream input(log);

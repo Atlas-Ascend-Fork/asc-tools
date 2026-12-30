@@ -39,11 +39,11 @@ public:
             ASCTOOL_DEBUG("[npu-compute] PMU consumer start skipped: already running");
             return ACLPTI_SUCCESS;
         }
-        if (state_ != ConsumerState::Created || !processor_) {
+        if (state_ != ConsumerState::Created) {
             ASCTOOL_ERROR(
-                "[npu-compute] PMU consumer start rejected: state=%d expectedState=%d processorAvailable=%u status=%d",
+                "[npu-compute] PMU consumer start rejected: state=%d expectedState=%d status=%d",
                 static_cast<int>(state_), static_cast<int>(ConsumerState::Created),
-                static_cast<unsigned>(static_cast<bool>(processor_)), static_cast<int>(ACLPTI_ERROR_INVALID_STATE));
+                static_cast<int>(ACLPTI_ERROR_INVALID_STATE));
             return ACLPTI_ERROR_INVALID_STATE;
         }
         state_ = ConsumerState::Running;
@@ -70,7 +70,16 @@ public:
                 NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
             return ACLPTI_ERROR_INVALID_PARAMETER;
         }
-        std::lock_guard<std::mutex> lock(mutex_);
+        if (!processor_) {
+            return ACLPTI_ERROR_INVALID_STATE;
+        }
+        return SubmitTask([this, result = std::move(result)]() mutable { return processor_(std::move(result)); });
+    }
+
+    aclptiResult SubmitTask(Task task)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        writable_.wait(lock, [this] { return queue_.size() < kQueueCapacity || state_ != ConsumerState::Running; });
         if (state_ != ConsumerState::Running) {
             ASCTOOL_ERROR(
                 "[npu-compute] PMU consumer submit rejected: not running"
@@ -78,17 +87,7 @@ public:
                 NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
             return ACLPTI_ERROR_INVALID_STATE;
         }
-        if (queue_.size() == kQueueCapacity) {
-            if (status_ == ACLPTI_SUCCESS) {
-                status_ = ACLPTI_ERROR_QUEUE_FULL;
-            }
-            ASCTOOL_ERROR(
-                "[npu-compute] PMU consumer submit rejected: queue full capacity=%zu"
-                " code=%u",
-                kQueueCapacity, NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
-            return ACLPTI_ERROR_QUEUE_FULL;
-        }
-        queue_.push_back(std::move(result));
+        queue_.push_back(std::move(task));
         ASCTOOL_DEBUG("[npu-compute] PMU consumer submit accepted: queue=%zu", queue_.size());
         readable_.notify_one();
         return ACLPTI_SUCCESS;
@@ -111,6 +110,7 @@ public:
             state_ = ConsumerState::Stopping;
             ASCTOOL_DEBUG("[npu-compute] PMU consumer shutdown requested: queue=%zu", queue_.size());
             readable_.notify_all();
+            writable_.notify_all();
         }
         if (worker_.joinable()) {
             worker_.join();
@@ -127,7 +127,7 @@ private:
     {
         ASCTOOL_DEBUG("[npu-compute] PMU consumer thread started");
         while (true) {
-            std::shared_ptr<const aclptiProfilingDataResult> result;
+            Task task;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 readable_.wait(lock, [this] { return state_ != ConsumerState::Running || !queue_.empty(); });
@@ -135,14 +135,15 @@ private:
                     ASCTOOL_DEBUG("[npu-compute] PMU consumer thread stopped");
                     return;
                 }
-                result = std::move(queue_.front());
+                task = std::move(queue_.front());
                 queue_.pop_front();
+                writable_.notify_one();
                 ASCTOOL_DEBUG("[npu-compute] PMU consumer processing item: queue=%zu", queue_.size());
             }
 
             aclptiResult status = ACLPTI_ERROR_INTERNAL;
             try {
-                status = processor_(std::move(result));
+                status = task();
             } catch (...) {
                 ASCTOOL_ERROR(
                     "[npu-compute] PMU consumer processor threw"
@@ -166,7 +167,8 @@ private:
     Processor processor_;
     std::mutex mutex_;
     std::condition_variable readable_;
-    std::deque<std::shared_ptr<const aclptiProfilingDataResult>> queue_;
+    std::condition_variable writable_;
+    std::deque<Task> queue_;
     ConsumerState state_ = ConsumerState::Created;
     aclptiResult status_ = ACLPTI_SUCCESS;
     std::thread worker_;
@@ -190,6 +192,8 @@ aclptiResult PmuDataConsumer::Submit(std::shared_ptr<const aclptiProfilingDataRe
 {
     return impl_->Submit(std::move(result));
 }
+
+aclptiResult PmuDataConsumer::SubmitTask(Task task) { return impl_->SubmitTask(std::move(task)); }
 
 aclptiResult PmuDataConsumer::ShutdownAndDrain() { return impl_->ShutdownAndDrain(); }
 

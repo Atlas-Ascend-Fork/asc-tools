@@ -15,6 +15,10 @@
 #include <map>
 #include <mutex>
 
+namespace aclpti::initialization {
+struct KernelLaunchInfo;
+}
+
 namespace npucompute {
 
 class KernelMetadataCollector final {
@@ -27,6 +31,7 @@ public:
 
     void OnCallback(aclptiCallbackId cbid, const aclptiCallbackData& data);
     KernelMetadata Snapshot();
+    static KernelMetadata CaptureKernel(const aclpti::initialization::KernelLaunchInfo& launch);
     // Application observation never freezes metadata and returns only successful launches.
     std::optional<LaunchObservation> ObserveLaunch(aclptiCallbackId cbid, const aclptiCallbackData& data);
 

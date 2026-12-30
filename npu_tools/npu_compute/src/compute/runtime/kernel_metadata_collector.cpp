@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "runtime/kernel_metadata_collector.h"
+#include "acl_pti/initialization.h"
 #include "file_io.h"
 
 #include <array>
@@ -306,6 +307,33 @@ bool ReadFunctionLookup(aclptiCallbackId cbid, const aclptiCallbackData& data, F
     return false;
 }
 
+bool HandleEnumeratedFunctions(
+    aclptiCallbackId cbid, const aclptiCallbackData& data,
+    std::map<aclrtFuncHandle, std::pair<aclrtBinHandle, std::string>>& names)
+{
+    if (cbid != ACLPTI_RUNTIME_CBID_aclrtBinaryEnumerateFunctions) {
+        return false;
+    }
+    if (data.callbackSite != ACLPTI_API_EXIT || data.retval != ACL_SUCCESS) {
+        return true;
+    }
+    const auto& params = *static_cast<const aclptiAclrtBinaryEnumerateFunctionsParams*>(data.functionParams);
+    if (params.funcHandles == nullptr) {
+        return true;
+    }
+    for (uint32_t index = 0; index < params.numFunctions; ++index) {
+        const auto function = params.funcHandles[index];
+        if (function == nullptr) {
+            continue;
+        }
+        const auto name = ResolveRuntimeFunctionName(function);
+        if (name.has_value()) {
+            names[function] = {params.binHandle, *name};
+        }
+    }
+    return true;
+}
+
 bool ReadLaunchMetadata(
     aclptiCallbackId cbid, const aclptiCallbackData& data, aclrtFuncHandle* handle, KernelMetadata* candidate)
 {
@@ -403,6 +431,9 @@ void KernelMetadataCollector::OnCallback(aclptiCallbackId cbid, const aclptiCall
     if (frozen_) {
         return;
     }
+    if (HandleEnumeratedFunctions(cbid, data, names_)) {
+        return;
+    }
     if (HandleFunctionLookupCallback(cbid, data)) {
         return;
     }
@@ -497,6 +528,9 @@ std::optional<KernelMetadataCollector::LaunchObservation> KernelMetadataCollecto
         }
     }
     std::lock_guard<std::mutex> lock(mutex_);
+    if (HandleEnumeratedFunctions(cbid, data, names_)) {
+        return std::nullopt;
+    }
     if (HandleFunctionLookupCallback(cbid, data) || data.callbackSite != ACLPTI_API_EXIT) {
         return std::nullopt;
     }
@@ -541,6 +575,28 @@ KernelMetadata KernelMetadataCollector::Snapshot()
     std::lock_guard<std::mutex> lock(mutex_);
     frozen_ = true;
     return metadata_;
+}
+
+KernelMetadata KernelMetadataCollector::CaptureKernel(const aclpti::initialization::KernelLaunchInfo& launch)
+{
+    KernelMetadata metadata;
+    if (!launch.name.empty()) {
+        metadata.name = launch.name;
+    }
+    metadata.blockDim = launch.blockDim;
+    metadata.deviceId = launch.deviceId;
+    metadata.kernelId = launch.kernelId;
+    metadata.launchId = launch.launchId;
+    using GetStreamId = aclError (*)(aclrtStream, int32_t*);
+    static const auto getStreamId = reinterpret_cast<GetStreamId>(::dlsym(RTLD_DEFAULT, "aclrtStreamGetId"));
+    static const auto getLegacyStreamId = reinterpret_cast<GetStreamId>(::dlsym(RTLD_DEFAULT, "rtGetStreamId"));
+    int32_t streamId = -1;
+    if ((getStreamId != nullptr && getStreamId(launch.stream, &streamId) == ACL_SUCCESS && streamId >= 0) ||
+        (getLegacyStreamId != nullptr && getLegacyStreamId(launch.stream, &streamId) == ACL_SUCCESS && streamId >= 0)) {
+        metadata.streamId = streamId;
+    }
+    CollectExecutionMetadata(launch.function, metadata);
+    return metadata;
 }
 
 } // namespace npucompute

@@ -10,9 +10,7 @@
 #include "source_counter_sqlite_writer.h"
 #include "instruction_sqlite.h"
 
-#include <algorithm>
 #include <limits>
-#include <map>
 
 namespace npucompute {
 namespace {
@@ -26,34 +24,6 @@ constexpr int kInstructionsExecutedColumn = 5;
 constexpr int kActiveThreadsColumn = 6;
 constexpr auto kMaxSqliteInteger = static_cast<uint64_t>(std::numeric_limits<sqlite3_int64>::max());
 
-std::map<uint64_t, aclptiSourceCounterRow> MergeInstructions(const aclptiSourceCounterData& data)
-{
-    std::map<uint64_t, aclptiSourceCounterRow> rows;
-    for (const auto& [address, sample] : data.rows) {
-        if (sample.memorySampleCount == 0 && !sample.ubBankConflict && !sample.instructionsExecuted &&
-            !sample.activeThreads) {
-            continue;
-        }
-        auto& row = rows[address];
-        if (sample.memorySampleCount != 0) {
-            row.memorySampleCount += sample.memorySampleCount;
-            row.cacheLinesTotal += sample.cacheLinesTotal;
-            row.cacheLineUtilizationTotal += sample.cacheLineUtilizationTotal;
-        }
-        if (sample.ubBankConflict) {
-            row.ubBankConflict =
-                row.ubBankConflict ? std::max(*row.ubBankConflict, *sample.ubBankConflict) : sample.ubBankConflict;
-        }
-        if (sample.instructionsExecuted) {
-            row.instructionsExecuted = row.instructionsExecuted.value_or(0) + *sample.instructionsExecuted;
-        }
-        if (sample.activeThreads) {
-            row.activeThreads = row.activeThreads.value_or(0) + *sample.activeThreads;
-        }
-    }
-    return rows;
-}
-
 void BindCount(Database& db, sqlite3_stmt* statement, int column, std::optional<uint64_t> value)
 {
     const auto& api = sqlite::GetApi();
@@ -64,11 +34,15 @@ void BindCount(Database& db, sqlite3_stmt* statement, int column, std::optional<
         value ? api.bindInt64(statement, column, static_cast<sqlite3_int64>(*value)) : api.bindNull(statement, column));
 }
 
-void WriteRows(Database& db, const std::map<uint64_t, aclptiSourceCounterRow>& rows)
+void WriteRows(
+    Database& db, const std::vector<std::pair<uint64_t, aclptiSourceCounterRow>>& rows, uint64_t& writtenRows)
 {
     auto statement = Prepare(db, "INSERT INTO SourceCounter VALUES(?, ?, ?, ?, ?, ?)");
     const auto& api = sqlite::GetApi();
     for (const auto& [address, row] : rows) {
+        if (row.memorySampleCount == 0 && !row.ubBankConflict && !row.instructionsExecuted && !row.activeThreads) {
+            continue;
+        }
         BindCount(db, statement.get(), kAddressColumn, address);
         if (row.memorySampleCount != 0) {
             constexpr double kPercentScale = 100.0;
@@ -88,6 +62,7 @@ void WriteRows(Database& db, const std::map<uint64_t, aclptiSourceCounterRow>& r
             throw std::runtime_error(api.errmsg(db.handle));
         }
         db.Check(api.reset(statement.get()));
+        ++writtenRows;
     }
 }
 } // namespace
@@ -98,7 +73,6 @@ bool WriteSourceCounterSqlite(
     writtenRows = 0;
     error.clear();
     try {
-        const auto rows = MergeInstructions(data);
         Database db;
         instruction_sqlite::Open(db, path);
         db.Exec("BEGIN IMMEDIATE");
@@ -111,10 +85,11 @@ bool WriteSourceCounterSqlite(
                 "('address', NULL), ('avg_cache_lines_num', 'count'), "
                 "('avg_cache_line_utilization', NULL), ('ub_bank_conflict', 'count'), "
                 "('instructions_executed', 'count'), ('active_threads', 'count')");
-        WriteRows(db, rows);
+        uint64_t rowsWritten = 0;
+        WriteRows(db, data.rows, rowsWritten);
         db.Exec("COMMIT");
         db.transaction = false;
-        writtenRows = rows.size();
+        writtenRows = rowsWritten;
         return true;
     } catch (const std::exception& failure) {
         error = failure.what();

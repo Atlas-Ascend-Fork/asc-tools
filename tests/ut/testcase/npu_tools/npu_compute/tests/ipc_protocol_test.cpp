@@ -98,7 +98,8 @@ TEST(NpuComputeIpcProtocol, Codecs)
         config.cacheControlMode = mode;
         Reject([&] { EncodeConfig(config); });
         auto invalid = EncodeConfig(Config{config.sections, "kernel", 0, npucompute::ipc::kCacheControlModeAll});
-        invalid[invalid.size() - 30] = static_cast<uint8_t>(mode);
+        const auto cacheOffset = invalid.size() - 2 * sizeof(uint32_t) - 2 * sizeof(uint64_t);
+        invalid[cacheOffset] = static_cast<uint8_t>(mode);
         Reject([&] { DecodeConfig(invalid); });
     }
     Reject([&] { EncodeArtifactBegin({1, DataKind::PmuCsv, "../Memory.csv"}); });
@@ -370,4 +371,156 @@ TEST(NpuComputeIpcProtocol, ApplicationSummaryPathsAndMoreThan64ArtifactsRoundTr
     Reject([] { KindForName("device1/op-comm/../summary.jsonl"); });
     Reject([] { KindForName("device1/op-comm/0/Memory.csv"); });
     Reject([] { KindForName("device1/op-comm/unknown/summary.jsonl"); });
+}
+
+TEST(NpuComputeIpcProtocol, KernelLaunchFiltersRoundTrip)
+{
+    Config config;
+    config.sections = {"Memory"};
+    const auto defaults = DecodeConfig(EncodeConfig(config));
+    EXPECT_EQ(defaults.launchSkip, 0U);
+    EXPECT_EQ(defaults.launchCount, 0U);
+    EXPECT_TRUE(defaults.kernelName.empty());
+
+    config.launchSkip = std::numeric_limits<uint16_t>::max();
+    config.launchCount = 1;
+    config.kernelName = "regex:Foo.*";
+    const auto decoded = DecodeHello(EncodeHello({1, 2, config})).config;
+    EXPECT_EQ(decoded.launchSkip, config.launchSkip);
+    EXPECT_EQ(decoded.launchCount, config.launchCount);
+    EXPECT_EQ(decoded.kernelName, config.kernelName);
+
+    config.kernelName.assign(4095, 'K');
+    EXPECT_EQ(DecodeConfig(EncodeConfig(config)).kernelName, config.kernelName);
+    config.kernelName.push_back('K');
+    EXPECT_THROW(EncodeConfig(config), Exception);
+}
+
+TEST(NpuComputeIpcProtocol, KernelLaunchFiltersRejectInvalidWireConfig)
+{
+    Config config;
+    config.sections = {"Memory"};
+    auto payload = EncodeConfig(config);
+    const auto countOffset = payload.size() - sizeof(uint32_t) - sizeof(uint64_t);
+    payload[countOffset + sizeof(uint16_t)] = 1;
+    EXPECT_THROW(DecodeConfig(payload), Exception);
+
+    const uint64_t outOfRange = std::numeric_limits<uint16_t>::max() + uint64_t{1};
+    config.launchSkip = outOfRange;
+    EXPECT_THROW(EncodeConfig(config), Exception);
+    config.launchSkip = 0;
+    config.launchCount = outOfRange;
+    EXPECT_THROW(EncodeConfig(config), Exception);
+
+    config.sections = {"Communication"};
+    config.replayMode = "application";
+    config.launchCount = 1;
+    EXPECT_THROW(EncodeConfig(config), Exception);
+    config.launchCount = 0;
+    config.launchSkip = 1;
+    EXPECT_THROW(EncodeConfig(config), Exception);
+    config.launchSkip = 0;
+    config.kernelName = "Foo";
+    EXPECT_THROW(EncodeConfig(config), Exception);
+}
+
+TEST(NpuComputeIpcProtocol, KernelScopedArtifactsAndLaunchCountRoundTrip)
+{
+    const ArtifactBegin artifacts[] = {
+        {1, DataKind::PmuCsv, "kernel-1/summary.jsonl", ArtifactType::Jsonl},
+        {2, DataKind::PmuCsv, "kernel-2/summary.jsonl", ArtifactType::Jsonl},
+        {3, DataKind::PipelineTrace, "kernel-2/PipeTrace.json", ArtifactType::Json},
+        {4, DataKind::PmSampling, "kernel-18446744073709551615/summary.db", ArtifactType::Db},
+        {5, DataKind::HardwareInfo, "HardwareInfo.jsonl", ArtifactType::Jsonl},
+        {6, DataKind::PipelineTrace, "kernel-2/.biu-staging/process-uds/manifest.json", ArtifactType::Json},
+        {7, DataKind::PipelineTrace, "kernel-2/.biu-staging/process-uds/result-1.bin", ArtifactType::Binary},
+        {8, DataKind::PipelineTrace, "kernel-2/.biu-staging/process-uds/result-1.json", ArtifactType::Json},
+        {9, DataKind::PipelineTrace, ".biu-staging/process-uds/result-1.bin", ArtifactType::Binary},
+    };
+    Result result;
+    result.sections = {"Memory", "Pipeline", "PmSampling"};
+    result.replayCount = 3;
+    result.kernelLaunchCount = uint64_t{1} << 48;
+    for (const auto& artifact : artifacts) {
+        const auto decoded = DecodeArtifactBegin(EncodeArtifactBegin(artifact));
+        EXPECT_EQ(decoded.name, artifact.name);
+        EXPECT_EQ(decoded.kind, artifact.kind);
+        EXPECT_EQ(decoded.artifactType, artifact.artifactType);
+        result.manifest.push_back({artifact.id, artifact.name, 10});
+    }
+    const auto decoded = DecodeResult(EncodeResult(result));
+    EXPECT_EQ(decoded.kernelLaunchCount, result.kernelLaunchCount);
+    EXPECT_EQ(decoded.replayCount, result.replayCount);
+    ASSERT_EQ(decoded.manifest.size(), result.manifest.size());
+    for (size_t index = 0; index < decoded.manifest.size(); ++index) {
+        EXPECT_EQ(decoded.manifest[index].name, result.manifest[index].name);
+    }
+}
+
+TEST(NpuComputeIpcProtocol, RejectsNoncanonicalKernelArtifactPaths)
+{
+    Result result;
+    result.sections = {"Memory"};
+    for (const auto* path :
+         {"kernel-/Memory.csv", "kernel-0/Memory.csv", "kernel-01/Memory.csv", "kernel--1/Memory.csv",
+          "kernel-1x/Memory.csv", "kernel-18446744073709551616/Memory.csv", "/kernel-1/Memory.csv",
+          "kernel-1/../Memory.csv", "kernel-1/subdir/Memory.csv", "kernel-1/", "kernel-1/Unknown.csv",
+          "kernel-1/HardwareInfo.jsonl", "kernel-1/.biu-staging/process-other/manifest.json",
+          "kernel-1/.biu-staging/process-uds/Memory.csv", "kernel-1/.biu-staging/process-uds/result-.bin"}) {
+        SCOPED_TRACE(path);
+        EXPECT_THROW(EncodeArtifactBegin({1, DataKind::PmuCsv, path}), Exception);
+        result.manifest = {{1, path, 10}};
+        EXPECT_THROW(EncodeResult(result), Exception);
+    }
+}
+
+TEST(NpuComputeIpcProtocol, ResultFramesSplitAtEntryAndPayloadLimits)
+{
+    Result result;
+    result.sections = {"Pipeline"};
+    result.kernelLaunchCount = 42;
+    const auto empty = EncodeResultFrames(result);
+    ASSERT_EQ(empty.size(), 1U);
+    EXPECT_EQ(empty.front().type, Type::Result);
+    EXPECT_TRUE(DecodeResult(empty.front().payload).manifest.empty());
+
+    for (const auto& padding : {std::string{}, std::string(89, 'x')}) {
+        result.manifest.clear();
+        for (size_t index = 0; index <= kMaxManifestEntriesPerFrame; ++index) {
+            const auto path = "kernel-18446744073709551615/.biu-staging/process-uds/result-" + padding +
+                              std::to_string(100 + index) + ".bin";
+            result.manifest.push_back({index + 1, path, index});
+        }
+        const auto frames = EncodeResultFrames(result);
+        ASSERT_EQ(frames.size(), 2U);
+        EXPECT_EQ(frames.front().type, Type::ResultManifest);
+        EXPECT_EQ(frames.back().type, Type::Result);
+        size_t index = 0;
+        for (const auto& frame : frames) {
+            EXPECT_LE(frame.payload.size(), kMaxValueBytes - kPrefixBytes);
+            const auto decoded = DecodeResult(frame.payload);
+            EXPECT_EQ(decoded.sections, result.sections);
+            EXPECT_EQ(decoded.kernelLaunchCount, result.kernelLaunchCount);
+            ASSERT_FALSE(decoded.manifest.empty());
+            EXPECT_LE(decoded.manifest.size(), kMaxManifestEntriesPerFrame);
+            for (const auto& item : decoded.manifest) {
+                ASSERT_LT(index, result.manifest.size());
+                EXPECT_EQ(item.id, result.manifest[index].id);
+                EXPECT_EQ(item.name, result.manifest[index].name);
+                EXPECT_EQ(item.bytes, result.manifest[index].bytes);
+                ++index;
+            }
+            if (frame.type == Type::ResultManifest) {
+                if (padding.empty()) {
+                    EXPECT_EQ(decoded.manifest.size(), kMaxManifestEntriesPerFrame);
+                } else {
+                    EXPECT_LT(decoded.manifest.size(), kMaxManifestEntriesPerFrame);
+                    auto oversized = decoded;
+                    oversized.manifest.push_back(result.manifest[index]);
+                    EXPECT_THROW(EncodeResult(oversized), Exception);
+                }
+            }
+        }
+        EXPECT_EQ(index, result.manifest.size());
+    }
 }

@@ -13,6 +13,7 @@
 #include "range_profiler.h"
 #include "l2_cleaner.h"
 #include "npubit_collector.h"
+#include "npubit_companion_binaries.h"
 #include "npubit_device.h"
 #include <memory>
 #include "binary_registry.h"
@@ -375,7 +376,8 @@ aclptiResult RangeProfiler::SetConfig(const aclptiRangeProfilerSetConfigParams* 
 
 aclptiResult RangeProfiler::PrepareReplayEnvironment(
     const ReplayLaunchFunction& launchFunction, aclrtStream stream, std::int32_t* deviceId,
-    aclrtSynchronizeStreamFunc* synchronizeFunction, const SourceCounterSynchronize& synchronizeSourceCounter) const
+    aclrtSynchronizeStreamFunc* synchronizeFunction, const SourceCounterSynchronize& synchronizeSourceCounter,
+    bool originalSynchronized) const
 {
     const aclError deviceResult = aclrtGetDevice(deviceId);
     ASCTOOL_DEBUG("[aclpti] get current device result=%d device=%d", deviceResult, *deviceId);
@@ -397,6 +399,9 @@ aclptiResult RangeProfiler::PrepareReplayEnvironment(
             static_cast<int>(*synchronizeFunction != nullptr),
             static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_PROFILING_FAILED)));
         return ACLPTI_ERROR_PROFILING_FAILED;
+    }
+    if (originalSynchronized) {
+        return ACLPTI_SUCCESS;
     }
     ASCTOOL_DEBUG("[aclpti] synchronize stream before replay");
     const int initialSyncResult =
@@ -651,6 +656,7 @@ struct RangeProfiler::ReplayInvocation {
     aclrtSynchronizeStreamFunc synchronizeFunction;
     const SourceCounterSynchronize& synchronizeSourceCounter;
     L2Cleaner* cleaner;
+    NpubitCompanionBinaries& companions;
 
     aclptiResult Clean(std::size_t round) const
     {
@@ -671,13 +677,15 @@ struct RangeProfiler::ReplayInvocation {
 aclptiResult RangeProfiler::ReplayKernel(
     const ReplayMemory& replayMemory, const BinaryRegistry& binaryRegistry, aclrtFuncHandle originalFunction,
     const ReplayLaunchFunction& launchFunction, aclrtStream stream, const SamplingOffsetReader& readSamplingOffset,
-    const SourceCounterSynchronize& synchronizeSourceCounter)
+    const SourceCounterSynchronize& synchronizeSourceCounter, bool originalSynchronized,
+    NpubitCompanionBinaries* companions)
 {
     try {
         std::int32_t userDeviceId = -1;
         aclrtSynchronizeStreamFunc synchronizeFunction = nullptr;
         aclptiResult status = PrepareReplayEnvironment(
-            launchFunction, stream, &userDeviceId, &synchronizeFunction, synchronizeSourceCounter);
+            launchFunction, stream, &userDeviceId, &synchronizeFunction, synchronizeSourceCounter,
+            originalSynchronized);
         if (status != ACLPTI_SUCCESS) {
             return status;
         }
@@ -703,6 +711,7 @@ aclptiResult RangeProfiler::ReplayKernel(
             pmuEvents_.size());
 
         L2Cleaner cleaner;
+        NpubitCompanionBinaries retainedCompanions;
         const ReplayInvocation invocation{
             replayMemory,
             binaryRegistry,
@@ -715,7 +724,8 @@ aclptiResult RangeProfiler::ReplayKernel(
             architecture,
             synchronizeFunction,
             synchronizeSourceCounter,
-            cacheControl_ == ACLPTI_CACHE_CONTROL_ALL ? &cleaner : nullptr};
+            cacheControl_ == ACLPTI_CACHE_CONTROL_ALL ? &cleaner : nullptr,
+            companions != nullptr ? *companions : retainedCompanions};
         return ReplayRounds(invocation, rounds);
     } catch (const std::bad_alloc&) {
         ASCTOOL_ERROR(
@@ -775,7 +785,7 @@ aclptiResult RangeProfiler::ReplayRoofline(const ReplayInvocation& invocation, s
     if (invocation.binaryRegistry.GetSource(invocation.originalFunction, source)) {
         status = CollectNpubitRoofline(
             source, invocation.replayMemory, invocation.launchFunction, invocation.synchronizeFunction,
-            invocation.stream, invocation.userDeviceId, beforeReplay, roofline);
+            invocation.stream, invocation.userDeviceId, beforeReplay, invocation.companions, roofline);
     } else {
         roofline.errors.emplace_back("original ELF/function locator unavailable; enable collection before binary load");
     }
@@ -827,7 +837,8 @@ aclptiResult RangeProfiler::ReplaySourceCounter(const ReplayInvocation& invocati
     };
     aclptiSourceCounterData counters;
     counters.originalElf = source.image;
-    const auto status = CollectSourceCounterData(source, invocation.userDeviceId, replay, counters);
+    const auto status =
+        CollectSourceCounterData(source, invocation.userDeviceId, replay, invocation.companions, counters);
     for (const auto& error : counters.errors) {
         ASCTOOL_WARNING("[aclpti] SourceCounter incomplete: %s", error.c_str());
     }
@@ -871,7 +882,8 @@ aclptiResult RangeProfiler::ReplaySimtWarp(const ReplayInvocation& invocation)
         return invocation.launchFunction(function, instrumented);
     };
     const auto status = CollectNpubitSimtWarp(
-        source, invocation.replayMemory, launch, invocation.synchronizeFunction, invocation.stream, options, warp);
+        source, invocation.replayMemory, launch, invocation.synchronizeFunction, invocation.stream, options,
+        invocation.companions, warp);
     warp.deviceId = invocation.userDeviceId;
     for (const auto& error : warp.errors) {
         ASCTOOL_WARNING("[simt-warp] device=%d: %s", invocation.logicDeviceId, error.c_str());
@@ -995,7 +1007,8 @@ aclptiResult RangeProfiler::ReplayOverheadRound(
     if (!invocation.binaryRegistry.GetSource(invocation.originalFunction, source)) {
         error = "original ELF/function locator unavailable";
     } else {
-        const auto status = CollectNpubitOverhead(source, invocation.userDeviceId, replay, overhead, error);
+        const auto status =
+            CollectNpubitOverhead(source, invocation.userDeviceId, replay, invocation.companions, overhead, error);
         if (status != ACLPTI_SUCCESS) {
             if (restoreStatus == ACLPTI_SUCCESS) {
                 (void)dataManager_.SetOverheadData(std::move(overhead));

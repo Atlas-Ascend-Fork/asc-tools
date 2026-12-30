@@ -94,15 +94,9 @@ private:
     bool active_ = false;
 };
 
-bool MatchesFinalDirectoryName(const boost::filesystem::path& path)
-{
-    const std::string pattern = "^npu-compute-import-[0-9]+-" + std::to_string(::getpid()) + "-[A-Za-z0-9]{6}$";
-    return std::regex_match(path.filename().string(), std::regex(pattern));
-}
-
 bool MatchesTemporaryDirectoryName(const boost::filesystem::path& path)
 {
-    const std::string pattern = "^\\.npu-compute-import-[0-9]+-" + std::to_string(::getpid()) + "-tmp-[A-Za-z0-9]{6}$";
+    const std::string pattern = "^\\.npu-compute-import-tmp-[A-Za-z0-9]{6}$";
     return std::regex_match(path.filename().string(), std::regex(pattern));
 }
 
@@ -115,12 +109,11 @@ int TestDefaultOutputDirectory()
 
     npucompute::cli::ImportOutputDirectory directory;
     std::string error;
-    CHECK(
-        npucompute::cli::ImportOutputDirectory::Create("/input/report_demo.npu-rep", std::nullopt, &directory, &error));
+    CHECK(npucompute::cli::ImportOutputDirectory::Create(
+        "/input/report_20261226123456_01234567.npu-rep", std::nullopt, &directory, &error));
     CHECK(error.empty());
-    CHECK(directory.FinalPath().parent_path() == temporary.Path());
+    CHECK(directory.FinalPath() == temporary.Path() / "npu_rep_report_20261226123456_01234567");
     CHECK(directory.TemporaryPath().parent_path() == temporary.Path());
-    CHECK(MatchesFinalDirectoryName(directory.FinalPath()));
     CHECK(MatchesTemporaryDirectoryName(directory.TemporaryPath()));
     CHECK(boost::filesystem::is_directory(directory.TemporaryPath()));
     CHECK(!boost::filesystem::exists(directory.FinalPath()));
@@ -155,9 +148,8 @@ int TestExistingOutputRootAndPublish()
     CHECK(npucompute::cli::ImportOutputDirectory::Create(
         "/input/report_demo.npu-rep", std::optional<std::string>("custom-output"), &directory, &error));
     CHECK(error.empty());
-    CHECK(directory.FinalPath().parent_path() == outputRoot);
+    CHECK(directory.FinalPath() == outputRoot / "npu_rep_report_demo");
     CHECK(directory.TemporaryPath().parent_path() == outputRoot);
-    CHECK(MatchesFinalDirectoryName(directory.FinalPath()));
     CHECK(MatchesTemporaryDirectoryName(directory.TemporaryPath()));
     CHECK(WriteFile(directory.TemporaryPath() / "marker.csv", "name,value\npipe,1\n"));
     CHECK(directory.Publish(&error));
@@ -166,10 +158,16 @@ int TestExistingOutputRootAndPublish()
     CHECK(boost::filesystem::is_directory(directory.FinalPath()));
     CHECK(ReadFile(directory.FinalPath() / "marker.csv") == "name,value\npipe,1\n");
     CHECK(ReadFile(outputRoot / "keep.txt") == "keep");
+    npucompute::cli::ImportOutputDirectory duplicate;
+    CHECK(!npucompute::cli::ImportOutputDirectory::Create(
+        "/input/report_demo.npu-rep", std::optional<std::string>("custom-output"), &duplicate, &error));
+    CHECK(error.find("already exists") != std::string::npos);
+    CHECK(duplicate.TemporaryPath().empty());
+    CHECK(ReadFile(directory.FinalPath() / "marker.csv") == "name,value\npipe,1\n");
     return 0;
 }
 
-int TestCreatesUniqueDirectoriesUnderOneRoot()
+int TestCreatesUniqueTemporaryDirectoriesUnderOneRoot()
 {
     TempDirectory temporary;
     CHECK(!temporary.Path().empty());
@@ -187,7 +185,7 @@ int TestCreatesUniqueDirectoriesUnderOneRoot()
     CHECK(error.empty());
     CHECK(first.FinalPath().parent_path() == outputRoot);
     CHECK(second.FinalPath().parent_path() == outputRoot);
-    CHECK(first.FinalPath() != second.FinalPath());
+    CHECK(first.FinalPath() == second.FinalPath());
     CHECK(first.TemporaryPath() != second.TemporaryPath());
     return 0;
 }
@@ -314,7 +312,7 @@ static int RunSuiteMain()
         return 1;
     }
     if (TestExistingOutputRootAndPublish() != 0 || TestDefaultOutputDirectory() != 0 ||
-        TestCreatesUniqueDirectoriesUnderOneRoot() != 0 || TestTemporaryCleanupAndPublishFailure() != 0 ||
+        TestCreatesUniqueTemporaryDirectoriesUnderOneRoot() != 0 || TestTemporaryCleanupAndPublishFailure() != 0 ||
         TestInvalidTargets() != 0) {
         return 1;
     }

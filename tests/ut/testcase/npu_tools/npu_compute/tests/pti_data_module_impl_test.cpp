@@ -1741,6 +1741,82 @@ TEST(NpuComputePtiDataModule, CompleteProfilingIsolation)
     ASSERT_TRUE(firstResult->pmuLogs.begin()->second.values.count(0x702) == 0);
 }
 
+TEST(NpuComputePtiDataModule, PublishesIndependentKernelResultsWithoutStoppingWorker)
+{
+    static std::vector<aclptiProfilingDataResult> snapshots;
+    snapshots.clear();
+    data::ProfilingDataManager module;
+    ASSERT_EQ(module.Initialize({}, [](const auto& result) { snapshots.push_back(result); }), ACLPTI_SUCCESS);
+
+    constexpr uint64_t replayId = 1;
+    ASSERT_EQ(module.PrepareReplay({replayId, PmuEvents({0x701})}), ACLPTI_SUCCESS);
+    auto firstRaw = RawData(PmuRecord(7, 8, 2, 100), PMU_DATA_TYPE);
+    ASSERT_EQ(module.ReceiveRawData(&firstRaw), ACLPTI_SUCCESS);
+    ASSERT_EQ(module.RecordReplayStatus({replayId, ACLPTI_SUCCESS}).status, ACLPTI_SUCCESS);
+    EXPECT_EQ(module.PublishKernelResult(), ACLPTI_ERROR_REPLAY_ACTIVE);
+    ASSERT_EQ(module.ReleaseReplay(replayId), ACLPTI_SUCCESS);
+    constexpr uint64_t failedReplayId = 2;
+    ASSERT_EQ(module.PrepareReplay({failedReplayId, PmuEvents({})}), ACLPTI_SUCCESS);
+    EXPECT_EQ(
+        module.RecordReplayStatus({failedReplayId, ACLPTI_ERROR_PROFILING_FAILED}).status,
+        ACLPTI_ERROR_PROFILING_FAILED);
+    ASSERT_EQ(module.ReleaseReplay(failedReplayId), ACLPTI_SUCCESS);
+
+    ASSERT_EQ(module.SetSourceCounterData({}), ACLPTI_SUCCESS);
+    ASSERT_EQ(module.SetRooflineData({}), ACLPTI_SUCCESS);
+    ASSERT_EQ(module.SetOverheadData({}), ACLPTI_SUCCESS);
+    ASSERT_EQ(module.SetSimtWarpData({}), ACLPTI_SUCCESS);
+    ASSERT_EQ(module.PublishKernelResult(), ACLPTI_SUCCESS);
+    ASSERT_EQ(snapshots.size(), 1U);
+
+    ASSERT_EQ(module.PrepareReplay({replayId, PmuEvents({0x702})}), ACLPTI_SUCCESS);
+    auto secondRaw = RawData(PmuRecord(7, 8, 2, 200), PMU_DATA_TYPE);
+    ASSERT_EQ(module.ReceiveRawData(&secondRaw), ACLPTI_SUCCESS);
+    ASSERT_EQ(module.RecordReplayStatus({replayId, ACLPTI_SUCCESS}).status, ACLPTI_SUCCESS);
+    ASSERT_EQ(module.ReleaseReplay(replayId), ACLPTI_SUCCESS);
+    ASSERT_EQ(module.PublishKernelResult(), ACLPTI_SUCCESS);
+    ASSERT_EQ(module.Shutdown(), ACLPTI_SUCCESS);
+    ASSERT_EQ(snapshots.size(), 2U);
+
+    const auto& first = snapshots[0];
+    const auto& second = snapshots[1];
+    ASSERT_EQ(first.pmuLogs.size(), 1U);
+    ASSERT_EQ(second.pmuLogs.size(), 1U);
+    EXPECT_EQ(first.pmuLogs.begin()->second.values, (std::map<uint32_t, double>{{0x701, 100}}));
+    EXPECT_EQ(second.pmuLogs.begin()->second.values, (std::map<uint32_t, double>{{0x702, 200}}));
+    EXPECT_EQ(first.replayData.count(replayId), 1U);
+    EXPECT_EQ(first.replayData.count(failedReplayId), 1U);
+    EXPECT_EQ(second.replayData.count(replayId), 1U);
+    EXPECT_EQ(second.replayData.count(failedReplayId), 0U);
+    EXPECT_EQ(first.status, ACLPTI_ERROR_PROFILING_FAILED);
+    EXPECT_EQ(second.status, ACLPTI_SUCCESS);
+    EXPECT_EQ(second.stats.receivedBytes, secondRaw.chunkSize);
+    EXPECT_TRUE(first.sourceCounterData.has_value());
+    EXPECT_TRUE(first.rooflineData.has_value());
+    EXPECT_TRUE(first.overheadData.has_value());
+    EXPECT_NE(first.simtWarpData, nullptr);
+    EXPECT_FALSE(second.sourceCounterData.has_value());
+    EXPECT_FALSE(second.rooflineData.has_value());
+    EXPECT_FALSE(second.overheadData.has_value());
+    EXPECT_EQ(second.simtWarpData, nullptr);
+}
+
+TEST(NpuComputePtiDataModule, PublishesKernelResultWithoutReplays)
+{
+    ResultSink sink;
+    data::ProfilingDataManager module;
+    ASSERT_EQ(module.Initialize([&sink](const auto& result) { return sink.Accept(result); }), ACLPTI_SUCCESS);
+    ASSERT_EQ(module.SetSimtWarpData({}), ACLPTI_SUCCESS);
+    ASSERT_EQ(module.PublishKernelResult(), ACLPTI_SUCCESS);
+    ASSERT_EQ(sink.Count(), 1U);
+    const auto result = sink.Wait();
+    ASSERT_NE(result, nullptr);
+    EXPECT_NE(result->simtWarpData, nullptr);
+    EXPECT_TRUE(result->replayData.empty());
+    ASSERT_EQ(module.Shutdown(), ACLPTI_SUCCESS);
+    EXPECT_EQ(sink.Count(), 1U);
+}
+
 TEST(NpuComputePtiDataModule, SingletonRestart)
 {
     auto& manager = data::ProfilingDataManager::Instance();

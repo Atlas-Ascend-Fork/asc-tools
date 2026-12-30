@@ -7,12 +7,13 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
-#include "common/section_names.h"
 #include "communication/artifact_schema.h"
+#include "common/section_names.h"
 #include "ipc.h"
 
 #include <algorithm>
 #include <array>
+#include <boost/charconv.hpp>
 #include <cmath>
 #include <cctype>
 #include <cstring>
@@ -35,18 +36,25 @@ constexpr char kArithmeticUtilizationFileName[] = "ArithmeticUtilization.csv";
 constexpr char kResourceConflictRatioFileName[] = "ResourceConflictRatio.csv";
 constexpr char kSimtWarpCsvFileName[] = "SimtWarp.csv";
 constexpr std::string_view kDevicePrefix = "device";
+constexpr std::string_view kKernelPrefix = "kernel-";
 constexpr std::string_view kResultPrefix = "result-";
 constexpr std::string_view kJsonSuffix = ".json";
 constexpr std::string_view kRawBiuSuffix = ".bin";
 constexpr size_t DEFAULT_STRING_BYTES = 128;
 constexpr size_t MAX_SECTION_COUNT = kSupportedSections.size();
 constexpr size_t MAX_ERROR_MESSAGE_BYTES = 4096;
+constexpr size_t MAX_KERNEL_NAME_BYTES = 4095;
+constexpr uint64_t MAX_LAUNCH_FILTER = std::numeric_limits<uint16_t>::max();
 constexpr unsigned int BITS_PER_BYTE = std::numeric_limits<uint8_t>::digits;
 constexpr std::size_t MAX_PM_SAMPLING_PATH_COMPONENTS = 2;
 constexpr size_t UINT8_BYTES = sizeof(uint8_t);
 constexpr size_t UINT16_BYTES = sizeof(uint16_t);
 constexpr size_t UINT32_BYTES = sizeof(uint32_t);
 constexpr size_t UINT64_BYTES = sizeof(uint64_t);
+constexpr size_t MAX_ARTIFACT_NAME_BYTES =
+    DEFAULT_STRING_BYTES + kKernelPrefix.size() + std::numeric_limits<uint64_t>::digits10 + 2;
+constexpr size_t MAX_RESULT_PAYLOAD_BYTES = kMaxValueBytes - kPrefixBytes;
+constexpr size_t MANIFEST_ENTRY_FIXED_BYTES = UINT64_BYTES + UINT32_BYTES + UINT64_BYTES;
 constexpr uint32_t IPC_PROTOCOL_ERROR_CODE = 1;
 constexpr size_t MAX_ARTIFACT_PATH_COMPONENTS = 4;
 constexpr size_t COLLECTION_PATH_COMPONENTS = 2;
@@ -139,6 +147,9 @@ void WriteConfig(Writer& writer, const Config& value)
     writer.String(value.replayMode);
     writer.Integer(value.featureFlags, UINT64_BYTES);
     writer.Integer(value.cacheControlMode, UINT32_BYTES);
+    writer.Integer(value.launchSkip, UINT64_BYTES);
+    writer.Integer(value.launchCount, UINT64_BYTES);
+    writer.String(value.kernelName, MAX_KERNEL_NAME_BYTES);
 }
 Config ReadConfig(Reader& reader)
 {
@@ -147,6 +158,9 @@ Config ReadConfig(Reader& reader)
     result.replayMode = reader.String();
     result.featureFlags = reader.Integer(UINT64_BYTES);
     result.cacheControlMode = static_cast<uint32_t>(reader.Integer(UINT32_BYTES));
+    result.launchSkip = reader.Integer(UINT64_BYTES);
+    result.launchCount = reader.Integer(UINT64_BYTES);
+    result.kernelName = reader.String(MAX_KERNEL_NAME_BYTES);
     ValidateConfig(result);
     return result;
 }
@@ -219,28 +233,43 @@ std::vector<std::string> ArtifactPathComponents(const std::string& name)
         }
         start = separator + PATH_COMPONENT_INCREMENT;
     }
-    ValidateArtifactPathLayout(components);
     return components;
 }
+
+bool IsCanonicalKernelId(std::string_view text)
+{
+    if (text.empty() || text.front() == '0') {
+        return false;
+    }
+    uint64_t id = 0;
+    const auto end = text.data() + text.size();
+    const auto parsed = boost::charconv::from_chars(text.data(), end, id);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
 bool HasSuffix(std::string_view name, std::string_view suffix)
 {
     return name.size() >= suffix.size() && name.substr(name.size() - suffix.size()) == suffix;
 }
 
-bool IsPipelineTraceArtifact(const std::vector<std::string>& components, const std::string& name)
+bool IsPipelineStagingName(std::string_view name)
+{
+    return name == kManifestFileName ||
+           (name.compare(0, kResultPrefix.size(), kResultPrefix) == 0 &&
+            ((name.size() > kResultPrefix.size() + kJsonSuffix.size() && HasSuffix(name, kJsonSuffix)) ||
+             (name.size() > kResultPrefix.size() + kRawBiuSuffix.size() && HasSuffix(name, kRawBiuSuffix))));
+}
+
+bool IsPipelineTraceArtifact(const std::vector<std::string>& components, const std::string& name, bool kernelScoped)
 {
     const bool stagingPath = components.size() == STAGING_PATH_COMPONENTS && components.front() == ".biu-staging";
     if (name == kSimtOccupancyFileName || name == kLegacySimtOccupancyFileName) {
         return true;
     }
     if (name == kPipeTraceFileName) {
-        return components.size() == 1;
+        return components.size() == 1 || kernelScoped;
     }
-    return stagingPath &&
-           (name == kManifestFileName ||
-            (name.rfind(kResultPrefix, PATH_START_OFFSET) == PATH_START_OFFSET &&
-             ((name.size() > kResultPrefix.size() + kJsonSuffix.size() && HasSuffix(name, kJsonSuffix)) ||
-              (name.size() > kResultPrefix.size() + kRawBiuSuffix.size() && HasSuffix(name, kRawBiuSuffix)))));
+    return stagingPath && IsPipelineStagingName(name);
 }
 } // namespace
 
@@ -255,10 +284,15 @@ void ValidateConfig(const Config& config)
     Check(config.replayMode == "kernel" || config.replayMode == "application", "unsupported replay mode");
     if (config.replayMode == "application") {
         Check(IsCommunicationMode(config.sections), "application requires Communication only");
+        Check(
+            config.launchSkip == 0 && config.launchCount == 0 && config.kernelName.empty(),
+            "application does not support kernel launch filters");
     } else {
         Check(seen.count("Communication") == 0, "Communication requires application replay");
     }
     Check(config.featureFlags == NO_FEATURE_FLAGS, "unsupported feature flags");
+    Check(config.launchSkip <= MAX_LAUNCH_FILTER, "launch skip exceeds 65535");
+    Check(config.launchCount <= MAX_LAUNCH_FILTER, "launch count exceeds 65535");
     Check(
         config.cacheControlMode == kCacheControlModeAll || config.cacheControlMode == kCacheControlModeNone,
         "unsupported cache control mode");
@@ -266,7 +300,22 @@ void ValidateConfig(const Config& config)
 DataKind KindForName(const std::string& name)
 {
     const auto components = ArtifactPathComponents(name);
+    const std::string_view directory = components.front();
+    const bool kernelScoped = directory.compare(0, kKernelPrefix.size(), kKernelPrefix) == 0;
     const std::string& base = components.back();
+    const auto prefixBytes = kernelScoped && components.size() > 1 ? directory.size() + 1 : 0;
+    Check(name.size() - prefixBytes <= DEFAULT_STRING_BYTES, "artifact name is too long");
+    if (kernelScoped) {
+        Check(IsCanonicalKernelId(directory.substr(kKernelPrefix.size())), "invalid kernel artifact directory");
+        if (components.size() == STAGING_PATH_COMPONENTS + 1 && components[1] == ".biu-staging" &&
+            components[2] == "process-uds") {
+            Check(IsPipelineStagingName(base), "invalid kernel Pipeline staging artifact");
+            return DataKind::PipelineTrace;
+        }
+        Check(components.size() == COLLECTION_PATH_COMPONENTS, "invalid kernel artifact path");
+    } else {
+        ValidateArtifactPathLayout(components);
+    }
     if (components.size() == 1 && (base == "application_raw.jsonl" || base == "application_manifest.json")) {
         return DataKind::Application;
     }
@@ -285,7 +334,7 @@ DataKind KindForName(const std::string& name)
         (base == "CommunicationTrace.json" || base == communication::kAppCommunicationSummaryFileName)) {
         return DataKind::Communication;
     }
-    if (IsPipelineTraceArtifact(components, base)) {
+    if (IsPipelineTraceArtifact(components, base, kernelScoped)) {
         return DataKind::PipelineTrace;
     }
     if (base == kSummaryDbFileName || base == kObjdumpFileName || base == kSymbolizerFileName) {
@@ -312,8 +361,8 @@ DataKind KindForName(const std::string& name)
 ArtifactType ArtifactTypeForName(const std::string& name)
 {
     const auto kind = KindForName(name);
-    const auto components = ArtifactPathComponents(name);
-    const std::string& base = components.back();
+    const auto separator = name.rfind('/');
+    const auto base = std::string_view(name).substr(separator == std::string::npos ? 0 : separator + 1);
     if (kind == DataKind::Application) {
         return base == "application_raw.jsonl" ? ArtifactType::Jsonl : ArtifactType::Json;
     }
@@ -417,7 +466,7 @@ Bytes EncodeArtifactBegin(const ArtifactBegin& value)
     writer.Integer(value.id, UINT64_BYTES);
     writer.Integer(static_cast<uint16_t>(value.kind), UINT16_BYTES);
     writer.Integer(static_cast<uint16_t>(value.artifactType), UINT16_BYTES);
-    writer.String(value.name);
+    writer.String(value.name, MAX_ARTIFACT_NAME_BYTES);
     return writer.data;
 }
 ArtifactBegin DecodeArtifactBegin(const Bytes& value)
@@ -427,7 +476,7 @@ ArtifactBegin DecodeArtifactBegin(const Bytes& value)
     result.id = reader.Integer(UINT64_BYTES);
     result.kind = static_cast<DataKind>(reader.Integer(UINT16_BYTES));
     result.artifactType = static_cast<ArtifactType>(reader.Integer(UINT16_BYTES));
-    result.name = reader.String();
+    result.name = reader.String(MAX_ARTIFACT_NAME_BYTES);
     reader.End();
     Check(KindForName(result.name) == result.kind, "artifact kind does not match name");
     Check(result.artifactType == ArtifactTypeForName(result.name), "artifact type does not match kind");
@@ -486,15 +535,45 @@ Bytes EncodeResult(const Result& value)
     writer.Integer(value.rowCount, UINT64_BYTES);
     writer.Integer(value.droppedCount, UINT64_BYTES);
     writer.Integer(value.errorCount, UINT64_BYTES);
+    writer.Integer(value.kernelLaunchCount, UINT64_BYTES);
     WriteSections(writer, value.sections);
     writer.Integer(value.manifest.size(), UINT32_BYTES);
     for (const auto& item : value.manifest) {
         writer.Integer(item.id, UINT64_BYTES);
-        writer.String(item.name);
+        writer.String(item.name, MAX_ARTIFACT_NAME_BYTES);
         writer.Integer(item.bytes, UINT64_BYTES);
     }
+    Check(writer.data.size() <= MAX_RESULT_PAYLOAD_BYTES, "result payload too large");
     return writer.data;
 }
+
+std::vector<Frame> EncodeResultFrames(Result value)
+{
+    auto manifest = std::move(value.manifest);
+    value.manifest.clear();
+    auto emptyPayload = EncodeResult(value);
+    if (manifest.empty()) {
+        return {{Type::Result, std::move(emptyPayload)}};
+    }
+
+    const auto baseSize = emptyPayload.size();
+    auto payloadSize = baseSize;
+    std::vector<Frame> frames;
+    for (auto& item : manifest) {
+        const auto itemSize = MANIFEST_ENTRY_FIXED_BYTES + item.name.size();
+        if (!value.manifest.empty() && (value.manifest.size() == kMaxManifestEntriesPerFrame ||
+                                        payloadSize + itemSize > MAX_RESULT_PAYLOAD_BYTES)) {
+            frames.push_back({Type::ResultManifest, EncodeResult(value)});
+            value.manifest.clear();
+            payloadSize = baseSize;
+        }
+        value.manifest.push_back(std::move(item));
+        payloadSize += itemSize;
+    }
+    frames.push_back({Type::Result, EncodeResult(value)});
+    return frames;
+}
+
 Result DecodeResult(const Bytes& value)
 {
     Reader reader(value);
@@ -510,13 +589,14 @@ Result DecodeResult(const Bytes& value)
     result.rowCount = reader.Integer(UINT64_BYTES);
     result.droppedCount = reader.Integer(UINT64_BYTES);
     result.errorCount = reader.Integer(UINT64_BYTES);
+    result.kernelLaunchCount = reader.Integer(UINT64_BYTES);
     result.sections = ReadSections(reader);
     const auto count = reader.Integer(UINT32_BYTES);
     Check(count <= kMaxManifestEntriesPerFrame, "invalid manifest length");
     for (uint64_t i = 0; i < count; ++i) {
         ManifestEntry item;
         item.id = reader.Integer(UINT64_BYTES);
-        item.name = reader.String();
+        item.name = reader.String(MAX_ARTIFACT_NAME_BYTES);
         item.bytes = reader.Integer(UINT64_BYTES);
         result.manifest.push_back(item);
     }

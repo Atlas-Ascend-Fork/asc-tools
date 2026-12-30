@@ -20,13 +20,23 @@ namespace npucompute::cli {
 // no valid collection file was found.
 bool PackDirectoryToRep(
     const boost::filesystem::path& directory, std::vector<uint8_t>* encoded, std::string* error,
-    std::vector<std::string>* issues = nullptr);
+    std::vector<std::string>* issues = nullptr, bool kernelSession = false);
 
 // After writers stop, validate the directory, remove invalid or unfinished
 // paths, and retain valid siblings. A false result means the directory is unsafe
 // or unreadable, cleanup failed, or no valid result file remains.
 bool ValidateAndCleanCollectionDirectory(
-    const boost::filesystem::path& directory, std::string* error, std::vector<std::string>* issues = nullptr);
+    const boost::filesystem::path& directory, std::string* error, std::vector<std::string>* issues = nullptr,
+    bool* hasKernelResults = nullptr);
+
+bool WriteCollectionStatus(
+    const boost::filesystem::path& directory, const std::vector<std::string>& issues, std::string* error);
+
+bool WriteRawKernelMetadata(
+    const boost::filesystem::path& directory, const std::vector<std::string>& issues, std::string* error);
+
+void FlattenCollectionSubdirectory(
+    const boost::filesystem::path& subdirectory, const boost::filesystem::path& directory);
 
 } // namespace npucompute::cli
 

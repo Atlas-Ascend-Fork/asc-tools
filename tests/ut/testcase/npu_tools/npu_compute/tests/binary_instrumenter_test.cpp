@@ -204,10 +204,9 @@ namespace {
 
 std::vector<char> MakeCodeElf(
     std::uint64_t address, std::uint64_t size, std::uint64_t dataAddress = 0x2000, char dataValue = 42,
-    std::uint64_t simtEntryOffset = 0)
+    std::uint64_t simtEntryOffset = 0, std::string_view functionName = "kernel")
 {
     constexpr char kSectionNames[] = "\0.shstrtab\0.text\0.strtab\0.symtab\0.data\0";
-    constexpr char kSymbolNames[] = "\0kernel\0data\0";
     constexpr std::size_t kNamesSection = 1;
     constexpr std::size_t kCodeSection = 2;
     constexpr std::size_t kStringsSection = 3;
@@ -215,7 +214,9 @@ std::vector<char> MakeCodeElf(
     constexpr std::size_t kDataSection = 5;
     constexpr std::size_t kSectionCount = kDataSection + 1;
     const std::string names(kSectionNames, sizeof(kSectionNames));
-    std::string symbols(kSymbolNames, sizeof(kSymbolNames) - 1);
+    std::string symbols("\0", 1);
+    symbols.append(functionName).push_back('\0');
+    symbols.append("data").push_back('\0');
     if (simtEntryOffset != 0) {
         if (simtEntryOffset >= size) {
             throw std::invalid_argument("SIMT entry must split the executable function");
@@ -272,7 +273,7 @@ std::vector<char> MakeCodeElf(
         reinterpret_cast<const unsigned char*>(symbols.data()), symbols.size(),
         reinterpret_cast<unsigned char*>(image.data() + strings));
     Elf64_Sym function{};
-    function.st_name = static_cast<Elf64_Word>(symbols.find("kernel"));
+    function.st_name = static_cast<Elf64_Word>(symbols.find(functionName));
     function.st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
     function.st_shndx = kCodeSection;
     function.st_value = address;
@@ -634,6 +635,19 @@ TEST(NpuComputeBinaryInstrumenter, KeepsInstructionDataWhenObjdumpCannotDecodeAn
         input.image, input.disassembly, "kernel", 0, instructions, error))
         << error;
     EXPECT_TRUE(error.empty());
+}
+
+TEST(NpuComputeBinaryInstrumenter, ResolvesVectorOnlyMixedKernelAlias)
+{
+    const auto image = MakeCodeElf(0, sizeof(std::uint32_t), 0x2000, 42, 0, "kernel_mix_aiv");
+    const std::string disassembly = "Disassembly of section .text:\n0: 00000000 MOV X0, X1\n";
+    aclpti::profiling::SourceCounterInstructions instructions;
+    std::string error;
+
+    ASSERT_TRUE(aclpti::profiling::BuildSourceCounterInstructions(
+        image, disassembly, "kernel", std::nullopt, instructions, error))
+        << error;
+    EXPECT_EQ(instructions.launchSymbol, "kernel_mix_aiv");
 }
 
 TEST(NpuComputeBinaryInstrumenter, RejectsIncompleteOrMismatchedOriginalDisassembly)

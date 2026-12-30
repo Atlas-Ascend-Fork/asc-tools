@@ -29,6 +29,8 @@ struct MsprofConfigAttr;
 
 namespace aclpti::profiling {
 
+class NpubitCompanionBinaries;
+
 class BinaryRegistry;
 
 using ReplayLaunchFunction = std::function<aclError(aclrtFuncHandle, bool)>;
@@ -61,10 +63,12 @@ public:
         const ReplayMemory& replayMemory, const BinaryRegistry& binaryRegistry, aclrtFuncHandle originalFunction,
         const ReplayLaunchFunction& launchFunction, aclrtStream stream,
         const SamplingOffsetReader& readSamplingOffset = {},
-        const SourceCounterSynchronize& synchronizeSourceCounter = {});
+        const SourceCounterSynchronize& synchronizeSourceCounter = {}, bool originalSynchronized = false,
+        NpubitCompanionBinaries* companions = nullptr);
 
     /// Drains raw profiling data and stops the data module.
     aclptiResult Shutdown();
+    aclptiResult PublishKernelResult() { return dataManager_.PublishKernelResult(); }
 
 private:
     struct ReplayRound;
@@ -73,8 +77,8 @@ private:
     /// Resolves replay dependencies and synchronizes the stream before profiling starts.
     aclptiResult PrepareReplayEnvironment(
         const ReplayLaunchFunction& launchFunction, aclrtStream stream, std::int32_t* deviceId,
-        aclrtSynchronizeStreamFunc* synchronizeFunction,
-        const SourceCounterSynchronize& synchronizeSourceCounter) const;
+        aclrtSynchronizeStreamFunc* synchronizeFunction, const SourceCounterSynchronize& synchronizeSourceCounter,
+        bool originalSynchronized) const;
 
     /// Expands the logical collection request into deterministic PMU and instruction rounds.
     std::vector<ReplayRound> BuildReplayRounds(std::int64_t architecture) const;

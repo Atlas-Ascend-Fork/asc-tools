@@ -81,14 +81,10 @@ struct ComputeService::Session {
         if (session == nullptr || data == nullptr || domain != ACLPTI_CB_DOMAIN_RUNTIME_API) {
             return;
         }
-        if (session->kernel) {
-            session->kernel->ObserveRuntime(domain, id, data);
-        } else {
-            try {
-                session->ops->OnCallback(id, *data);
-            } catch (...) {
-                ASCTOOL_ERROR("[npu-compute] application metadata collection failed");
-            }
+        try {
+            session->ops->OnCallback(id, *data);
+        } catch (...) {
+            ASCTOOL_ERROR("[npu-compute] application metadata collection failed");
         }
     }
 
@@ -147,20 +143,35 @@ struct ComputeService::Session {
             return;
         }
         try {
-            auto snapshot = std::make_shared<const aclptiProfilingDataResult>(SnapshotProfilingResult(value));
-            std::lock_guard<std::mutex> lock(session->kernelMutex);
-            session->kernelResult = std::move(snapshot);
+            session->kernelResult = std::make_shared<const aclptiProfilingDataResult>(SnapshotProfilingResult(value));
         } catch (...) {
-            std::lock_guard<std::mutex> lock(session->kernelMutex);
             session->kernelResultFailed = true;
         }
     }
 
-    static void KernelEnded(aclptiResult status)
+    static void KernelCollected(const aclpti::initialization::KernelLaunchInfo& launch, aclptiResult status) noexcept
     {
         if (auto* session = target.load(std::memory_order_acquire)) {
-            session->FinishKernel(status);
-            (void)session->publisher.WaitForFinish();
+            ++session->kernelHits;
+            auto snapshot = std::move(session->kernelResult);
+            bool failed = session->kernelResultFailed || status != ACLPTI_SUCCESS;
+            session->kernelResultFailed = false;
+            try {
+                if (snapshot && session->kernel->SubmitKernel(launch, std::move(snapshot)) == ACLPTI_SUCCESS) {
+                    ++session->kernelReports;
+                } else {
+                    failed = true;
+                }
+            } catch (...) {
+                failed = true;
+            }
+            if (failed) {
+                ++session->kernelFailures;
+                ASCTOOL_WARNING(
+                    "[npu-compute] kernel-%llu, launch %llu: collection incomplete (status=%d)",
+                    static_cast<unsigned long long>(launch.kernelId), static_cast<unsigned long long>(launch.launchId),
+                    status);
+            }
         }
     }
 
@@ -188,11 +199,13 @@ struct ComputeService::Session {
             }
         } else {
             kernel = std::make_unique<NpuComputeRuntime>();
-            if (aclpti::initialization::PrepareKernelSession(&KernelResult, &KernelEnded) != ACLPTI_SUCCESS) {
+            if (aclpti::initialization::PrepareKernelCollection(
+                    {config.launchSkip, config.launchCount, config.kernelName}, &KernelResult, &KernelCollected) !=
+                ACLPTI_SUCCESS) {
                 throw std::runtime_error("kernel profiling initialization failed");
             }
             aclPrepared = true;
-            if (kernel->Initialize({config.sections, CacheMode()}, publisher, &Metadata) != ACLPTI_SUCCESS) {
+            if (kernel->Initialize({config.sections, CacheMode()}, publisher) != ACLPTI_SUCCESS) {
                 throw std::runtime_error("kernel profiling configuration failed");
             }
         }
@@ -215,8 +228,9 @@ struct ComputeService::Session {
             queueChanged.notify_all();
         }
         aclptiResult aclStatus = ACLPTI_SUCCESS;
+        uint64_t kernelLaunchCount = 0;
         if (aclPrepared) {
-            aclStatus = aclpti::initialization::ShutdownProcessorSession(reason);
+            aclStatus = aclpti::initialization::ShutdownProcessorSession(reason, &kernelLaunchCount);
         }
         target.store(nullptr, std::memory_order_release);
         if (app) {
@@ -235,7 +249,7 @@ struct ComputeService::Session {
         if (kernel) {
             kernel->Stop();
             if (ready) {
-                FinishKernel(aclStatus);
+                FinishKernel(aclStatus, kernelLaunchCount);
             } else {
                 kernel->Rollback();
             }
@@ -409,36 +423,27 @@ struct ComputeService::Session {
         publisher.RequestFinish(std::move(result));
     }
 
-    void FinishKernel(aclptiResult status) noexcept
+    void FinishKernel(aclptiResult status, uint64_t launchCount) noexcept
     {
-        std::shared_ptr<const aclptiProfilingDataResult> snapshot;
-        bool snapshotFailed = false;
-        {
-            std::unique_lock<std::mutex> lock(kernelMutex);
-            if (kernelFinishing) {
-                kernelChanged.wait(lock, [this] { return kernelFinished; });
-                return;
-            }
-            kernelFinishing = true;
-            snapshot = std::move(kernelResult);
-            snapshotFailed = kernelResultFailed;
-        }
         try {
-            const bool hasResult = snapshot != nullptr;
-            if (snapshot && kernel->Submit(std::move(snapshot)) != ACLPTI_SUCCESS) {
-                snapshotFailed = true;
+            if (kernelHits == 0) {
+                ASCTOOL_WARNING(
+                    "[npu-compute] no kernel matched the collection filters (%llu launches)",
+                    static_cast<unsigned long long>(launchCount));
             }
             const int reportStatus = kernel->ShutdownAfterPtiDrain();
             ipc::Result result;
             result.sections = config.sections;
             result.rowCount = kernel->RowCount();
-            result.errorCount = kernel->ErrorCount() + static_cast<uint64_t>(snapshotFailed);
+            result.errorCount = kernel->ErrorCount() + kernelFailures;
             result.replayCount = kernel->ReplayCount();
+            result.kernelLaunchCount = launchCount;
             result.degraded = kernel->Degraded();
             const auto requested = [this](const char* section) {
                 return std::find(config.sections.begin(), config.sections.end(), section) != config.sections.end();
             };
-            result.complete = hasResult && status == ACLPTI_SUCCESS && reportStatus == 0 && result.errorCount == 0 &&
+            result.complete = kernelReports > 0 && status == ACLPTI_SUCCESS && reportStatus == 0 &&
+                              result.errorCount == 0 &&
                               (result.rowCount > 0 || requested("Pipeline") || requested("PmSampling") ||
                                requested("SourceCounter") || requested("OverheadStat")) &&
                               kernel->PmSamplingComplete() && !publisher.Cancelled();
@@ -450,11 +455,6 @@ struct ComputeService::Session {
             publisher.Stop();
             ASCTOOL_ERROR("[npu-compute] kernel reporting failed");
         }
-        {
-            std::lock_guard<std::mutex> lock(kernelMutex);
-            kernelFinished = true;
-        }
-        kernelChanged.notify_all();
     }
 
     const ipc::Config config;
@@ -481,12 +481,11 @@ struct ComputeService::Session {
     bool reportFailed = false;
     std::thread report;
 
-    std::mutex kernelMutex;
-    std::condition_variable kernelChanged;
     std::shared_ptr<const aclptiProfilingDataResult> kernelResult;
     bool kernelResultFailed = false;
-    bool kernelFinishing = false;
-    bool kernelFinished = false;
+    uint64_t kernelHits = 0;
+    uint64_t kernelReports = 0;
+    uint64_t kernelFailures = 0;
 };
 
 std::atomic<ComputeService::Session*> ComputeService::Session::target{nullptr};

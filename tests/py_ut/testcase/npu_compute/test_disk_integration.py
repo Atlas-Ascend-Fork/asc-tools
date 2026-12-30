@@ -87,7 +87,7 @@ def test_no_pack_pipeline_is_finalized_and_app_arguments_are_forwarded(tmp_path)
     assert result.returncode == 0, result.stderr
     output = extract_path(result.stderr, "directory")
     trace = json.loads((output / "PipeTrace.json").read_text())
-    assert len(trace["traceEvents"]) == 1
+    assert sum(event["ph"] == "X" for event in trace["traceEvents"]) == 1
     assert (output / "Memory.csv").read_bytes() == b"block_id,read_bytes\n0,128\n"
     assert (output / "L2Cache.csv").read_bytes() == b"block_id,hit_rate\n0,99\n"
     assert not (output / ".biu-staging").exists()
@@ -160,15 +160,21 @@ def test_no_pack_invalid_export_does_not_start_app(tmp_path, kind):
         ("--mode", "protocol-bad-offset"),
     ],
 )
-def test_no_pack_failed_collection_cleans_only_its_own_directory(tmp_path, extra):
+def test_no_pack_failed_collection_retains_usable_output(tmp_path, extra):
     parent = tmp_path / "results"
     parent.mkdir()
     sentinel = parent / "keep"
     sentinel.write_text("keep")
     result = collect(tmp_path / "work", parent, extra=extra)
     assert result.returncode == (23 if extra[0] == "--exit-code" else 3), result.stderr
-    assert "directory=" not in result.stderr
-    assert list(parent.iterdir()) == [sentinel]
+    if extra[-1] == "protocol-bad-offset":
+        assert "directory=" not in result.stderr
+        assert list(parent.iterdir()) == [sentinel]
+    else:
+        output = extract_path(result.stderr, "directory")
+        assert set(parent.iterdir()) == {sentinel, output}
+        assert (output / "collection-status.json").is_file()
+        assert (output / "PipeUtilization.csv").exists() == (extra[0] == "--exit-code")
     assert sentinel.read_text() == "keep"
 
 
@@ -326,9 +332,10 @@ def test_no_pack_pm_sampling_option_compatibility(tmp_path, sections, export_sty
     assert "268:" in (output / "objdump.txt").read_text()
     assert len(json.loads((output / "symbolizer.json").read_text())) == 1
     if "Pipeline" in sections:
-        assert (
-            len(json.loads((output / "PipeTrace.json").read_text())["traceEvents"]) == 1
-        )
+        trace_events = json.loads((output / "PipeTrace.json").read_text())[
+            "traceEvents"
+        ]
+        assert sum(event["ph"] == "X" for event in trace_events) == 1
     assert not list(output.rglob(".biu-staging"))
     assert not list(tmp_path.rglob("*.npu-rep"))
 
@@ -422,7 +429,8 @@ def test_no_pack_full_set_contains_sampling_and_csv_tables(tmp_path):
         } <= tables
     assert (output / "objdump.txt").is_file()
     assert (output / "symbolizer.json").is_file()
-    assert len(json.loads((output / "PipeTrace.json").read_text())["traceEvents"]) == 1
+    trace_events = json.loads((output / "PipeTrace.json").read_text())["traceEvents"]
+    assert sum(event["ph"] == "X" for event in trace_events) == 1
 
 
 @pytest.mark.parametrize("value", ["true", "false"])

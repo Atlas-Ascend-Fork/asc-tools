@@ -16,6 +16,7 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 namespace npucompute {
 class ArtifactPublisher final : public ArtifactSink {
@@ -76,6 +77,7 @@ private:
     ipc::ArtifactBegin current_;
     uint64_t bytes_ = 0;
     std::vector<ipc::ManifestEntry> manifest_;
+    std::set<std::string> artifact_names_;
 };
 } // namespace npucompute
 #endif

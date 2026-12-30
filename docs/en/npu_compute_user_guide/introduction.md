@@ -20,7 +20,7 @@ Omit the current number of collection passes in the overview. Verify current sup
 
 Hardware limits how many metrics can be collected in a single Kernel execution. When the selected metrics require multiple passes, the tool collects them across replays. Both replay modes report performance data for individual Kernel invocations.
 
-- `kernel` mode (default) analyzes a single operator invocation and replays the target Kernel as needed within one application run.
+- `kernel` mode (default) analyzes one or more business Kernel launches in one process and replays each selected launch separately.
 - `application` mode analyzes compute, communication, and their overlap. It currently collects communication data only and records multiple Kernel invocations and communication activity during one application run.
 
 ### Metrics
@@ -145,6 +145,9 @@ npu-compute [options] [--] <program> [program-arguments]
 | `--set <set-name>` | Yes | Selects a predefined Set of Sections to collect. This is equivalent to selecting each Section in the Set with `--section`.<br>Accepted values: `basic`, `full`. Names are case-sensitive.<br>In `kernel` mode, `basic` is the default if neither `--set` nor `--section` is specified. |
 | `--replay-mode <mode>` | No | Selects how the tool replays the workload.<br>Accepted values: `kernel`, `application`. Default: `kernel`.<br>In `application` mode, select only `--section Communication`. See [Replay Modes](#replay-modes). |
 | `--cache-control <mode>` | No | Controls L2 cache flushing before replay. The default is `all`. Specify `none` to skip L2 cache flushing.<br>`application` mode accepts both values without flushing L2. See [Controlling the L2 Cache](#controlling-the-l2-cache). |
+| `-s <n>`, `--launch-skip <n>` | No | Skips the first `n` business Kernel launches that match the name filter. Range: `0` to `65535`. Default: `0`. `kernel` mode only. |
+| `-c <m>`, `--launch-count <m>` | No | Collects at most `m` matching business Kernel launches after the skipped launches. Range: `1` to `65535`. If omitted, collects all subsequent matches. `kernel` mode only. |
+| `-k <name>`, `--kernel-name <name>` | No | Filters business launches by the full Runtime-registered Kernel name. Names are case-sensitive. Use `regex:<pattern>` for an ECMAScript regular expression. If omitted, all names match. `kernel` mode only. |
 | `--no-pack` | No | Writes raw results to a unique result subdirectory without creating a `.npu-rep` report. |
 | `-o <output-path>`, `--export <output-path>` | No | Sets where collection results are saved.<br>See [Output Path Rules](#output-path-rules) for report path and directory requirements. |
 
@@ -152,6 +155,13 @@ npu-compute [options] [--] <program> [program-arguments]
 
 - When packaging a report, specify a file path ending in `.npu-rep` or an existing directory. The parent directory of the report file must already exist. The tool does not overwrite existing files. If you omit `--export`, the tool saves the report in the current directory.
 - With `--no-pack`, specify an existing parent directory. The tool creates a unique result subdirectory inside it. If you omit `--export`, the tool uses the current directory as the parent.
+- When `kernel` mode collects multiple business Kernel launches, it stores each Kernel result in a separate `kernel-<id>/` directory. The packaged report stores the corresponding subreport as `kernel-<id>.npu.rep`.
+
+#### Selecting Multiple Kernels
+
+`kernel` mode applies launch filters in business launch order: it first matches names with `-k`/`--kernel-name`, then skips matches with `-s`/`--launch-skip`, and finally limits the collected matches with `-c`/`--launch-count`. For example, `-s 1 -c 3 -k A` skips the first matching `A` launch and collects up to the next three `A` launches.
+
+`-k` accepts the full Runtime-registered Kernel name. Use [`msobjdump`](../03_msobjdump.md) with `msobjdump --dump-elf` to inspect the name and retain its Tiling Key suffix. Combine candidate names with `|` inside a `regex:` expression, for example, `-k 'regex:^(A|B)$'`. Mix Kernels are matched by their logical Runtime-registered name.
 
 ### Unpack a Report
 
@@ -258,8 +268,10 @@ npu-compute: report= <report-path>
 The default report name has the following format:
 
 ```text
-report_<timestamp-ms>_<random-id>.npu-rep
+report_<YYYYMMDDhhmmss>_<8-digit-random-id>.npu-rep
 ```
+
+The timestamp uses local time, and the random identifier contains eight digits.
 
 Save the report as `./reports/profile.npu-rep`:
 
@@ -291,7 +303,7 @@ npu-compute --section Memory --no-pack --export ./results ./application
 On success, the tool prints:
 
 ```text
-npu-compute: directory= <parent-directory>/report_<timestamp-ms>_<8-lowercase-hex-random-id>
+npu-compute: directory= <parent-directory>/report_<YYYYMMDDhhmmss>_<8-digit-random-id>
 ```
 
 Forcibly terminating the process may leave incomplete directories. If collection fails for some files, the tool removes the invalid files and retains the valid ones.
@@ -348,6 +360,8 @@ The tool prints the result directory path:
 npu-compute: unpacked= <unpacked-result-directory>
 ```
 
+The unpacked directory is named `npu_rep_` followed by the report file name without the `.npu-rep` suffix. For example, `report_20261226123456_01234567.npu-rep` unpacks to `npu_rep_report_20261226123456_01234567/`.
+
 The following command unpacks the report into a result subdirectory under `./restored`:
 
 ```bash
@@ -371,6 +385,22 @@ Collected files use the same relative paths in `--no-pack` output and in unpacke
 ├── summary.db               // Performance Database
 └── summary.jsonl            // Performance summary, hints, and operator overview
 ```
+
+**Results directory for multiple business Kernel launches in `kernel` mode:**
+
+```text
+<result-directory>/
+├── kernel-1/
+│   ├── HardwareInfo.jsonl
+│   ├── summary.db
+│   └── summary.jsonl
+└── kernel-2/
+    ├── HardwareInfo.jsonl
+    ├── summary.db
+    └── summary.jsonl
+```
+
+Each `kernel-<id>/` directory represents one selected business Kernel launch. The files present inside depend on the selected Sections.
 
 **Results directory for a single process in `application` mode:**
 
@@ -397,7 +427,7 @@ When multiple collection processes connect, each process's files follow the stru
 
 ### kernel mode constraints
 
-Each collection command profiles one Kernel in one process. The target program must successfully invoke an operator. The tool currently supports a single invocation of a single operator.
+Each collection command targets one process and can profile multiple business Kernel launches from that process. Each selected Kernel launch is replayed independently and produces its corresponding result directory. For PyTorch, organize collection around one operator invocation; use `-k` or a regular expression to select Runtime Kernels expanded by that invocation.
 
 ### application mode constraints
 

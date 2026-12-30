@@ -324,9 +324,15 @@ aclptiResult BinaryRegistry::RegisterBinaryFromFile(
 aclptiResult BinaryRegistry::LoadCompanions(
     Binary& state, const aclrtBinaryLoadOptions* options, aclrtBinaryLoadFromDataFunc load)
 {
+    aclrtBinaryLoadOption fallbackOption{};
+    fallbackOption.type = ACL_RT_BINARY_LOAD_OPT_MAGIC;
+    fallbackOption.value.magic = ACL_RT_BINARY_MAGIC_ELF_AICORE;
+    aclrtBinaryLoadOptions fallbackOptions{&fallbackOption, 1};
+    const auto* companionOptions =
+        options != nullptr && options->options != nullptr && options->numOpt > 0 ? options : &fallbackOptions;
     const aclError status =
         state.instrumentedImage ?
-            load(state.instrumentedImage->data(), state.instrumentedImage->size(), options, &state.companion) :
+            load(state.instrumentedImage->data(), state.instrumentedImage->size(), companionOptions, &state.companion) :
             ACL_SUCCESS;
     if (status != ACL_SUCCESS || (state.instrumentedImage && state.companion == nullptr)) {
         ASCTOOL_ERROR(
@@ -336,8 +342,9 @@ aclptiResult BinaryRegistry::LoadCompanions(
     }
     if (state.pipeline) {
         auto& pipeline = *state.pipeline;
-        const aclError pipelineStatus =
-            load(pipeline.instrumentedImage->data(), pipeline.instrumentedImage->size(), options, &pipeline.companion);
+        const aclError pipelineStatus = load(
+            pipeline.instrumentedImage->data(), pipeline.instrumentedImage->size(), companionOptions,
+            &pipeline.companion);
         if (pipelineStatus != ACL_SUCCESS || pipeline.companion == nullptr) {
             ASCTOOL_ERROR(
                 "[aclpti] error operation=pipeline_companion_load status=%d code=%u", pipelineStatus,
@@ -526,6 +533,29 @@ aclptiResult BinaryRegistry::RegisterBinaryFunction(
     }
     return ResolveBinaryFunction<aclrtBinaryGetFunctionByEntryFunc>(
         ACL_RT_API_aclrtBinaryGetFunctionByEntry, binary, entry, function);
+}
+
+aclptiResult BinaryRegistry::RegisterEnumeratedFunctions(
+    aclrtBinHandle binary, const aclrtFuncHandle* functions, std::uint32_t count)
+{
+    if (functions == nullptr || count == 0) {
+        return ACLPTI_SUCCESS;
+    }
+    for (std::uint32_t index = 0; index < count; ++index) {
+        const auto function = functions[index];
+        if (function == nullptr) {
+            continue;
+        }
+        std::string name;
+        if (!ReadRuntimeFunctionName(function, name)) {
+            return ACLPTI_ERROR_PROFILING_FAILED;
+        }
+        const auto status = RegisterBinaryFunction(binary, name.c_str(), function);
+        if (status != ACLPTI_SUCCESS) {
+            return status;
+        }
+    }
+    return ACLPTI_SUCCESS;
 }
 
 aclptiResult BinaryRegistry::EnsureBinaryRegistered(
@@ -788,21 +818,24 @@ aclptiResult BinaryRegistry::PrepareBinaryUnload(aclrtBinHandle binary, UnloadCo
     return status;
 }
 
-aclptiResult BinaryRegistry::ReleaseReplayedCompanions(aclrtFuncHandle original)
+void BinaryRegistry::RetainActiveCompanions(aclrtFuncHandle original)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto& entry : binaries_) {
         auto& binary = entry.second;
         if (binary.functions.count(original) != 0 ||
             (binary.pipeline && binary.pipeline->functions.count(original) != 0)) {
-            return ReleaseCompanions(binary);
+            binary.keepCompanions = true;
+            return;
         }
     }
-    return ACLPTI_SUCCESS;
 }
 
 aclptiResult BinaryRegistry::ReleaseCompanions(Binary& binary)
 {
+    if (binary.keepCompanions) {
+        return ACLPTI_SUCCESS;
+    }
     for (auto* state : {&binary, binary.pipeline.get()}) {
         if (state == nullptr || state->companion == nullptr) {
             continue;
@@ -825,10 +858,29 @@ aclptiResult BinaryRegistry::ReleaseCompanions(Binary& binary)
     return ACLPTI_SUCCESS;
 }
 
+aclptiResult BinaryRegistry::ReleaseAllCompanions()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    aclptiResult firstError = ACLPTI_SUCCESS;
+    for (auto& entry : binaries_) {
+        const auto status = ReleaseCompanions(entry.second);
+        if (firstError == ACLPTI_SUCCESS) {
+            firstError = status;
+        }
+    }
+    return firstError;
+}
+
 aclptiResult BinaryRegistry::CompleteBinaryUnload(UnloadContext& context)
 {
     simtWarpSources_.UnregisterBinary(context.binary_);
-    binaries_.erase(context.binary_);
+    const auto it = binaries_.find(context.binary_);
+    if (it != binaries_.end()) {
+        if (it->second.keepCompanions) {
+            retainedBinaries_.push_back(std::move(it->second));
+        }
+        binaries_.erase(it);
+    }
     context.lock_.unlock();
     return ACLPTI_SUCCESS;
 }

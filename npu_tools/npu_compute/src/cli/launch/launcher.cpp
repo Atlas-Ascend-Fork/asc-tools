@@ -160,6 +160,13 @@ void SetStageError(const std::string& stage, const std::string& detail, std::str
     }
 }
 
+void WarnCollectionIssues(const std::vector<std::string>& issues)
+{
+    for (const auto& issue : issues) {
+        std::fprintf(stderr, "[WARNING] npu-compute: %s\n", issue.c_str());
+    }
+}
+
 class CollectionOutput {
 public:
     explicit CollectionOutput(bool noPack) : noPack_(noPack) {}
@@ -204,17 +211,22 @@ public:
     }
 
     int Publish(
-        const CliConfig& config, const CollectionOutcome& outcome, int targetFailure, std::string* report_path,
+        const CliConfig& config, const CollectionOutcome& outcome, int sessionResult, std::string* report_path,
         std::string* error)
     {
         auto issues = outcome.issues;
-        if (config.replay_mode == ReplayMode::Kernel) {
-            FinalizeKernelResults(config.collect_pipeline, issues);
+        const bool kernelSession = config.replay_mode == ReplayMode::Kernel;
+        const bool hasResult = outcome.kernelLaunchCount.has_value();
+        if (kernelSession) {
+            if (sessionResult != 0 && error != nullptr && !error->empty()) {
+                issues.push_back(*error);
+            }
+            FinalizeKernelResults(config.collect_pipeline, outcome.kernelLaunchCount == 1, issues);
         } else if (outcome.artifacts > 0) {
             FinalizeApplicationResults(issues);
         }
-        return noPack_ ? RetainRawResults(issues, targetFailure, report_path, error) :
-                         PublishReport(issues, targetFailure, report_path, error);
+        return noPack_ ? RetainRawResults(issues, sessionResult, report_path, error, kernelSession, hasResult) :
+                         PublishReport(issues, sessionResult, report_path, error, kernelSession, hasResult);
     }
 
 private:
@@ -239,68 +251,136 @@ private:
         }
     }
 
-    void FinalizeKernelResults(bool collectPipeline, std::vector<std::string>& issues)
+    void FinalizeKernelResults(bool collectPipeline, bool singleLaunch, std::vector<std::string>& issues)
     {
+        namespace fs = boost::filesystem;
+        const fs::path root(Path());
         boost::system::error_code hardware_error;
-        const auto hardware_status =
-            boost::filesystem::symlink_status(boost::filesystem::path(Path()) / "HardwareInfo.jsonl", hardware_error);
-        if (hardware_error || !boost::filesystem::is_regular_file(hardware_status)) {
+        const auto hardware_status = fs::symlink_status(root / "HardwareInfo.jsonl", hardware_error);
+        if (hardware_error || !fs::is_regular_file(hardware_status)) {
             issues.push_back("HardwareInfo.jsonl: hardware information missing or not a regular file");
         }
-        if (!FinalizePipeTrace(Path(), collectPipeline, &stage_error_, &issues)) {
-            issues.push_back("finalize PipeTrace failed: " + stage_error_);
+        std::vector<fs::path> kernels;
+        boost::system::error_code scanError;
+        for (fs::directory_iterator it(root, scanError), end; !scanError && it != end; it.increment(scanError)) {
+            const auto& path = it->path();
+            if (path.filename().string().rfind("kernel-", 0) == 0 && fs::is_directory(it->symlink_status(scanError))) {
+                kernels.push_back(path);
+            }
+            if (scanError) {
+                break;
+            }
         }
-        const auto databaseResults = FinalizeSummarySqlite(Path());
+        if (scanError) {
+            issues.push_back("inspect kernel report directories failed: " + scanError.message());
+        }
+        const auto finalizePipeline = [&](const fs::path& directory) {
+            if (!FinalizePipeTrace(directory, collectPipeline, &stage_error_, &issues)) {
+                issues.push_back(directory.string() + ": finalize PipeTrace failed: " + stage_error_);
+            }
+        };
+        if (kernels.empty()) {
+            finalizePipeline(root);
+        } else {
+            for (const auto& kernel : kernels) {
+                finalizePipeline(kernel);
+            }
+        }
+        const auto databaseResults = FinalizeSummarySqlite(root);
         issues.insert(issues.end(), databaseResults.issues.begin(), databaseResults.issues.end());
+        if (singleLaunch && kernels.size() == 1) {
+            try {
+                FlattenCollectionSubdirectory(kernels.front(), root);
+            } catch (const std::exception& failure) {
+                issues.push_back("flatten single kernel results failed: " + std::string(failure.what()));
+            }
+        }
     }
 
     int RetainRawResults(
-        std::vector<std::string>& issues, int targetFailure, std::string* report_path, std::string* error)
+        std::vector<std::string>& issues, int sessionResult, std::string* report_path, std::string* error,
+        bool kernelSession, bool hasResult)
     {
         // Validate every sibling before removing rejected paths, so valid results can still be retained.
-        if (!ValidateAndCleanCollectionDirectory(Path(), &stage_error_, &issues)) {
+        bool hasKernelResults = true;
+        if (!ValidateAndCleanCollectionDirectory(
+                Path(), &stage_error_, &issues, kernelSession ? &hasKernelResults : nullptr)) {
             SetStageError("validate collection results failed", stage_error_, error);
-            return Finish(kCollectionErrorExitCode, error, targetFailure);
+            return Finish(kCollectionErrorExitCode, error, sessionResult);
         }
-        for (const auto& issue : issues) {
-            std::fprintf(stderr, "[WARNING] npu-compute: %s\n", issue.c_str());
+        if (!hasKernelResults) {
+            if (!hasResult) {
+                return Finish(kCollectionErrorExitCode, error, sessionResult);
+            }
+            issues.push_back("no valid kernel collection results");
         }
+        if (kernelSession && !WriteRawKernelMetadata(Path(), issues, &stage_error_)) {
+            issues.push_back(stage_error_);
+        }
+        WarnCollectionIssues(issues);
         if (report_path != nullptr) {
             *report_path = Path();
         }
         disk_data_.Retain();
-        if (!issues.empty() && targetFailure == 0) {
-            Fail("collection incomplete; valid raw results were retained", error);
+        if (!issues.empty() && sessionResult == 0) {
+            Fail(
+                hasKernelResults ? "collection incomplete; valid raw results were retained" :
+                                   "no valid kernel collection results; see collection-status.json",
+                error);
         }
-        return targetFailure != 0 ? targetFailure : (issues.empty() ? 0 : kCollectionErrorExitCode);
+        return sessionResult != 0 ? sessionResult : (issues.empty() ? 0 : kCollectionErrorExitCode);
     }
 
-    int PublishReport(std::vector<std::string>& issues, int targetFailure, std::string* report_path, std::string* error)
+    int PublishStatusOnly(std::vector<std::string>& issues, int sessionResult, std::string* error)
+    {
+        issues.push_back("no valid kernel collection results");
+        WarnCollectionIssues(issues);
+        DiskOutputDirectory status;
+        if (DiskOutputDirectory::Create(target_.path.parent_path(), &status, &stage_error_) &&
+            WriteCollectionStatus(status.Path(), issues, &stage_error_)) {
+            stage_error_ = "collection status: " + status.Path() + "/collection-status.json";
+            status.Retain();
+        }
+        if (error != nullptr) {
+            if (error->empty()) {
+                *error = issues.front();
+            }
+            *error += "; " + stage_error_;
+        }
+        return Finish(kCollectionErrorExitCode, error, sessionResult);
+    }
+
+    int PublishReport(
+        std::vector<std::string>& issues, int sessionResult, std::string* report_path, std::string* error,
+        bool kernelSession, bool hasResult)
     {
         std::vector<uint8_t> encoded;
         // Packing adds nested rep encoding and collection status to the shared per-file validation result.
-        if (!PackDirectoryToRep(Path(), &encoded, &stage_error_, &issues)) {
+        if (!PackDirectoryToRep(Path(), &encoded, &stage_error_, &issues, kernelSession)) {
             SetStageError("pack collection results failed", stage_error_, error);
-            return Finish(kReportErrorExitCode, error, targetFailure);
+            return Finish(kReportErrorExitCode, error, sessionResult);
         }
         if (encoded.empty()) {
-            Fail(stage_error_, error);
-            return Finish(kCollectionErrorExitCode, error, targetFailure);
+            if (kernelSession && hasResult) {
+                return PublishStatusOnly(issues, sessionResult, error);
+            }
+            if (sessionResult == 0) {
+                Fail(stage_error_, error);
+            }
+            return Finish(kCollectionErrorExitCode, error, sessionResult);
         }
         if (!PublishRepReport(encoded, target_, &stage_error_)) {
             Fail(stage_error_, error);
-            return Finish(kReportErrorExitCode, error, targetFailure);
+            return Finish(kReportErrorExitCode, error, sessionResult);
         }
         if (report_path != nullptr) {
             *report_path = target_.path.string();
         }
-        for (const auto& issue : issues) {
-            std::fprintf(stderr, "[WARNING] npu-compute: %s\n", issue.c_str());
-        }
-        if (!issues.empty() && targetFailure == 0) {
+        WarnCollectionIssues(issues);
+        if (!issues.empty() && sessionResult == 0) {
             Fail("collection incomplete; valid results were packaged", error);
         }
-        return Finish(issues.empty() ? 0 : kCollectionErrorExitCode, error, targetFailure);
+        return Finish(issues.empty() ? 0 : kCollectionErrorExitCode, error, sessionResult);
     }
 
     bool noPack_ = false;
@@ -370,12 +450,12 @@ int LaunchTarget(const CliConfig& config, std::string* report_path, std::string*
         return output.Finish(appResult, error);
     }
     const auto& outcome = session.Outcome();
-    const bool retainApplicationArtifacts = config.replay_mode == ReplayMode::Application && outcome.artifacts > 0;
-    if (appResult != 0 && !retainApplicationArtifacts) {
+    if (appResult != 0 && outcome.artifacts == 0 && !outcome.kernelLaunchCount.has_value()) {
         return output.Finish(appResult, error);
     }
-    const int targetFailure = outcome.outcome == "app_failed" ? appResult : 0;
-    return output.Publish(config, outcome, targetFailure, report_path, error);
+    const int sessionResult =
+        config.replay_mode == ReplayMode::Kernel || outcome.outcome == "app_failed" ? appResult : 0;
+    return output.Publish(config, outcome, sessionResult, report_path, error);
 }
 
 } // namespace npucompute::cli

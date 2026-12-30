@@ -185,11 +185,7 @@ std::optional<aclptiProfilingDataResult> DataProcessor::StopAndTakeResult()
 {
     Close();
     active_.reset();
-    if (replays_.empty()) {
-        return std::nullopt;
-    }
-    AssembleProfilingResult();
-    return std::move(result_);
+    return TakeResult();
 }
 
 bool DataProcessor::Submit(DataItem item)

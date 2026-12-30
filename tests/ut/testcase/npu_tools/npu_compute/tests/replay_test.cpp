@@ -78,8 +78,12 @@ aclError LaunchCleaner(void* function, uint32_t blocks, aclrtStream, aclrtLaunch
     return g_cleaner_mode == "cleaner_sync_failure" ? ACL_SUCCESS : ACL_ERROR_RT_FAILURE;
 }
 
-int RealFlush(void*)
+const void* g_business_allocation = nullptr;
+int RealFlush(void* reserved)
 {
+    if (reserved != nullptr) {
+        return ACL_ERROR_INVALID_PARAM;
+    }
     ++g_flush_calls;
     return ACL_SUCCESS;
 }
@@ -201,7 +205,7 @@ int RealFree(void* pointer)
 int RealMemcpy(
     void* destination, std::size_t destination_size, const void* source, std::size_t count, aclrtMemcpyKind kind)
 {
-    if (kind == ACL_MEMCPY_DEVICE_TO_DEVICE) {
+    if (kind == ACL_MEMCPY_DEVICE_TO_DEVICE && destination == g_business_allocation) {
         ++g_restore_calls;
     }
     ++g_memcpy_calls;
@@ -643,6 +647,9 @@ TEST_P(NpuComputeReplay, ReplaysAndShortCircuitsFailure)
     ASSERT_TRUE(aclrtBinaryGetFunctionByEntry(entryBinary, 42, &entryFunction) == ACL_SUCCESS);
     ASSERT_TRUE(entryFunction == &g_function_tokens[3]);
 
+    ASSERT_EQ(aclrtSetDevice(userDeviceId), ACL_SUCCESS);
+    ASSERT_EQ(g_set_device_calls, 1U);
+
     void* alignedAllocation = nullptr;
     ASSERT_TRUE(aclrtMallocAlign32(&alignedAllocation, 1, ACL_MEM_MALLOC_HUGE_FIRST) == 0);
     uint8_t alignedValue = 3;
@@ -652,6 +659,7 @@ TEST_P(NpuComputeReplay, ReplaysAndShortCircuitsFailure)
     ASSERT_TRUE(aclptiRangeProfilerSetConfig(&config) == ACLPTI_SUCCESS);
     void* allocation = nullptr;
     ASSERT_TRUE(aclrtMalloc(&allocation, 1, ACL_MEM_MALLOC_HUGE_FIRST) == 0);
+    g_business_allocation = allocation;
     uint8_t initial_value = 5;
     ASSERT_TRUE(aclrtMemcpy(allocation, 1, &initial_value, 1, ACL_MEMCPY_HOST_TO_DEVICE) == 0);
 
@@ -667,8 +675,6 @@ TEST_P(NpuComputeReplay, ReplaysAndShortCircuitsFailure)
     g_empty_host_placeholders = mode == "host_empty_placeholders" ? placeholders : nullptr;
     g_expected_args_data = g_extended_host_args ? static_cast<void*>(hostArgs.data()) : &args;
 
-    ASSERT_TRUE(aclrtSetDevice(userDeviceId) == 0);
-    ASSERT_TRUE(g_set_device_calls == 1);
     std::string profilingLog;
     aclError firstLaunchStatus = ACL_ERROR_RT_FAILURE;
     ASSERT_TRUE(CapturePlog(
@@ -717,7 +723,7 @@ TEST_P(NpuComputeReplay, ReplaysAndShortCircuitsFailure)
         if (mode == "unsupported_960pr") {
             EXPECT_NE(profilingLog.find("unsupported NPU arch=9202"), std::string::npos);
         }
-        ASSERT_EQ(aclrtLaunchKernel(namedFunction, 1, &args, sizeof(args), nullptr), ACL_ERROR_PROFILING_FAILURE);
+        ASSERT_EQ(aclrtLaunchKernel(namedFunction, 1, &args, sizeof(args), nullptr), ACL_SUCCESS);
         EXPECT_EQ(g_launch_calls, 2U);
         EXPECT_EQ(g_sync_calls, 1U);
         EXPECT_EQ(*args.value, 7U);
@@ -756,7 +762,6 @@ TEST_P(NpuComputeReplay, ReplaysAndShortCircuitsFailure)
     ASSERT_TRUE(aclrtBinaryUnLoad(entryBinary) == ACL_SUCCESS);
     ASSERT_TRUE(g_unloaded_binaries.size() == 6);
     ASSERT_TRUE(g_sync_calls == 11);
-    ASSERT_TRUE(g_get_device_calls == 1);
     ASSERT_TRUE(g_soc_name_calls == 0);
     ASSERT_TRUE((g_kernel_inputs == std::vector<std::uint8_t>(11, 5)));
     ASSERT_TRUE(*static_cast<std::uint8_t*>(allocation) == 6);
@@ -821,35 +826,26 @@ TEST_P(NpuComputeReplay, ReplaysAndShortCircuitsFailure)
     const std::size_t starts_after_first_launch = g_start_calls;
     const std::size_t syncs_after_first_launch = g_sync_calls;
     initial_value = 10;
-    ASSERT_TRUE(
-        aclrtMemcpy(allocation, 1, &initial_value, 1, ACL_MEMCPY_HOST_TO_DEVICE) == ACL_ERROR_PROFILING_FAILURE);
-    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, &args, sizeof(args), nullptr) == ACL_ERROR_PROFILING_FAILURE);
+    ASSERT_TRUE(aclrtMemcpy(allocation, 1, &initial_value, 1, ACL_MEMCPY_HOST_TO_DEVICE) == ACL_SUCCESS);
+    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, &args, sizeof(args), nullptr) == ACL_SUCCESS);
     ASSERT_TRUE(g_start_calls == starts_after_first_launch);
     ASSERT_TRUE(g_sync_calls == syncs_after_first_launch);
     ASSERT_TRUE(g_launch_calls == 12);
-    ASSERT_TRUE(g_get_device_calls == 1);
     ASSERT_TRUE(g_kernel_inputs.back() == 10);
     ASSERT_TRUE(*static_cast<std::uint8_t*>(allocation) == 11);
 
     const std::size_t starts_before_host_args = g_start_calls;
     const std::size_t syncs_before_host_args = g_sync_calls;
-    ASSERT_TRUE(
-        aclrtLaunchKernelWithHostArgs(nullptr, 1, nullptr, nullptr, nullptr, 0, nullptr, 0) ==
-        ACL_ERROR_PROFILING_FAILURE);
+    ASSERT_TRUE(aclrtLaunchKernelWithHostArgs(nullptr, 1, nullptr, nullptr, nullptr, 0, nullptr, 0) == ACL_SUCCESS);
     ASSERT_TRUE(g_launch_with_host_args_calls == (useHostArgs ? 12U : 1U));
-    ASSERT_TRUE(g_get_device_calls == 1);
     ASSERT_TRUE(g_start_calls == starts_before_host_args);
     ASSERT_TRUE(g_sync_calls == syncs_before_host_args);
 
+    ASSERT_TRUE(aclrtFree(allocation) == 0);
+    ASSERT_EQ(g_malloc_calls, 10U);
+    ASSERT_EQ(g_free_calls, g_malloc_calls);
     ASSERT_TRUE(aclrtResetDevice(userDeviceId) == 0);
     ASSERT_TRUE(g_reset_device_calls == 1);
-    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, &args, sizeof(args), nullptr) == ACL_ERROR_PROFILING_FAILURE);
-    ASSERT_TRUE(g_get_device_calls == 1);
-    ASSERT_TRUE(g_start_calls == starts_before_host_args);
-    ASSERT_TRUE(g_sync_calls == syncs_before_host_args);
-    ASSERT_TRUE(aclrtFree(allocation) == 0);
-    ASSERT_TRUE(g_malloc_calls == (g_start_failure ? 4U : 10U));
-    ASSERT_TRUE(g_free_calls == (g_start_failure ? 4U : 10U));
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -867,12 +863,13 @@ static void PrepareManagedReplay(ManagedReplayProbe& probe)
     ASSERT_EQ(RuntimeStubSetOriginFunction("aclrtSynchronizeStream", &RealSynchronize), ACL_SUCCESS);
     g_current_device = 0;
     ASSERT_EQ(
-        PrepareKernelSession(
+        PrepareKernelCollection(
+            {},
             +[](const aclptiProfilingDataResult& result) {
                 g_managed_replay->result = result;
                 ++g_managed_replay->dataCalls;
             },
-            +[](aclptiResult status) {
+            +[](const KernelLaunchInfo&, aclptiResult status) noexcept {
                 g_managed_replay->completion = status;
                 ++g_managed_replay->completionCalls;
             }),
@@ -949,7 +946,7 @@ TEST_P(NpuComputeManagedReplay, DrainsEachRoundAndMergesOnlySuccessfulPmu)
     EXPECT_EQ(probe.dataCalls, 1U);
     EXPECT_EQ(probe.completionCalls, 1U);
     EXPECT_EQ(probe.completion, probe.failSecond ? ACLPTI_ERROR_PROFILING_FAILED : ACLPTI_SUCCESS);
-    EXPECT_EQ(launchStatus, probe.failSecond ? ACL_ERROR_PROFILING_FAILURE : ACL_SUCCESS);
+    EXPECT_EQ(launchStatus, ACL_SUCCESS);
     ASSERT_TRUE(probe.result.taskPmuData.aic.has_value());
     EXPECT_EQ(probe.result.taskPmuData.aic->values.at(0), 1.0);
     EXPECT_EQ(probe.result.taskPmuData.aic->values.count(1281), 1U);
@@ -970,9 +967,9 @@ TEST(NpuComputeManagedReplayExit, NoLaunchReleasesWorkerAndRejectsLateRawData)
     NPU_COMPUTE_ISOLATE_TEST();
     using namespace aclpti::initialization;
     EXPECT_EQ(
-        PrepareKernelSession(
-            +[](const aclptiProfilingDataResult&) { ADD_FAILURE() << "unexpected data"; },
-            +[](aclptiResult) { ADD_FAILURE() << "unexpected completion"; }),
+        PrepareKernelCollection(
+            {}, +[](const aclptiProfilingDataResult&) { ADD_FAILURE() << "unexpected data"; },
+            +[](const KernelLaunchInfo&, aclptiResult) noexcept { ADD_FAILURE() << "unexpected completion"; }),
         ACLPTI_SUCCESS);
     ASSERT_NE(g_registered_callback, nullptr);
     ActivateProcessorSession();

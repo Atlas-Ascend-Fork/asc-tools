@@ -125,7 +125,8 @@ static_assert(ACLPTI_RUNTIME_CBID_aclrtMallocAlign32 == 19);
 static_assert(ACLPTI_RUNTIME_CBID_aclrtMallocWithCfg == 20);
 static_assert(ACLPTI_RUNTIME_CBID_aclrtBinaryLoadFromFile == 21);
 static_assert(ACLPTI_RUNTIME_CBID_aclrtLaunchKernelWithConfig == 22);
-static_assert(ACLPTI_RUNTIME_CBID_SIZE == 23);
+static_assert(ACLPTI_RUNTIME_CBID_aclrtBinaryEnumerateFunctions == 23);
+static_assert(ACLPTI_RUNTIME_CBID_SIZE == 24);
 
 TEST(NpuComputeCallbackApi, ListsSupportedDomains)
 {
@@ -199,6 +200,7 @@ TEST(NpuComputeCallbackApi, DispatchesEnabledCallbacksAndSupportsConcurrentSubsc
         ACLPTI_ERROR_INVALID_SUBSCRIBER);
 
     void* allocation = nullptr;
+    ASSERT_EQ(aclrtSetDevice(0), ACL_SUCCESS);
     ASSERT_TRUE(aclrtMalloc(&allocation, 8, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS);
     ASSERT_TRUE(allocation != nullptr);
     ASSERT_TRUE(g_callbackState.receivedExpectedUserData);

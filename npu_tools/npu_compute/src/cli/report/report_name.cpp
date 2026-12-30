@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <ctime>
 #include <string>
 #include <system_error>
 
@@ -167,10 +168,21 @@ std::string FormatRandomId(const std::array<uint8_t, kReportRandomIdBytes>& byte
     return result;
 }
 
-std::string FormatReportBaseName(
-    uint64_t epoch_milliseconds, const std::array<uint8_t, kReportRandomIdBytes>& random_bytes)
+std::string FormatDecimalRandomId(const std::array<uint8_t, kReportRandomIdBytes>& bytes)
 {
-    return "report_" + std::to_string(epoch_milliseconds) + "_" + FormatRandomId(random_bytes);
+    constexpr std::uint32_t kDecimalIdModulus = 100000000U;
+    constexpr std::size_t kDecimalIdDigits = 8U;
+    std::uint32_t value = 0U;
+    for (const uint8_t byte : bytes) {
+        value = (value << 8U) | byte;
+    }
+    const std::string digits = std::to_string(value % kDecimalIdModulus);
+    return std::string(kDecimalIdDigits - digits.size(), '0') + digits;
+}
+
+std::string FormatReportBaseName(const std::string& timestamp, const std::string& random_id)
+{
+    return "report_" + timestamp + "_" + random_id;
 }
 
 bool GenerateTargetInDirectory(
@@ -189,13 +201,20 @@ bool GenerateTargetInDirectory(
     if (!sources.epoch_milliseconds(&epoch_milliseconds, sources.context, error)) {
         return false;
     }
+    const auto epoch_seconds = static_cast<std::time_t>(epoch_milliseconds / 1000U);
+    std::tm local_time{};
+    char timestamp[15]{};
+    if (localtime_r(&epoch_seconds, &local_time) == nullptr ||
+        std::strftime(timestamp, sizeof(timestamp), "%Y%m%d%H%M%S", &local_time) == 0) {
+        return Fail("format report timestamp failed", error);
+    }
     for (std::size_t attempt = 0; attempt < MAXIMUM_NAME_ATTEMPTS; ++attempt) {
         std::array<uint8_t, kReportRandomIdBytes> random_bytes{};
         if (!sources.random_bytes(&random_bytes, sources.context, error)) {
             return false;
         }
-        const boost::filesystem::path candidate = directory / ("report_" + std::to_string(epoch_milliseconds) + "_" +
-                                                               FormatRandomId(random_bytes) + REPORT_SUFFIX);
+        const boost::filesystem::path candidate =
+            directory / (FormatReportBaseName(timestamp, FormatDecimalRandomId(random_bytes)) + REPORT_SUFFIX);
         boost::filesystem::file_status candidate_status;
         if (!ReadStatus(candidate, &candidate_status, error)) {
             return false;
@@ -255,7 +274,7 @@ bool GenerateReportBaseNameWithSources(const ReportNameSources& sources, std::st
         !sources.random_bytes(&random_bytes, sources.context, error)) {
         return false;
     }
-    *name = FormatReportBaseName(epoch_milliseconds, random_bytes);
+    *name = FormatReportBaseName(std::to_string(epoch_milliseconds), FormatRandomId(random_bytes));
     return true;
 }
 

@@ -43,6 +43,8 @@ typedef aclError (*aclrtResetEventFunc)(aclrtEvent event, aclrtStream stream);
 typedef aclError (*aclrtMemcpyAsyncFunc)(
     void* dst, size_t destMax, const void* src, size_t count, aclrtMemcpyKind kind, aclrtStream stream);
 typedef aclError (*aclrtMemsetFunc)(void* devPtr, size_t maxCount, int32_t value, size_t count);
+typedef aclError (*aclrtMemsetAsyncFunc)(
+    void* devPtr, size_t maxCount, int32_t value, size_t count, aclrtStream stream);
 typedef aclError (*aclrtSynchronizeDeviceFunc)(void);
 typedef aclError (*aclrtSynchronizeStreamFunc)(aclrtStream stream);
 typedef aclError (*aclrtSynchronizeStreamWithTimeoutFunc)(aclrtStream stream, int32_t timeout);
@@ -52,6 +54,8 @@ typedef aclError (*aclrtBinaryGetFunctionFunc)(
     const aclrtBinHandle binHandle, const char* kernelName, aclrtFuncHandle* funcHandle);
 typedef aclError (*aclrtBinaryGetFunctionByEntryFunc)(
     aclrtBinHandle binHandle, uint64_t funcEntry, aclrtFuncHandle* funcHandle);
+typedef aclError (*aclrtBinaryEnumerateFunctionsFunc)(
+    const aclrtBinHandle binHandle, aclrtFuncHandle* funcHandles, uint32_t numFunctions);
 typedef aclError (*aclrtLaunchKernelWithHostArgsFunc)(
     aclrtFuncHandle funcHandle, uint32_t numBlocks, aclrtStream stream, aclrtLaunchKernelCfg* cfg, void* hostArgs,
     size_t argsSize, aclrtPlaceHolderInfo* placeHolderArray, size_t placeHolderNum);
@@ -114,10 +118,12 @@ typedef enum {
     ACL_RT_API_aclrtLaunchKernelWithConfig = 31,
     ACL_RT_API_aclrtSynchronizeDevice = 32,
     ACL_RT_API_aclrtMemcpyAsync = 33,
-    ACL_RT_API_aclrtRecordEvent = 34,
-    ACL_RT_API_aclrtStreamWaitEvent = 35,
-    ACL_RT_API_aclrtDestroyEvent = 36,
-    ACL_RT_API_aclrtResetEvent = 37,
+    ACL_RT_API_aclrtMemsetAsync = 34,
+    ACL_RT_API_aclrtRecordEvent = 35,
+    ACL_RT_API_aclrtStreamWaitEvent = 36,
+    ACL_RT_API_aclrtDestroyEvent = 37,
+    ACL_RT_API_aclrtResetEvent = 38,
+    ACL_RT_API_aclrtBinaryEnumerateFunctions = 39,
     ACL_RT_API_MAX
 } aclrtApiId;
 
@@ -142,17 +148,19 @@ ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtBinaryLoadFromFile, aclrtBinaryLoad
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtFree, aclrtFree);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtMemcpy, aclrtMemcpy);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtMemcpyAsync, aclrtMemcpyAsync);
+ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtMemset, aclrtMemset);
+ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtMemsetAsync, aclrtMemsetAsync);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtRecordEvent, aclrtRecordEvent);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtStreamWaitEvent, aclrtStreamWaitEvent);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtDestroyEvent, aclrtDestroyEvent);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtResetEvent, aclrtResetEvent);
-ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtMemset, aclrtMemset);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtSynchronizeDevice, aclrtSynchronizeDevice);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtSynchronizeStream, aclrtSynchronizeStream);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtSynchronizeStreamWithTimeout, aclrtSynchronizeStreamWithTimeout);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtBinaryLoadFromData, aclrtBinaryLoadFromData);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtBinaryGetFunction, aclrtBinaryGetFunction);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtBinaryGetFunctionByEntry, aclrtBinaryGetFunctionByEntry);
+ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtBinaryEnumerateFunctions, aclrtBinaryEnumerateFunctions);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtLaunchKernelWithHostArgs, aclrtLaunchKernelWithHostArgs);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtLaunchSIMTKernelWithHostArgs, aclrtLaunchSIMTKernelWithHostArgs);
 ACL_TOOL_INJECTION_DECLARE_REGISTRATION(AclrtLaunchKernelWithArgsArray, aclrtLaunchKernelWithArgsArray);

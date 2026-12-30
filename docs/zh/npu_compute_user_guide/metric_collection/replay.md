@@ -4,9 +4,9 @@
 
 | 对比项 | `kernel`（默认） | `application` |
 |---|---|---|
-| 分析目标 | 一次算子调用内部的执行效率 | 应用中计算和通信的时间关系 |
-| 应用调用范围 | 单个进程，单算子、单次调用 | 支持多个进程和多次Kernel调用 |
-| 当前采集方式 | 在同一次应用运行中按需重复执行目标Kernel | 在一次目标应用运行中收集各进程上报的记录 |
+| 分析目标 | 一个进程中选中Kernel调用的执行效率 | 应用中计算和通信的时间关系 |
+| 应用调用范围 | 单个进程中的一次或多次业务Kernel下发 | 支持多个进程和多次Kernel调用 |
+| 当前采集方式 | 按选中的业务Kernel调用分别重复执行目标Kernel | 在一次目标应用运行中收集各进程上报的记录 |
 | 支持的Section | [Section介绍](sections.md)中除`Communication`外的12项 | 仅[Communication](sections.md#communication) |
 | 结果粒度 | Task、Block、流水区间、Warp、指令等，取决于选择的Section | 每个进程内的设备级汇总、计算和通信区间、逐次调用的基础摘要 |
 | `--cache-control` | 可选 | 接受`all`和`none`，当前不执行清理 |
@@ -14,6 +14,8 @@
 重放模式决定工具如何执行采集。两种模式都能提供单次Kernel调用的摘要，摘要包含的记录类型见[性能汇总](../reports/basic_info/summary_jsonl.md)。
 
 ## Kernel Replay
+
+`kernel`模式面向一个目标进程，按照业务Kernel下发顺序识别调用。使用`-k`/`--kernel-name`完成名称匹配后，使用`-s`/`--launch-skip`跳过匹配调用，再使用`-c`/`--launch-count`限定采集数量。每个选中的业务Kernel调用拥有独立的重放过程和结果目录。
 
 选择[OverheadStat](sections.md#overheadstat)后，每次选中的核函数调用增加一次插桩重放。四个头开销时间戳取自同一次重放。默认集合`basic`和`full`均包含该项。
 

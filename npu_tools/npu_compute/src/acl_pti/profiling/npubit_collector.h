@@ -28,7 +28,7 @@ std::optional<double> RooflineVectorOperations(std::uint32_t bitWidth, std::uint
 aclptiResult CollectNpubitRoofline(
     const BinarySource& source, const ReplayMemory& memory, const ReplayLaunchFunction& launch,
     aclrtSynchronizeStreamFunc synchronize, aclrtStream stream, std::int32_t deviceId,
-    const std::function<aclptiResult()>& beforeReplay, aclptiRooflineData& data);
+    const std::function<aclptiResult()>& beforeReplay, NpubitCompanionBinaries& companions, aclptiRooflineData& data);
 
 struct OverheadReplayResult {
     aclptiResult status;
@@ -38,8 +38,8 @@ struct OverheadReplayResult {
 using OverheadReplay = std::function<OverheadReplayResult(aclrtFuncHandle)>;
 
 aclptiResult CollectNpubitOverhead(
-    const BinarySource& source, std::int32_t deviceId, const OverheadReplay& replay, aclptiOverheadData& data,
-    std::string& error);
+    const BinarySource& source, std::int32_t deviceId, const OverheadReplay& replay,
+    NpubitCompanionBinaries& companions, aclptiOverheadData& data, std::string& error);
 
 } // namespace aclpti::profiling
 

@@ -631,7 +631,7 @@ std::string SourceLaunchSymbol(const Elf& elf, const std::string& name, std::opt
         if (elf.functions.count(name) != 0) {
             return name;
         }
-        for (const auto* suffix : {"_mix_aic", "_aic"}) {
+        for (const auto* suffix : {"_mix_aic", "_mix_aiv", "_aic", "_aiv"}) {
             const auto candidate = name + suffix;
             if (elf.functions.count(candidate) != 0) {
                 return candidate;

@@ -9,6 +9,7 @@
 # ----------------------------------------------------------------------------------------------------------
 import os
 import subprocess
+import json
 import sys
 import time
 from pathlib import Path
@@ -69,7 +70,10 @@ raise SystemExit(exit_code)
 
 
 def run_collection(
-    *app_arguments, sections=("PipeUtilization",), extra_environment=None
+    *app_arguments,
+    sections=("PipeUtilization",),
+    extra_environment=None,
+    cli_options=(),
 ):
     environment = os.environ.copy()
     existing_library_path = environment.get("LD_LIBRARY_PATH", "")
@@ -81,7 +85,7 @@ def run_collection(
     if extra_environment:
         environment.update(extra_environment)
     started = time.monotonic()
-    command = [str(CLI)]
+    command = [str(CLI), *cli_options]
     for section in sections:
         command.extend(("--section", section))
     command.extend((str(APP), *app_arguments))
@@ -89,10 +93,11 @@ def run_collection(
         command,
         env=environment,
         text=True,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         check=False,
     )
-    result.stderr = result.stdout + result.stderr
+    result.stderr = result.stdout
     return result, time.monotonic() - started
 
 
@@ -175,7 +180,7 @@ def test_app_failure_takes_priority_over_missing_hardware_info(tmp_path):
 
     assert result.returncode == 7
     assert "npu-compute: data-directory=" not in result.stderr
-    assert list(tmp_path.iterdir()) == []
+    assert len(list(tmp_path.glob("*.npu-rep"))) == 1
     assert "exited with status 7" in result.stderr
     assert "hardware information was not generated" not in result.stderr
 
@@ -208,7 +213,6 @@ def test_collection_runs_the_connected_replay_chain():
     assert result.returncode == 0, result.stderr
     assert "[demo] argv[1]=--app-value" in result.stderr
     assert "[demo] argv[2]=value-from-user" in result.stderr
-    assert result.stderr.count("[aclpti] subscribe result=0") == 1
     completion_marker = "[aclpti] runtime handler registration complete"
     initialization_log, marker, _ = result.stderr.partition(completion_marker)
     assert marker, f"missing completion marker: {completion_marker}"
@@ -222,12 +226,8 @@ def test_collection_runs_the_connected_replay_chain():
         result.stderr,
         [
             "[aclpti] runtime handler registration complete",
-            "[aclpti] subscribe result=0",
-            "[libnpu-compute] subscriber initialized",
             "[aclpti] selected section name=PipeUtilization",
             "[libnpu-compute] configured sections=PipeUtilization",
-            "[aclpti] shadow malloc",
-            "[aclpti] mirror memcpy",
             "[aclpti] prepare replay round=0",
             "[prof_api_stub] MsprofStart",
             "[aclpti] launch replay kernel round=0",
@@ -235,8 +235,8 @@ def test_collection_runs_the_connected_replay_chain():
             "[aclpti] record replay status round=0",
             "[aclpti] release replay round=0",
             "[aclpti] release replay round=1",
-            "[aclpti] RangeProfiler data module shutdown result=0",
             "[demo] completed",
+            "[aclpti] RangeProfiler data module shutdown result=0",
         ],
     )
 
@@ -245,9 +245,46 @@ def test_app_nonzero_exit_is_preserved_after_successful_collection():
     result, _ = run_collection("--exit-code", "7")
 
     assert result.returncode == 7
-    assert "[libnpu-compute] subscriber initialized" in result.stderr
+    assert "[libnpu-compute] configured sections=PipeUtilization" in result.stderr
     assert "[demo] exiting with requested status 7" in result.stderr
     assert "exited with status 7" in result.stderr
+
+
+def test_collects_multiple_business_launches_and_imports_nested_report(tmp_path):
+    result, _ = run_collection("--launches", "4", cli_options=("-s", "1", "-c", "3"))
+
+    assert result.returncode == 0, result.stderr
+    report = extract_output_path(result.stderr)
+    output_root = tmp_path / "imported"
+    output_root.mkdir()
+    unpack = subprocess.run(
+        [str(CLI), "--import", str(report), "--export", str(output_root)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert unpack.returncode == 0, unpack.stderr
+    imported = Path(unpack.stderr.partition("npu-compute: unpacked= ")[2].strip())
+    assert sorted(path.name for path in imported.iterdir()) == ["kernel-1", "kernel-2"]
+    for kernel_id in (1, 2):
+        directory = imported / f"kernel-{kernel_id}"
+        assert (directory / "HardwareInfo.jsonl").is_file()
+        assert (directory / "PipeUtilization.csv").is_file()
+        records = [
+            json.loads(line)
+            for line in (directory / "summary.jsonl").read_text().splitlines()
+        ]
+        assert any(record["category"] == "OpInfoSummary" for record in records)
+
+
+def test_zero_matches_leave_status_without_report(tmp_path):
+    result, _ = run_collection(
+        "--launches", "2", cli_options=("--kernel-name", "no_such_kernel")
+    )
+
+    assert result.returncode == 3, result.stderr
+    assert not list(tmp_path.glob("*.npu-rep"))
+    assert len(list(tmp_path.glob("*/collection-status.json"))) == 1
 
 
 def test_multiple_sections_reach_aclpti_in_order():
@@ -277,7 +314,6 @@ def test_all_supported_sections_reach_aclpti_in_order():
     result, _ = run_collection(sections=sections)
 
     assert result.returncode == 0, result.stderr
-    assert result.stderr.count("[aclpti] subscribe result=0") == 1
     assert result.stderr.count("[aclpti] range config result=0") == 1
     assert (
         result.stderr.count(f"[libnpu-compute] configured sections={joined_sections}")

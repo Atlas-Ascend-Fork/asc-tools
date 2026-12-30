@@ -11,6 +11,7 @@
 #define NPU_TOOLS_NPU_COMPUTE_SRC_CLI_CONFIG_CONFIG_H
 
 #include <cstdio>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -39,6 +40,10 @@ struct CliConfig {
     bool replay_mode_specified = false;
     CacheControl cache_control = CacheControl::All;
     bool cache_control_specified = false;
+    uint64_t launch_skip = 0;
+    uint64_t launch_count = 0;
+    std::string kernel_name;
+    bool kernel_launch_filter_specified = false;
     std::optional<std::string> import_path;
     std::optional<std::string> export_path;
     std::string program;

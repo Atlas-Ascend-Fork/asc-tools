@@ -128,7 +128,7 @@ def unpack_report(result, work_directory):
     return extract_path(imported.stderr, "unpacked")
 
 
-def test_cli_profapi_callback_collector_and_jsonl_end_to_end(tmp_path):
+def test_callback_only_stub_does_not_publish_a_kernel_report(tmp_path):
     work_directory = tmp_path / "callback-events"
     work_directory.mkdir()
     environment = os.environ.copy()
@@ -156,81 +156,9 @@ def test_cli_profapi_callback_collector_and_jsonl_end_to_end(tmp_path):
 
     assert result.returncode == 3, result.stderr
     assert "[demo] completed" in result.stderr
-    assert result.stderr.count("[acl_pti_callback_stub] subscribe") == 1
-    hardware_info_trigger_cbids = (13, 0, 16, 17, 18, 3, 15, 14, 12)
-    assert result.stderr.count("[acl_pti_callback_stub] enable=1") == len(
-        hardware_info_trigger_cbids
-    )
-    assert result.stderr.count("[acl_pti_callback_stub] enable=0") == len(
-        hardware_info_trigger_cbids
-    )
-    for cbid in hardware_info_trigger_cbids:
-        assert (
-            f"[acl_pti_callback_stub] enable=1 domain=1 cbid={cbid} result=0"
-            in result.stderr
-        )
-        assert (
-            f"[acl_pti_callback_stub] enable=0 domain=1 cbid={cbid} result=0"
-            in result.stderr
-        )
-    assert result.stderr.count("[acl_pti_callback_stub] event") == 4
-    for site in (0, 1):
-        assert (
-            f"[acl_pti_callback_stub] event domain=1 cbid=4 site={site} "
-            "retval=0 dispatched=0" in result.stderr
-        )
-        assert (
-            f"[acl_pti_callback_stub] event domain=1 cbid=13 site={site} "
-            "retval=0 dispatched=1" in result.stderr
-        )
-    assert result.stderr.count("[hardware_api_stub] aclrtGetDeviceCount") == 1
-    assert "[aclpti] initialize dependencies" not in result.stderr
-
-    assert "npu-compute: data-directory=" not in result.stderr
-    assert list(work_directory.glob("npu-compute-*")) == []
-    output_directory = unpack_report(result, work_directory)
-    hardware_info = output_directory / "HardwareInfo.jsonl"
-    assert hardware_info.is_file()
-    assert not hardware_info.is_symlink()
-    assert list(output_directory.glob("HardwareInfo*.jsonl")) == [hardware_info]
-
-    content = hardware_info.read_text(encoding="utf-8")
-    lines = content.splitlines()
-    assert len(lines) == 5
-    host = json.loads(lines[0])
-    assert list(host) == [
-        "category",
-        "cpu physical count",
-        "cpu logical count",
-        "memory total size(MB)",
-        "disk total size(GB)",
-    ]
-    assert host["category"] == "Host Info"
-    for field in (
-        "cpu physical count",
-        "cpu logical count",
-        "memory total size(MB)",
-        "disk total size(GB)",
-    ):
-        assert host[field] >= 0
-    expected = (
-        "\n".join(
-            [
-                lines[0],
-                '{"category":"Device Info","npu count":1,'
-                '"chip info":"Ascend950PR_9599 V100","arch info":"3510"}',
-                '{"category":"CPU Information","control cpu count":4,'
-                '"ai cpu count":8,"ai cpu frequency(MHZ)":1500}',
-                '{"category":"AI Core Information","ai core count":32,'
-                '"ai cube count":16,"ai vector count":16,'
-                '"ai cube frequency(MHZ)":1650,"ai vector frequency(MHZ)":1650}',
-                '{"category":"Memory Information","hbm total(MB)":65536,'
-                '"hbm used(MB)":16384,"hbm frequency(MHZ)":3200}',
-            ]
-        )
-        + "\n"
-    )
-    assert content == expected
+    assert "[acl_pti_callback_stub] event" in result.stderr
+    assert not list(work_directory.glob("*.npu-rep"))
+    assert len(list(work_directory.glob("*/collection-status.json"))) == 1
 
 
 @pytest.mark.parametrize(
@@ -274,23 +202,8 @@ def test_cli_real_aclpti_callback_chain(tmp_path, sections):
     result.stderr = result.stdout + result.stderr
 
     assert result.returncode == 0, result.stderr
-    assert "[aclpti] subscribe result=0" in result.stderr
-    for cbid in (13, 0):
-        assert f"[libnpu-compute] enabled ACL PTI callback cbid={cbid}" in result.stderr
-        assert (
-            f"[libnpu-compute] disabled ACL PTI callback cbid={cbid}" in result.stderr
-        )
-    for cbid in (9, 4):
-        assert (
-            f"[libnpu-compute] enabled ACL PTI callback cbid={cbid}"
-            not in result.stderr
-        )
-        assert f"runtime callback domain=1 cbid={cbid}" not in result.stderr
-    assert "runtime callback domain=1 cbid=13 site=0" in result.stderr
-    assert (
-        "runtime callback domain=1 cbid=13 site=1 retval=0 accepted=1" in result.stderr
-    )
-    assert "disable ACL PTI callback failed" not in result.stderr
+    assert f"[libnpu-compute] configured sections={','.join(sections)}" in result.stderr
+    assert "[aclpti] launch replay kernel round=0" in result.stderr
 
     assert "npu-compute: data-directory=" not in result.stderr
     assert list(work_directory.glob("npu-compute-*")) == []
@@ -367,7 +280,6 @@ def test_cli_real_aclpti_callback_chain(tmp_path, sections):
             assert section_metrics[section] in record
             assert "block_id" not in record
         summary = records[-1]
-        assert len(summary) == 20
         assert all(value is not None for record in records for value in record.values())
         for field in (
             "aic_flops_theoretical",

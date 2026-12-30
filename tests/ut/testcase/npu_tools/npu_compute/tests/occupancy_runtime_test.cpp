@@ -7,11 +7,14 @@
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
+#include "acl_pti/initialization.h"
 #include "runtime/npu_compute_runtime.h"
 #include "artifact_sink.h"
+#include "injection/runtime_stub_api.h"
 #include "npu_compute/acl_pti_callback_stub.h"
 #include <boost/property_tree/json_parser.hpp>
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <set>
@@ -23,6 +26,8 @@
 namespace {
 npucompute::NpuComputeRuntime* activeRuntime = nullptr;
 bool invalidFrequency = false;
+bool perHitReports = false;
+thread_local bool launchThread = false;
 void Check(bool value, const char* reason)
 {
     if (!value) {
@@ -183,6 +188,87 @@ void CheckOccupancy(const Sink& sink, const std::string& name, uint64_t launch)
     }
     Check(tasks == 1 && blocks == 1, "exact intervals without later replay duplicates");
 }
+
+void CheckHitSummary(const Sink& sink, uint64_t kernelId)
+{
+    const auto prefix = "kernel-" + std::to_string(kernelId) + '/';
+    std::istringstream rows(sink.files.at(prefix + "summary.jsonl"));
+    for (std::string line; std::getline(rows, line);) {
+        boost::property_tree::ptree row;
+        std::istringstream input(line);
+        boost::property_tree::read_json(input, row);
+        if (row.get<std::string>("category") == "OpInfoSummary") {
+            return;
+        }
+    }
+    Check(false, "missing OpInfoSummary");
+}
+
+void CheckPerHitReports()
+{
+    perHitReports = true;
+    launchThread = true;
+    Check(::setenv("ASCEND_RT_VISIBLE_DEVICES", "0,2", 1) == 0, "set visible devices");
+    const auto mapDevice = +[](int32_t userDeviceId, int32_t* logicDeviceId) -> aclError {
+        Check(launchThread, "device mapping queried outside launch thread");
+        *logicDeviceId = userDeviceId * 2;
+        return ACL_SUCCESS;
+    };
+    Check(RuntimeStubSetOriginFunction("aclrtGetLogicDevIdByUserDevId", mapDevice) == ACL_SUCCESS, "map devices");
+    Sink sink;
+    npucompute::RuntimeConfig config;
+    config.sections = {"PipeUtilization", "Pipeline"};
+    npucompute::NpuComputeRuntime runtime;
+    Check(runtime.Initialize(config, sink) == 0, "initialize per-hit runtime");
+    aclpti::initialization::KernelLaunchInfo launch{nullptr, 4, nullptr, 7, 1, 0, "same\"kernel"};
+    auto first = Capture("csv-failure-PipeUtilization");
+    Check(runtime.SubmitKernel(launch, first) == ACLPTI_SUCCESS, "submit hit missing Pipeline");
+    auto second = Capture("csv-failure-PipeUtilization");
+    second->replayData.at(7).deviceId = 2;
+    auto& pipeline = second->pipelineData[8];
+    pipeline.deviceId = 2;
+    pipeline.format = aclptiBiuFormat::Chip6;
+    pipeline.channels[{}].push_back({{1, 2}, false});
+    launch.launchId = 10;
+    launch.kernelId = 2;
+    launch.deviceId = 1;
+    launch.blockDim = 12;
+    Check(runtime.SubmitKernel(launch, second) == ACLPTI_SUCCESS, "submit complete hit");
+    launch.kernelId = 3;
+    launch.deviceId = 9;
+    Check(runtime.SubmitKernel(launch, nullptr) == ACLPTI_ERROR_INVALID_PARAMETER, "reject null snapshot");
+    launchThread = false;
+    runtime.Stop();
+    Check(runtime.ShutdownAfterPtiDrain() == npucompute::kInitializeFailed, "accumulated report failure");
+    Check(::unsetenv("ASCEND_RT_VISIBLE_DEVICES") == 0, "clear visible devices");
+    Check(runtime.RowCount() == 2 && runtime.ReplayCount() == 3, "accumulated rows and replays");
+    Check(runtime.ErrorCount() == 1, "count only failed hit");
+    CheckHitSummary(sink, 1);
+    CheckHitSummary(sink, 2);
+    Check(sink.committed.count("kernel-2/PipeUtilization.csv") == 1, "per-hit PMU artifact");
+    CheckOccupancy(sink, "kernel-2/AiCoreOccupancy.json", 0);
+    const std::string staging = "/.biu-staging/process-uds/";
+    Check(
+        sink.files.at("kernel-1" + staging + "manifest.json").find("\"failed\"") != std::string::npos,
+        "failed hit Pipeline manifest");
+    Check(
+        sink.files.at("kernel-2" + staging + "manifest.json").find("\"complete\"") != std::string::npos,
+        "successful hit Pipeline manifest");
+    Check(
+        sink.committed.count("kernel-2" + staging + "result-0-device-2-replay-8.bin") == 1,
+        "Pipeline fragment sequence starts at zero for each hit");
+    const auto& hardware = sink.files.at("HardwareInfo.jsonl");
+    Check(
+        hardware.find("\"Device Id\":0") != std::string::npos &&
+            hardware.find("\"Device Id\":2") != std::string::npos &&
+            hardware.find("\"Device Id\":9") == std::string::npos,
+        "only active devices have HardwareInfo");
+    for (const auto& name : sink.committed) {
+        Check(
+            name == "HardwareInfo.jsonl" || name.rfind("kernel-1/", 0) == 0 || name.rfind("kernel-2/", 0) == 0,
+            "only submitted hits own artifacts");
+    }
+}
 } // namespace
 extern "C" aclError aclrtGetDeviceCount(std::uint32_t* count)
 {
@@ -197,14 +283,25 @@ extern "C" aclError aclrtGetDevice(int32_t* device)
 extern "C" const char* aclrtGetSocName() { return "Ascend950PR_9599"; }
 extern "C" int halGetDeviceInfo(std::uint32_t, std::int32_t, std::int32_t, std::int64_t* value)
 {
+    Check(!perHitReports || launchThread, "device clock queried outside launch thread");
     *value = invalidFrequency ? 0 : 1000000;
     return 0;
+}
+extern "C" aclError aclrtStreamGetId(aclrtStream, int32_t* id)
+{
+    Check(launchThread, "stream ID queried outside launch thread");
+    *id = 17;
+    return ACL_SUCCESS;
 }
 int main(int argc, char** argv)
 {
     try {
         Check(argc == 2, "missing scenario");
         const std::string mode = argv[1];
+        if (mode == "success") {
+            CheckPerHitReports();
+            perHitReports = false;
+        }
         invalidFrequency = mode == "invalid-frequency";
         Sink sink;
         sink.failure = mode;

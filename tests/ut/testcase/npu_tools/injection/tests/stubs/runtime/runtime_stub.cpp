@@ -26,7 +26,7 @@
 
 namespace {
 
-constexpr std::size_t kRuntimeApiCount = 41;
+constexpr std::size_t kRuntimeApiCount = 44;
 constexpr std::size_t kSocNameCapacity = 64;
 constexpr char kDefaultSocName[] = "Ascend950PR_9599";
 
@@ -196,10 +196,21 @@ aclError RealAclrtResetDevice(std::int32_t deviceId)
 }
 
 aclError RealAclrtSynchronizeDevice() { return ACL_SUCCESS; }
+aclError RealAclrtSynchronizeDeviceWithTimeout(std::int32_t) { return ACL_SUCCESS; }
 
 aclError RealAclrtSynchronizeStream(aclrtStream) { return ACL_SUCCESS; }
 
 aclError RealAclrtSynchronizeStreamWithTimeout(aclrtStream, std::int32_t) { return ACL_SUCCESS; }
+
+aclError RealAclrtMemsetAsync(void* dst, std::size_t maxCount, std::int32_t value, std::size_t count, aclrtStream)
+{
+    return RealAclrtMemset(dst, maxCount, value, count);
+}
+
+aclError RealAclrtBinaryEnumerateFunctions(const aclrtBinHandle, aclrtFuncHandle* funcHandles, uint32_t numFunctions)
+{
+    return numFunctions != 0U && funcHandles == nullptr ? ACL_ERROR_INVALID_PARAM : ACL_SUCCESS;
+}
 
 aclError RealAclrtBinaryGetFunctionByEntry(aclrtBinHandle, uint64_t, aclrtFuncHandle* funcHandle)
 {
@@ -354,6 +365,11 @@ std::array<RuntimeEntry, kRuntimeApiCount> g_runtimeEntries = {{
     {"aclrtGetLogicDevIdByUserDevId", nullptr, nullptr},
     {"aclrtGetFunctionName", ToGenericFunction(&RealAclrtGetFunctionName),
      ToGenericFunction(&RealAclrtGetFunctionName)},
+    {"aclrtSynchronizeDeviceWithTimeout", ToGenericFunction(&RealAclrtSynchronizeDeviceWithTimeout),
+     ToGenericFunction(&RealAclrtSynchronizeDeviceWithTimeout)},
+    {"aclrtMemsetAsync", ToGenericFunction(&RealAclrtMemsetAsync), ToGenericFunction(&RealAclrtMemsetAsync)},
+    {"aclrtBinaryEnumerateFunctions", ToGenericFunction(&RealAclrtBinaryEnumerateFunctions),
+     ToGenericFunction(&RealAclrtBinaryEnumerateFunctions)},
 }};
 
 std::mutex g_runtimeMutex;
@@ -658,6 +674,13 @@ extern "C" aclError aclrtGetDevice(std::int32_t* deviceId)
     return CallCurrent<aclError (*)(std::int32_t*)>("aclrtGetDevice", deviceId);
 }
 
+extern "C" aclError aclrtGetPrimaryCtxState(std::int32_t deviceId, std::uint32_t* flags, std::int32_t* active)
+{
+    *flags = 0;
+    *active = g_currentDevice.load(std::memory_order_relaxed) == deviceId;
+    return ACL_SUCCESS;
+}
+
 extern "C" aclError aclrtGetDeviceInfo(uint32_t deviceId, aclrtDevAttr attr, int64_t* value)
 {
     return CallCurrent<aclError (*)(uint32_t, aclrtDevAttr, int64_t*)>("aclrtGetDeviceInfo", deviceId, attr, value);
@@ -673,8 +696,7 @@ extern "C" aclError aclrtResetDevice(std::int32_t deviceId)
     return result;
 }
 
-#ifdef ACL_RUNTIME_STUB_SHARED
-extern "C" aclError aclrtGetCurrentContext(aclrtContext* context)
+extern "C" __attribute__((weak)) aclError aclrtGetCurrentContext(aclrtContext* context)
 {
     if (context == nullptr) {
         return ACL_ERROR_INVALID_PARAM;
@@ -694,7 +716,27 @@ extern "C" aclError aclrtMemcpyAsync(
 {
     return CallCurrent<decltype(&RealAclrtMemcpyAsync)>("aclrtMemcpyAsync", dst, destMax, src, count, kind, stream);
 }
-#endif
+
+extern "C" aclError aclrtMemsetAsync(
+    void* dst, std::size_t maxCount, std::int32_t value, std::size_t count, aclrtStream stream)
+{
+    return CallCurrent<decltype(&RealAclrtMemsetAsync)>("aclrtMemsetAsync", dst, maxCount, value, count, stream);
+}
+
+extern "C" aclError aclrtRecordEvent(aclrtEvent event, aclrtStream stream)
+{
+    return CallCurrent<decltype(&RealAclrtRecordEvent)>("aclrtRecordEvent", event, stream);
+}
+
+extern "C" aclError aclrtStreamWaitEvent(aclrtStream stream, aclrtEvent event)
+{
+    return CallCurrent<decltype(&RealAclrtStreamWaitEvent)>("aclrtStreamWaitEvent", stream, event);
+}
+
+extern "C" aclError aclrtSynchronizeDeviceWithTimeout(std::int32_t timeout)
+{
+    return CallCurrent<decltype(&RealAclrtSynchronizeDeviceWithTimeout)>("aclrtSynchronizeDeviceWithTimeout", timeout);
+}
 
 extern "C" aclError aclrtCreateStream(aclrtStream* stream)
 {

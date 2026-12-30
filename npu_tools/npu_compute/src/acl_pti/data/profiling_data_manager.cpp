@@ -162,27 +162,52 @@ aclptiResult ProfilingDataManager::SetSimtWarpData(aclptiSimtWarpData data)
 aclptiResult ProfilingDataManager::Shutdown() { return ShutdownImpl(false); }
 aclptiResult ProfilingDataManager::ForceShutdown() { return ShutdownImpl(true); }
 
-aclptiResult ProfilingDataManager::PublishFinalResult()
+aclptiResult ProfilingDataManager::PublishKernelResult()
+{
+    std::lock_guard<std::mutex> shutdownLock(shutdownMutex_);
+    return PublishResult(false);
+}
+
+aclptiResult ProfilingDataManager::PublishResult(bool stopWorker)
 {
     aclptiResult callbackStatus = ACLPTI_SUCCESS;
     aclptiResult publicationStatus = ACLPTI_SUCCESS;
     try {
-        auto processedResult = processor_.StopAndTakeResult();
+        std::optional<aclptiProfilingDataResult> processedResult;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!stopWorker) {
+                if (state_ != ManagerState::Running) {
+                    return ACLPTI_ERROR_NOT_INITIALIZED;
+                }
+                const auto status = processor_.CloseReplay(false);
+                if (status != ACLPTI_SUCCESS) {
+                    return status;
+                }
+            }
+
+            auto sourceCounterData = std::exchange(sourceCounterData_, std::nullopt);
+            auto rooflineData = std::exchange(rooflineData_, std::nullopt);
+            auto overheadData = std::exchange(overheadData_, std::nullopt);
+            auto simtWarpData = std::move(simtWarpData_);
+            processedResult = stopWorker ? processor_.StopAndTakeResult() : processor_.TakeResult();
+            if (!processedResult && (sourceCounterData || rooflineData || overheadData || simtWarpData)) {
+                processedResult.emplace();
+            }
+            if (processedResult) {
+                processedResult->sourceCounterData = std::move(sourceCounterData);
+                processedResult->rooflineData = std::move(rooflineData);
+                processedResult->overheadData = std::move(overheadData);
+                processedResult->simtWarpData = std::move(simtWarpData);
+            }
+        }
 #if defined(NPU_COMPUTE_ENABLE_TEST_CONTROLS)
         const char* failure = std::getenv("NPU_COMPUTE_TEST_RESULT_OOM");
         if (failure != nullptr && failure[0] != '\0') {
             throw std::bad_alloc();
         }
 #endif
-        if (!processedResult && (sourceCounterData_ || rooflineData_ || overheadData_ || simtWarpData_)) {
-            processedResult.emplace();
-        }
-        // Publish after the worker exits: the consumer owns a stable snapshot, not live state.
         if (processedResult) {
-            processedResult->sourceCounterData = std::move(sourceCounterData_);
-            processedResult->overheadData = std::move(overheadData_);
-            processedResult->rooflineData = std::move(rooflineData_);
-            processedResult->simtWarpData = std::move(simtWarpData_);
             if (borrowedCallback_ != nullptr) {
                 borrowedCallback_(*processedResult);
             } else {
@@ -196,7 +221,7 @@ aclptiResult ProfilingDataManager::PublishFinalResult()
         callbackStatus = ACLPTI_ERROR_CALLBACK;
     }
     ASCTOOL_DEBUG("[aclpti-data] result callback status=%d", static_cast<int>(callbackStatus));
-    return publicationStatus;
+    return stopWorker || publicationStatus != ACLPTI_SUCCESS ? publicationStatus : callbackStatus;
 }
 
 aclptiResult ProfilingDataManager::ShutdownImpl(bool force)
@@ -215,7 +240,7 @@ aclptiResult ProfilingDataManager::ShutdownImpl(bool force)
         state_ = ManagerState::Stopping;
     }
     // Stopping rejects callbacks before draining; the singleton itself remains alive.
-    const aclptiResult publicationStatus = PublishFinalResult();
+    const aclptiResult publicationStatus = PublishResult(true);
     aclptiDataModuleShutdownCallback shutdownCallback;
     void* userData;
     {

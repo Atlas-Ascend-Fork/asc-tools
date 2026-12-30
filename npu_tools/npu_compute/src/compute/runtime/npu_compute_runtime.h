@@ -23,6 +23,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -31,15 +32,17 @@
 namespace npucompute {
 
 class ArtifactSink;
-class DynamicHardwareDeviceApi;
 
 inline constexpr int kInitializeFailed = -1;
 
 class NpuComputeRuntime {
 public:
     ~NpuComputeRuntime();
-    int Initialize(const RuntimeConfig& config, ArtifactSink& sink, aclptiCallbackFunc sessionCallback);
+    int Initialize(const RuntimeConfig& config, ArtifactSink& sink, aclptiCallbackFunc sessionCallback = nullptr);
     aclptiResult Submit(std::shared_ptr<const aclptiProfilingDataResult> snapshot);
+    aclptiResult SubmitKernel(
+        const aclpti::initialization::KernelLaunchInfo& launch,
+        std::shared_ptr<const aclptiProfilingDataResult> snapshot);
     void ObserveRuntime(aclptiCallbackDomain domain, aclptiCallbackId cbid, const aclptiCallbackData* data) noexcept;
     void Rollback() noexcept;
     void Stop() noexcept;
@@ -55,47 +58,78 @@ public:
     }
 
 private:
+    struct DeviceEnvironment {
+        ReportConfig csv;
+        SummaryHardwareInfo hardware;
+        double syscntFrequencyHz = 0;
+        int32_t logicDeviceId = -1;
+    };
+
+    struct ReportTiming {
+        std::map<int32_t, double> occupancyFrequencies;
+        SummaryHardwareInfo warpHardware;
+        double warpSyscntFrequencyHz = 0;
+    };
+
+    struct PipelineStaging {
+        ~PipelineStaging();
+        boost::filesystem::path root;
+        boost::filesystem::path directory;
+        std::vector<PipeTraceFragmentInfo> fragments;
+        uint64_t sequence = 0;
+    };
+
     bool ConfigureReports(const RuntimeConfig& config);
-    bool PreparePipelineStaging();
-    int StartReportCollection();
+    bool PreparePipelineStaging(PipelineStaging& staging);
+    int StartReportCollection(bool legacyCallbacks);
     void DrainPmuConsumer();
     int InitializeHardwareCallbacks(aclptiCallbackFunc sessionCallback);
     void DisableHardwareCallbacks() noexcept;
     void CaptureReportEnvironment();
-    aclptiResult ProcessPmuData(std::shared_ptr<const aclptiProfilingDataResult> result);
+    DeviceEnvironment CaptureDeviceEnvironment(int32_t deviceId) const;
+    void CaptureHardwareInfo(int32_t userDeviceId, int32_t reportDeviceId);
+    void PublishHardwareInfo();
+    aclptiResult ProcessPmuData(
+        const aclptiProfilingDataResult& result, const DeviceEnvironment& environment, KernelMetadata metadata,
+        const ReportTiming& timing);
     aclptiResult ProcessAdditionalReports(
-        const aclptiProfilingDataResult& result, const ReportConfig& config, const std::string& prefix,
-        aclptiResult firstStatus);
-    KernelMetadata CollectReportMetadata(int32_t deviceId);
+        const aclptiProfilingDataResult& result, const std::string& prefix, const ReportTiming& timing,
+        uint64_t sequence, aclptiResult firstStatus);
     void UpdateCollectionStats(const aclptiProfilingDataResult& result);
-    aclptiResult ProcessWarpReport(const aclptiProfilingDataResult& result, const std::string& prefix, bool required);
+    aclptiResult ProcessWarpReport(
+        const aclptiProfilingDataResult& result, const std::string& prefix, const ReportTiming& timing, bool required);
     aclptiResult ProcessPipelineReplay(
-        std::uint64_t replayId, const aclptiPipelineData& replay, const BiuClockConfig& clocks);
-    aclptiResult ProcessPipelineData(const aclptiProfilingDataResult& result, const ReportConfig& config);
-    aclptiResult PublishPipelineArtifacts();
-    // Called with mutex_ held after the PMU consumer has drained.
-    aclptiResult FinalizePipeline(aclptiResult status);
-    void ProcessOccupancy(const aclptiProfilingDataResult& result, const std::string& prefix) const;
+        std::uint64_t replayId, const aclptiPipelineData& replay, const BiuClockConfig& clocks,
+        PipelineStaging& staging);
+    aclptiResult ProcessPipelineData(
+        const aclptiProfilingDataResult& result, const DeviceEnvironment& environment, PipelineStaging& staging);
+    aclptiResult PublishPipelineArtifacts(const PipelineStaging& staging, const std::string& prefix);
+    aclptiResult FinalizePipeline(const PipelineStaging& staging, const std::string& prefix, aclptiResult status);
+    void ProcessOccupancy(
+        const aclptiProfilingDataResult& result, const std::string& prefix, const ReportTiming& timing,
+        uint64_t sequence) const;
     aclptiResult ProcessInstructionReports(
         const aclptiProfilingDataResult& result, const std::string& prefix, bool collectSource);
 
     std::mutex mutex_;
+    std::mutex publication_mutex_;
     std::shared_ptr<PmuDataConsumer> pmu_consumer_;
     aclptiSubscribeHandle subscriber_ = nullptr;
     std::size_t enabled_hardware_callback_count_ = 0;
     std::int32_t csv_device_id_ = -1;
     KernelMetadata report_metadata_;
+    std::optional<DeviceEnvironment> legacy_environment_;
+    std::map<int32_t, DeviceEnvironment> device_environments_;
+    std::optional<HostInfo> hardware_host_;
+    std::string hardware_jsonl_;
+    uint64_t hardware_record_count_ = 0;
     bool pm_sampling_enabled_ = false;
     std::uint64_t pm_sampling_completed_ = 0;
     std::uint64_t pm_sampling_failures_ = 0;
     bool pipeline_enabled_ = false;
-    bool pipeline_finalized_ = false;
-    uint64_t pipeline_result_sequence_ = 0;
     SectionConfig section_config_;
     ReportConfig csv_config_;
-    boost::filesystem::path pipeline_process_directory_;
-    boost::filesystem::path pipeline_temporary_root_;
-    std::vector<PipeTraceFragmentInfo> pipeline_fragments_;
+    std::optional<PipelineStaging> legacy_pipeline_;
     HardwareInfoCollector hardware_info_collector_{false};
     KernelMetadataCollector kernel_metadata_collector_;
     ArtifactSink* artifact_sink_ = nullptr;

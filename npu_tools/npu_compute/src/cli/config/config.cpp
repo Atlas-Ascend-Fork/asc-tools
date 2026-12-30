@@ -13,8 +13,11 @@
 
 #include <algorithm>
 #include <array>
+#include <boost/charconv.hpp>
 #include <cctype>
 #include <cstdio>
+#include <limits>
+#include <regex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -23,6 +26,8 @@ namespace npucompute::cli {
 namespace {
 
 constexpr auto& kSupportedSections = npucompute::kSupportedSections;
+constexpr std::size_t kMaxKernelNameBytes = 4095;
+constexpr std::string_view kRegexPrefix = "regex:";
 
 void AddError(const std::string& message, std::vector<std::string>* errors) { errors->push_back(message); }
 
@@ -85,7 +90,7 @@ void ValidateImportOptions(const CliConfig& config, std::vector<std::string>* er
         return;
     }
     if (config.list_sets || config.list_sections || config.replay_mode_specified || config.cache_control_specified ||
-        !config.sections.empty() || !config.program.empty()) {
+        config.kernel_launch_filter_specified || !config.sections.empty() || !config.program.empty()) {
         AddError(
             "Use --import <report-file> alone or with --export <directory> as the only additional option.", errors);
     }
@@ -98,7 +103,7 @@ void ValidateListingOptions(const CliConfig& config, std::vector<std::string>* e
         return;
     }
     if (config.no_pack || config.replay_mode_specified || config.cache_control_specified || config.export_path ||
-        !config.sections.empty() || !config.program.empty()) {
+        config.kernel_launch_filter_specified || !config.sections.empty() || !config.program.empty()) {
         const char* option = config.list_sets ? "--list-sets" : "--list-sections";
         AddError(std::string("Use ") + option + " by itself, without a target program or other options.", errors);
     }
@@ -109,6 +114,10 @@ void ValidateReplayOptions(const CliConfig& config, std::vector<std::string>* er
     if (config.replay_mode == ReplayMode::Application) {
         if (config.sections != std::vector<std::string>{"Communication"}) {
             AddError("application replay requires exactly --section Communication.", errors);
+        }
+        if (config.kernel_launch_filter_specified) {
+            AddError(
+                "--launch-skip, --launch-count and --kernel-name are supported only in kernel replay mode.", errors);
         }
     } else if (std::find(config.sections.begin(), config.sections.end(), "Communication") != config.sections.end()) {
         AddError("Communication requires --replay-mode application.", errors);
@@ -281,6 +290,76 @@ void RegisterCacheOption(OptionRegistryBuilder& builder)
     builder.Add(std::move(cache));
 }
 
+void RegisterKernelLaunchOptions(OptionRegistryBuilder& builder)
+{
+    const auto filter_option = [](const char* name, char alias, const char* value_name, const char* help) {
+        OptionSpec option;
+        option.long_name = name;
+        option.short_name = alias;
+        option.arity = OptionArity::RequiredValue;
+        option.repeat = RepeatPolicy::Once;
+        option.value_name = value_name;
+        option.missing_message = option.long_name + " requires a value.";
+        option.on_seen = [](CliConfig& config) { config.kernel_launch_filter_specified = true; };
+        option.help = help;
+        return option;
+    };
+    const auto add_number = [&builder, &filter_option](
+                                const char* name, char alias, const char* value_name, uint64_t minimum,
+                                uint64_t CliConfig::*field, const char* help) {
+        auto option = filter_option(name, alias, value_name, help);
+        option.apply = [name, minimum, field](
+                           const std::string& value, CliConfig& config, std::vector<std::string>& errors) {
+            constexpr auto maximum = std::numeric_limits<uint16_t>::max();
+            uint64_t number = 0;
+            const auto end = value.data() + value.size();
+            const auto parsed = boost::charconv::from_chars(value.data(), end, number);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || number < minimum || number > maximum) {
+                errors.push_back(
+                    std::string(name) + " requires a decimal integer from " + std::to_string(minimum) + " to " +
+                    std::to_string(maximum) + ".");
+                return;
+            }
+            config.*field = number;
+        };
+        builder.Add(std::move(option));
+    };
+    add_number(
+        "--launch-skip", 's', "N", 0, &CliConfig::launch_skip,
+        "Skip the first N name-matched application kernel launches (0 to 65535).\n"
+        "Default: 0. Kernel mode only.");
+    add_number(
+        "--launch-count", 'c', "M", 1, &CliConfig::launch_count,
+        "Collect up to M name-matched application kernel launches after the skip (1 to 65535).\n"
+        "Default: through the end of the program. Kernel mode only.");
+
+    auto name = filter_option(
+        "--kernel-name", 'k', "NAME",
+        "Match the full, case-sensitive kernel registration name,\n"
+        "or use regex:<pattern> for a full ECMAScript match.\n"
+        "Default: all names. Kernel mode only.");
+    name.apply = [](const std::string& value, CliConfig& config, std::vector<std::string>& errors) {
+        if (value.empty() || value.size() > kMaxKernelNameBytes) {
+            errors.push_back("--kernel-name requires a value of 1 to 4095 bytes.");
+            return;
+        }
+        if (value.compare(0, kRegexPrefix.size(), kRegexPrefix) == 0) {
+            if (value.size() == kRegexPrefix.size()) {
+                errors.push_back("--kernel-name requires a pattern after regex:.");
+                return;
+            }
+            try {
+                const std::regex pattern(value.begin() + kRegexPrefix.size(), value.end());
+            } catch (const std::regex_error&) {
+                errors.push_back("--kernel-name requires a valid ECMAScript regular expression after regex:.");
+                return;
+            }
+        }
+        config.kernel_name = value;
+    };
+    builder.Add(std::move(name));
+}
+
 void RegisterPathOptions(OptionRegistryBuilder& builder)
 {
     auto add_path = [&builder](
@@ -326,6 +405,7 @@ OptionRegistry RegisterOptions()
     RegisterSetOptions(builder);
     RegisterReplayOptions(builder);
     RegisterCacheOption(builder);
+    RegisterKernelLaunchOptions(builder);
     RegisterPathOptions(builder);
     return builder.Build();
 }
@@ -404,7 +484,9 @@ void PrintUsage(FILE* stream, const char* program)
         "  %s [options] [--] <program> [program-arguments]\n"
         "\n",
         name);
-    for (const char* long_name : {"--section", "--set", "--replay-mode", "--cache-control", "--no-pack", "--export"}) {
+    for (const char* long_name :
+         {"--section", "--set", "--replay-mode", "--cache-control", "--launch-skip", "--launch-count", "--kernel-name",
+          "--no-pack", "--export"}) {
         std::fputs(FormatOptionHelp(option(long_name)).c_str(), stream);
         std::fputc('\n', stream);
     }

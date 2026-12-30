@@ -9,47 +9,24 @@
  */
 #include "npu_compute_log.h"
 #include "acl_pti/initialization.h"
+#include "npubit_companion_binaries.h"
 #include "replay_runtime.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <limits>
+#include <array>
+#include <cstring>
 #include <new>
 #include <string>
+#include <string_view>
 
 namespace aclpti::profiling {
 namespace {
 constexpr std::size_t kPmSamplingProbeBufferBytes = 32;
-constexpr int kDecimalBase = 10;
+constexpr std::size_t kFunctionNameCapacity = 4096;
+constexpr std::int32_t kReplayCleanupTimeoutMs = 1000;
 std::atomic<ReplayRuntime*> activeRuntime{nullptr};
 } // namespace
-
-std::int32_t ReplayRuntime::ReadSourceCounterSyncTimeoutMs()
-{
-    const char* configuredValue = std::getenv("NPU_COMPUTE_SOURCE_COUNTER_SYNC_TIMEOUT_MS");
-    if (configuredValue == nullptr) {
-        return kDefaultSourceCounterSyncTimeoutMs;
-    }
-    const std::string configured(configuredValue);
-    std::size_t parsedChars = 0;
-    std::int64_t timeoutMs = 0;
-    try {
-        timeoutMs = std::stoll(configured, &parsedChars, kDecimalBase);
-    } catch (...) {
-        parsedChars = 0;
-    }
-    if (parsedChars != configured.size() || timeoutMs <= 0 || timeoutMs > std::numeric_limits<std::int32_t>::max()) {
-        ASCTOOL_WARNING(
-            "[aclpti] invalid NPU_COMPUTE_SOURCE_COUNTER_SYNC_TIMEOUT_MS: valueLength=%zu parsedChars=%zu "
-            "parsedTimeoutMs=%lld expectedRangeMs=[1, %d]; using %d ms",
-            configured.size(), parsedChars, static_cast<long long>(timeoutMs), std::numeric_limits<std::int32_t>::max(),
-            kDefaultSourceCounterSyncTimeoutMs);
-        return kDefaultSourceCounterSyncTimeoutMs;
-    }
-    return static_cast<std::int32_t>(timeoutMs);
-}
 
 aclptiResult ReplayRuntime::Initialize(
     data::ProfilingDataManager::BorrowedResultCallback onData, MsprofRawDataCallback processorUploader)
@@ -67,7 +44,6 @@ aclptiResult ReplayRuntime::Initialize(
         return result;
     }
     initialized_ = true;
-    managedSession_ = processorUploader != nullptr;
     ASCTOOL_DEBUG("[aclpti] replay runtime initialized");
     return ACLPTI_SUCCESS;
 }
@@ -83,10 +59,46 @@ aclptiResult ReplayRuntime::SetConfig(const aclptiRangeProfilerSetConfigParams* 
         return status;
     }
     rangeProfiler_.SetCacheControl(params->cacheControl);
-    if (CollectSourceCounter()) {
-        sourceCounterSyncTimeoutMs_ = ReadSourceCounterSyncTimeoutMs();
-    }
+    configured_ = true;
     return ACLPTI_SUCCESS;
+}
+
+void ReplayRuntime::ConfigureKernelCollection(
+    const initialization::KernelCollectionConfig& config, initialization::KernelCollectedCallback onCollected)
+{
+    kernelCollection_ = config;
+    constexpr std::string_view regexPrefix = "regex:";
+    if (config.kernelName.compare(0, regexPrefix.size(), regexPrefix) == 0) {
+        kernelPattern_.emplace(config.kernelName.substr(regexPrefix.size()));
+    }
+    onCollected_ = onCollected;
+}
+
+bool ReplayRuntime::SelectKernel(initialization::KernelLaunchInfo& launch)
+{
+    std::lock_guard<std::mutex> lock(launchFilterMutex_);
+    launch.launchId = launchCount_.fetch_add(1, std::memory_order_relaxed) + 1;
+    std::array<char, kFunctionNameCapacity> name{};
+    if (aclrtGetFunctionName(launch.function, name.size(), name.data()) == ACL_SUCCESS) {
+        launch.name.assign(name.data(), strnlen(name.data(), name.size()));
+    } else if (!kernelCollection_.kernelName.empty()) {
+        ASCTOOL_WARNING(
+            "[aclpti] runtime kernel name unavailable for launch %llu",
+            static_cast<unsigned long long>(launch.launchId));
+        return false;
+    }
+    if (kernelPattern_ ? !std::regex_match(launch.name, *kernelPattern_) :
+                         !kernelCollection_.kernelName.empty() && launch.name != kernelCollection_.kernelName) {
+        return false;
+    }
+    const uint64_t matchedLaunchId = matchedLaunchCount_.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (matchedLaunchId <= kernelCollection_.launchSkip ||
+        (kernelCollection_.launchCount != 0 &&
+         matchedLaunchId - kernelCollection_.launchSkip > kernelCollection_.launchCount)) {
+        return false;
+    }
+    launch.kernelId = kernelCount_.fetch_add(1, std::memory_order_relaxed) + 1;
+    return true;
 }
 
 aclptiResult ReplayRuntime::RegisterBinary(
@@ -125,6 +137,15 @@ aclptiResult ReplayRuntime::RegisterBinaryFunction(aclrtBinHandle binary, std::u
     return HandleBinaryResult(binaryRegistry_.RegisterBinaryFunction(binary, entry, function));
 }
 
+aclptiResult ReplayRuntime::RegisterEnumeratedFunctions(
+    aclrtBinHandle binary, const aclrtFuncHandle* functions, std::uint32_t count)
+{
+    if (!NeedsBinaryRegistration()) {
+        return ACLPTI_SUCCESS;
+    }
+    return HandleBinaryResult(binaryRegistry_.RegisterEnumeratedFunctions(binary, functions, count));
+}
+
 aclptiResult ReplayRuntime::RegisterSymbolFunction(aclrtFuncHandle function)
 {
     if (!NeedsBinaryRegistration()) {
@@ -151,104 +172,247 @@ aclptiResult ReplayRuntime::CompleteBinaryUnload(BinaryRegistry::UnloadContext& 
     return HandleProfilingResult(binaryRegistry_.CompleteBinaryUnload(context));
 }
 
-aclptiResult ReplayRuntime::MirrorMalloc(
-    void** devPtr, std::size_t size, aclrtMemMallocPolicy policy, aclrtApiId api, aclrtMallocConfig* cfg)
+ReplayRuntime::DeviceReplay& ReplayRuntime::GetDeviceReplay(std::int32_t deviceId)
 {
-    if (!ProfilingAvailable()) {
-        return ACLPTI_ERROR_PROFILING_FAILED;
+    std::lock_guard<std::mutex> lock(devicesMutex_);
+    try {
+        return devices_[deviceId];
+    } catch (const std::bad_alloc&) {
+        deviceTrackingFailed_ = true;
+        throw;
     }
-    return HandleProfilingResult(replayMemory_.MirrorMalloc(devPtr, size, policy, api, cfg));
 }
 
-aclptiResult ReplayRuntime::MirrorFree(void* devPtr) { return HandleProfilingResult(replayMemory_.MirrorFree(devPtr)); }
-
-aclptiResult ReplayRuntime::MirrorMemcpy(
-    void* destination, std::size_t destinationSize, const void* source, std::size_t count, aclrtMemcpyKind kind)
+ReplayRuntime::DeviceReplay* ReplayRuntime::CurrentDeviceReplay(aclrtContext& context, std::int32_t& deviceId)
 {
-    if (count == 0 || (kind != ACL_MEMCPY_DEVICE_TO_DEVICE && kind != ACL_MEMCPY_HOST_TO_DEVICE)) {
-        return ACLPTI_SUCCESS;
+    if (aclrtGetCurrentContext(&context) != ACL_SUCCESS || aclrtGetDevice(&deviceId) != ACL_SUCCESS) {
+        return nullptr;
     }
-    if (!ProfilingAvailable()) {
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    }
-    return HandleProfilingResult(replayMemory_.MirrorMemcpy(destination, destinationSize, source, count, kind));
+    return &GetDeviceReplay(deviceId);
 }
 
-aclptiResult ReplayRuntime::MirrorMemset(void* devPtr, std::size_t maxCount, std::int32_t value, std::size_t count)
+aclError ReplayRuntime::Submit(const std::function<aclError()>& operation)
 {
-    if (count == 0) {
-        return ACLPTI_SUCCESS;
-    }
-    if (!ProfilingAvailable()) {
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    }
-    return HandleProfilingResult(replayMemory_.MirrorMemset(devPtr, maxCount, value, count));
-}
-
-aclptiResult ReplayRuntime::ReplayKernel(
-    aclrtFuncHandle originalFunction, const ReplayLaunchFunction& launchFunction, aclrtStream stream)
-{
-    if (!ProfilingAvailable()) {
-        constexpr char message[] =
-            "Profiling has stopped. Only one kernel launch is supported per kernel replay session. "
-            "Profile each kernel launch separately.";
-        ASCTOOL_ERROR(
-            "[aclpti] npu-compute: %s code=%u", message,
-            static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_PROFILING_FAILED)));
-        if (std::fprintf(stderr, "[ERROR] npu-compute: %s\n", message) < 0) {
-            ASCTOOL_WARNING("[aclpti] Failed to write the kernel replay diagnostic to stderr.");
+    std::shared_lock<std::shared_timed_mutex> access;
+    try {
+        aclrtContext context = nullptr;
+        std::int32_t deviceId = -1;
+        if (auto* device = CurrentDeviceReplay(context, deviceId)) {
+            access = std::shared_lock<std::shared_timed_mutex>(device->submissions);
+            std::lock_guard<std::mutex> lock(device->contextsMutex);
+            device->contexts.try_emplace(context);
         }
-        return ACLPTI_ERROR_PROFILING_FAILED;
+    } catch (const std::bad_alloc&) {
+        (void)StopStandaloneProfiling();
     }
-    const aclptiResult status = rangeProfiler_.ReplayKernel(
-        replayMemory_, binaryRegistry_, originalFunction, launchFunction, stream,
+    return operation();
+}
+
+aclError ReplayRuntime::Allocate(void** address, std::size_t size, const std::function<aclError(void**)>& allocate)
+{
+    aclrtContext context = nullptr;
+    std::int32_t deviceId = -1;
+    DeviceReplay* device = nullptr;
+    try {
+        device = CurrentDeviceReplay(context, deviceId);
+    } catch (const std::bad_alloc&) {
+        const auto status = allocate(address);
+        ASCTOOL_WARNING("[aclpti] replay device metadata allocation failed device=%d", deviceId);
+        (void)StopStandaloneProfiling();
+        return status;
+    }
+    if (device == nullptr) {
+        return allocate(address);
+    }
+    aclError status;
+    {
+        std::shared_lock<std::shared_timed_mutex> access(device->submissions);
+        std::lock_guard<std::mutex> allocations(device->contextsMutex);
+        status = allocate(address);
+        if (status != ACL_SUCCESS || *address == nullptr) {
+            return status;
+        }
+        try {
+            auto& memory = device->contexts[context];
+            {
+                std::lock_guard<std::mutex> owners(allocationOwnersMutex_);
+                allocationOwners_.insert_or_assign(*address, std::make_pair(device, context));
+            }
+            memory.Track(*address, size, allocate);
+            return status;
+        } catch (const std::bad_alloc&) {
+            device->allocationTrackingFailed = true;
+        }
+    }
+    ASCTOOL_WARNING("[aclpti] snapshot metadata allocation failed address=%p size=%zu", *address, size);
+    (void)StopStandaloneProfiling();
+    return status;
+}
+
+aclError ReplayRuntime::Free(void* address, aclrtFreeFunc release)
+{
+    std::pair<DeviceReplay*, aclrtContext> owner{};
+    {
+        std::lock_guard<std::mutex> owners(allocationOwnersMutex_);
+        const auto entry = allocationOwners_.find(address);
+        if (entry != allocationOwners_.end()) {
+            owner = entry->second;
+        }
+    }
+    if (owner.first == nullptr) {
+        return Submit([&] { return release(address); });
+    }
+    auto& device = *owner.first;
+    std::shared_lock<std::shared_timed_mutex> access(device.submissions);
+    std::lock_guard<std::mutex> allocations(device.contextsMutex);
+    const auto status = release(address);
+    if (status == ACL_SUCCESS) {
+        const auto memory = device.contexts.find(owner.second);
+        if (memory != device.contexts.end()) {
+            memory->second.Release(address);
+        }
+        std::lock_guard<std::mutex> owners(allocationOwnersMutex_);
+        const auto entry = allocationOwners_.find(address);
+        if (entry != allocationOwners_.end() && entry->second == owner) {
+            allocationOwners_.erase(entry);
+        }
+    }
+    return status;
+}
+
+aclError ReplayRuntime::ResetDevice(std::int32_t deviceId, const std::function<aclError()>& reset)
+{
+    auto& device = GetDeviceReplay(deviceId);
+    std::unique_lock<std::shared_timed_mutex> access(device.submissions);
+    const aclError status = reset();
+    std::uint32_t flags = 0;
+    std::int32_t active = 0;
+    if (status == ACL_SUCCESS && aclrtGetPrimaryCtxState(deviceId, &flags, &active) == ACL_SUCCESS && active == 0) {
+        std::lock_guard<std::mutex> owners(allocationOwnersMutex_);
+        for (auto entry = allocationOwners_.begin(); entry != allocationOwners_.end();) {
+            entry = entry->second.first == &device ? allocationOwners_.erase(entry) : std::next(entry);
+        }
+        device.contexts.clear();
+        device.replayAvailable = true;
+        device.allocationTrackingFailed = false;
+    }
+    return status;
+}
+
+aclError ReplayRuntime::Launch(initialization::KernelLaunchInfo launch, const ReplayLaunchFunction& launchFunction)
+{
+    const auto forward = [&] { return launchFunction(launch.function, false); };
+    if (!configured_ || !ProfilingAvailable() || (onCollected_ != nullptr && !SelectKernel(launch))) {
+        return Submit(forward);
+    }
+    std::unique_lock<std::mutex> profiling(replayMutex_, std::defer_lock);
+    if (onCollected_ != nullptr) {
+        profiling.lock();
+    } else if (!profiling.try_lock() || !ProfilingAvailable()) {
+        return Submit(forward);
+    }
+    aclrtContext context = nullptr;
+    auto* device = deviceTrackingFailed_ ? nullptr : CurrentDeviceReplay(context, launch.deviceId);
+    if (device != nullptr) {
+        std::unique_lock<std::shared_timed_mutex> access(device->submissions, std::defer_lock);
+        access.lock();
+        const auto synchronizeDevice = reinterpret_cast<aclrtSynchronizeDeviceFunc>(
+            acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtSynchronizeDevice));
+        if (device->replayAvailable && !deviceTrackingFailed_ && !device->allocationTrackingFailed) {
+            auto& memory = device->contexts[context];
+            if (device->contexts.size() == 1 && synchronizeDevice != nullptr && synchronizeDevice() == ACL_SUCCESS &&
+                memory.CaptureBefore() == ACLPTI_SUCCESS) {
+                aclptiResult status = ACLPTI_SUCCESS;
+                const aclError business = RunIsolated(memory, launch.function, launchFunction, launch.stream, status);
+                if (onCollected_ != nullptr) {
+                    if (status == ACLPTI_ERROR_RESULT_UNRELIABLE && business != ACL_SUCCESS) {
+                        device->replayAvailable = false;
+                        binaryRegistry_.RetainActiveCompanions(launch.function);
+                        std::lock_guard<std::mutex> lock(probeBufferMutex_);
+                        probeBuffers_.clear();
+                    } else {
+                        const auto probeStatus = ReleasePmSamplingProbeBuffers();
+                        if (status == ACLPTI_SUCCESS) {
+                            status = probeStatus;
+                        }
+                    }
+                    access.unlock();
+                    const auto publishStatus = rangeProfiler_.PublishKernelResult();
+                    onCollected_(launch, status == ACLPTI_SUCCESS ? publishStatus : status);
+                    return business;
+                }
+                const auto shutdownStatus = StopStandaloneProfiling();
+                if (business != ACL_SUCCESS) {
+                    return business;
+                }
+                if (status == ACLPTI_ERROR_RESULT_UNRELIABLE) {
+                    return ACL_ERROR_INTERNAL_ERROR;
+                }
+                return status == ACLPTI_SUCCESS && shutdownStatus == ACLPTI_SUCCESS ? ACL_SUCCESS :
+                                                                                      ACL_ERROR_PROFILING_FAILURE;
+            }
+        }
+    }
+    ASCTOOL_WARNING("[aclpti] kernel replay skipped: input snapshot unavailable stream=%p", launch.stream);
+    if (onCollected_ == nullptr) {
+        (void)StopStandaloneProfiling();
+        profiling.unlock();
+        return Submit(forward);
+    }
+    onCollected_(launch, ACLPTI_ERROR_PROFILING_FAILED);
+    profiling.unlock();
+    return Submit(forward);
+}
+
+aclError ReplayRuntime::RunIsolated(
+    ReplayMemory& memory, aclrtFuncHandle originalFunction, const ReplayLaunchFunction& launchFunction,
+    aclrtStream stream, aclptiResult& status)
+{
+    const auto synchronize =
+        reinterpret_cast<aclrtSynchronizeStreamFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtSynchronizeStream));
+    const aclError launchStatus = launchFunction(originalFunction, false);
+    if (launchStatus != ACL_SUCCESS) {
+        status = ACLPTI_ERROR_PROFILING_FAILED;
+        return launchStatus;
+    }
+    const aclError syncStatus = synchronize == nullptr ? ACL_ERROR_INTERNAL_ERROR : synchronize(stream);
+    if (syncStatus != ACL_SUCCESS) {
+        ASCTOOL_ERROR("[aclpti] original launch synchronization failed stream=%p status=%d", stream, syncStatus);
+        status = ACLPTI_ERROR_PROFILING_FAILED;
+        return syncStatus;
+    }
+    NpubitCompanionBinaries companions;
+    status = rangeProfiler_.ReplayKernel(
+        memory, binaryRegistry_, originalFunction, launchFunction, stream,
         [this](aclrtFuncHandle function, std::uint64_t& offset) { return ReadPmSamplingOffset(function, offset); },
-        [this](aclrtStream replayStream) { return SynchronizeSourceCounterStreamWithTimeout(replayStream); });
-    // RangeProfiler captured the symbolization context before the final stream
-    // synchronization. Release this binary's companions on the launch thread.
-    auto collectionStatus = status;
-    if (managedSession_ && status == ACLPTI_SUCCESS) {
-        collectionStatus = binaryRegistry_.ReleaseReplayedCompanions(originalFunction);
+        [synchronize](aclrtStream replayStream) {
+            return synchronize == nullptr ? ACL_ERROR_INTERNAL_ERROR : synchronize(replayStream);
+        },
+        true, onCollected_ != nullptr ? &companions : nullptr);
+    if (status == ACLPTI_ERROR_RESULT_UNRELIABLE ||
+        (status != ACLPTI_SUCCESS && (!memory.Empty() || !companions.Empty()))) {
+        const auto wait = reinterpret_cast<aclrtSynchronizeStreamWithTimeoutFunc>(
+            acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtSynchronizeStreamWithTimeout));
+        const aclError completion =
+            wait != nullptr ? wait(stream, kReplayCleanupTimeoutMs) : ACL_ERROR_FEATURE_UNSUPPORTED;
+        if (completion != ACL_SUCCESS) {
+            status = ACLPTI_ERROR_RESULT_UNRELIABLE;
+            return completion;
+        }
     }
-    // One original launch owns all rounds above and exactly one complete result publication.
-    const aclptiResult shutdownStatus = StopProfiling(collectionStatus);
-    ASCTOOL_DEBUG(
-        "[aclpti] replay runtime result original=%p replay_status=%d shutdown_status=%d", originalFunction,
-        static_cast<int>(status), static_cast<int>(shutdownStatus));
+    const auto unloaded = companions.Unload();
     if (status == ACLPTI_SUCCESS) {
-        return shutdownStatus;
+        status = unloaded;
     }
-    return status;
-}
-
-bool ReplayRuntime::IsSourceCounterStreamAbandoned(const void* stream) const
-{
-    std::lock_guard<std::mutex> lock(sourceCounterStreamMutex_);
-    return sourceCounterStreamAbandoned_ && abandonedSourceCounterStream_ == stream;
-}
-
-aclError ReplayRuntime::SynchronizeSourceCounterStreamWithTimeout(aclrtStream stream)
-{
-    const auto synchronize = reinterpret_cast<aclrtSynchronizeStreamWithTimeoutFunc>(
-        acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtSynchronizeStreamWithTimeout));
-    const aclError status =
-        synchronize != nullptr ? synchronize(stream, sourceCounterSyncTimeoutMs_) : ACL_ERROR_FEATURE_UNSUPPORTED;
-    std::lock_guard<std::mutex> lock(sourceCounterStreamMutex_);
-    if (status != ACL_SUCCESS) {
-        abandonedSourceCounterStream_ = stream;
-        sourceCounterStreamAbandoned_ = true;
-    } else if (abandonedSourceCounterStream_ == stream) {
-        abandonedSourceCounterStream_ = nullptr;
-        sourceCounterStreamAbandoned_ = false;
-    }
-    return status;
+    return ACL_SUCCESS;
 }
 
 bool ReplayRuntime::ProfilingAvailable() const { return profilingAvailable_.load(std::memory_order_acquire); }
 
 aclptiResult ReplayRuntime::HandleBinaryResult(aclptiResult status)
 {
-    if (CollectPipeline() || CollectPcSampling() || (CollectRoofline() && !CollectSourceCounter())) {
+    if (onCollected_ == nullptr &&
+        (CollectPipeline() || CollectPcSampling() || (CollectRoofline() && !CollectSourceCounter()))) {
         return HandleProfilingResult(status);
     }
     if (status != ACLPTI_SUCCESS) {
@@ -260,7 +424,7 @@ aclptiResult ReplayRuntime::HandleBinaryResult(aclptiResult status)
 aclptiResult ReplayRuntime::HandleProfilingResult(aclptiResult status)
 {
     if (status != ACLPTI_SUCCESS) {
-        (void)StopProfiling(status);
+        (void)StopStandaloneProfiling();
     }
     return status;
 }
@@ -353,8 +517,11 @@ aclptiResult ReplayRuntime::ReleasePmSamplingProbeBuffers()
     return result;
 }
 
-aclptiResult ReplayRuntime::StopProfiling(aclptiResult reason)
+aclptiResult ReplayRuntime::StopStandaloneProfiling()
 {
+    if (onCollected_ != nullptr) {
+        return ACLPTI_SUCCESS;
+    }
     bool expected = true;
     if (!profilingAvailable_.compare_exchange_strong(
             expected, false, std::memory_order_acq_rel, std::memory_order_acquire)) {
@@ -363,15 +530,12 @@ aclptiResult ReplayRuntime::StopProfiling(aclptiResult reason)
     try {
         const aclptiResult shutdownStatus = rangeProfiler_.Shutdown();
         const aclptiResult bufferStatus = ReleasePmSamplingProbeBuffers();
-        const auto result = shutdownStatus != ACLPTI_SUCCESS ? shutdownStatus : bufferStatus;
-        initialization::NoteKernelCompletion(reason == ACLPTI_SUCCESS ? result : reason);
-        return result;
+        return shutdownStatus != ACLPTI_SUCCESS ? shutdownStatus : bufferStatus;
     } catch (const std::bad_alloc&) {
         ASCTOOL_ERROR(
             "[aclpti] error operation=profiling_shutdown status=%d"
             " code=%u",
             ACLPTI_ERROR_OUT_OF_MEMORY, static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_OUT_OF_MEMORY)));
-        initialization::NoteKernelCompletion(ACLPTI_ERROR_OUT_OF_MEMORY);
         return ACLPTI_ERROR_OUT_OF_MEMORY;
     }
 }
@@ -379,7 +543,35 @@ aclptiResult ReplayRuntime::StopProfiling(aclptiResult reason)
 aclptiResult ReplayRuntime::ShutdownLocal()
 {
     profilingAvailable_.store(false, std::memory_order_release);
-    return rangeProfiler_.Shutdown();
+    ReleaseSnapshots();
+    const auto result = rangeProfiler_.Shutdown();
+    const auto released = binaryRegistry_.ReleaseAllCompanions();
+    return result == ACLPTI_SUCCESS ? released : result;
+}
+
+void ReplayRuntime::ReleaseSnapshots()
+{
+    aclrtContext previous = nullptr;
+    (void)aclrtGetCurrentContext(&previous);
+    aclrtContext current = previous;
+    for (auto& device : devices_) {
+        if (!device.second.replayAvailable) {
+            continue;
+        }
+        for (auto& [context, memory] : device.second.contexts) {
+            if (memory.Empty()) {
+                continue;
+            }
+            if (current != context && aclrtSetCurrentContext(context) != ACL_SUCCESS) {
+                continue;
+            }
+            current = context;
+            memory.ReleaseAll();
+        }
+    }
+    if (previous != nullptr && previous != current) {
+        (void)aclrtSetCurrentContext(previous);
+    }
 }
 
 ReplayRuntime& GetReplayRuntime()

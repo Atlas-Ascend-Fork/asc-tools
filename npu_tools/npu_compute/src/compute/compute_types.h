@@ -56,6 +56,9 @@ struct KernelMetadata {
     std::optional<KernelKind> kind;
     std::optional<uint64_t> mixBlockDim;
     SummaryHardwareInfo hardware;
+    std::optional<uint64_t> kernelId;
+    std::optional<uint64_t> launchId;
+    std::optional<int32_t> streamId;
 };
 
 } // namespace npucompute

@@ -14,6 +14,7 @@
 
 #include "injection/injection_hook.h"
 #include "common/npu_compute_log.h"
+#include "npubit_companion_binaries.h"
 #include "npubit_device.h"
 
 #include <algorithm>
@@ -64,7 +65,6 @@ struct WarpResources {
     void* bbMapHost = nullptr;
     std::size_t bbMapBytes = 0;
     void* bbMapDevice = nullptr;
-    aclrtBinHandle binary = nullptr;
     aclrtFuncHandle function = nullptr;
     std::unique_ptr<std::vector<char>> patchedObject = std::make_unique<std::vector<char>>();
 
@@ -164,7 +164,9 @@ bool ExtractInstrumentedObject(NpubitHandle handle, std::vector<char>& object, s
         NpubitGetObject(handle, NPUBIT_OBJECT_INSTRUMENTED, object.data(), object.size()), "NpubitGetObject", error);
 }
 
-bool LoadInstrumentedFunction(const SimtWarpBinarySource& source, WarpResources& resources, std::string& error)
+bool LoadInstrumentedFunction(
+    const SimtWarpBinarySource& source, WarpResources& resources, NpubitCompanionBinaries& companions,
+    std::string& error)
 {
     if (source.name.empty()) {
         error = "SimtWarpBinarySource.name is empty; this reference uses name-based lookup";
@@ -183,9 +185,9 @@ bool LoadInstrumentedFunction(const SimtWarpBinarySource& source, WarpResources&
     // Runtime 的 options 字段是非 const 指针；保留 source 不变，使用局部副本。
     auto copiedOptions = source.options;
     aclrtBinaryLoadOptions loadOptions{copiedOptions.data(), copiedOptions.size()};
-    auto* image = RetainNpubitCompanionImage(std::move(resources.patchedObject));
-    if (load(image->data(), image->size(), &loadOptions, &resources.binary) != ACL_SUCCESS ||
-        get(resources.binary, source.name.c_str(), &resources.function) != ACL_SUCCESS ||
+    aclrtBinHandle binary = nullptr;
+    if (companions.Load(load, std::move(resources.patchedObject), loadOptions, binary) != ACL_SUCCESS ||
+        binary == nullptr || get(binary, source.name.c_str(), &resources.function) != ACL_SUCCESS ||
         resources.function == nullptr) {
         error = "instrumented binary load or function lookup failed";
         return false;
@@ -456,7 +458,7 @@ ReplayStatus RunInstrumentedReplay(
 aclptiResult CollectNpubitSimtWarp(
     const SimtWarpBinarySource& source, const ReplayMemory& replayMemory, const ReplayLaunchFunction& launch,
     aclrtSynchronizeStreamFunc synchronize, aclrtStream stream, const SimtWarpCollectOptions& options,
-    SimtWarpData& output)
+    NpubitCompanionBinaries& companions, SimtWarpData& output)
 {
     output = {};
     if (!source.image || source.image->empty() || !launch || !synchronize || options.platform == UNDEFINED ||
@@ -469,7 +471,7 @@ aclptiResult CollectNpubitSimtWarp(
     auto resources = std::make_unique<WarpResources>();
     if (!PreparePass(*source.image, kVfAnchorPass, options, vfHandle, *vf, error) ||
         !PreparePass(*vf->patchedObject, kWarpPass, options, warpHandle, *resources, error) ||
-        !LoadInstrumentedFunction(source, *resources, error)) {
+        !LoadInstrumentedFunction(source, *resources, companions, error)) {
         output.errors.push_back(std::move(error));
         return output.status = ACLPTI_ERROR_PROFILING_FAILED;
     }

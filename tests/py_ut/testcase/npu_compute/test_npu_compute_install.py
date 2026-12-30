@@ -188,7 +188,7 @@ def test_installed_layout_runs_the_minimal_stub_chain(install_root, tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
-    initialization_message = "[libnpu-compute] subscriber initialized"
+    initialization_message = "[libnpu-compute] configured sections=PipeUtilization"
     assert initialization_message in result.stdout, result.stdout + result.stderr
     assert initialization_message not in result.stderr
     reports = list(stub_install_root.glob("*.npu-rep"))

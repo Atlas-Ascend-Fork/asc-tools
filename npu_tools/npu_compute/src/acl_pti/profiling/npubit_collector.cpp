@@ -12,6 +12,7 @@
 #include "injection/injection_hook.h"
 #include "kernel_instrumenter.h"
 #include "npu_compute_log.h"
+#include "npubit_companion_binaries.h"
 #include "npubit_device.h"
 #include <acl/acl_platform.h>
 #include <cmath>
@@ -113,13 +114,54 @@ bool ReadNpubitDevice(std::int32_t deviceId, NpubitDevice& device, std::string& 
     return true;
 }
 
-std::vector<char>* RetainNpubitCompanionImage(std::unique_ptr<std::vector<char>> image)
+NpubitCompanionBinaries::~NpubitCompanionBinaries()
 {
+    if (binaries_.empty()) {
+        return;
+    }
     static std::mutex mutex;
-    static std::vector<std::unique_ptr<std::vector<char>>> retained;
+    static std::list<Companion> retained;
     const std::lock_guard<std::mutex> lock(mutex);
-    // Transfer ownership before Runtime receives the ELF address.
-    return retained.emplace_back(std::move(image)).get();
+    retained.splice(retained.end(), binaries_);
+}
+
+aclError NpubitCompanionBinaries::Load(
+    aclrtBinaryLoadFromDataFunc load, std::unique_ptr<std::vector<char>> image, const aclrtBinaryLoadOptions& options,
+    aclrtBinHandle& binary)
+{
+    auto& companion = binaries_.emplace_back(Companion{std::move(image)});
+    const auto* loadOptions = options.options != nullptr && options.numOpt > 0 ? &options : nullptr;
+    const auto status = load(companion.image->data(), companion.image->size(), loadOptions, &companion.binary);
+    binary = companion.binary;
+    if (binary == nullptr) {
+        binaries_.pop_back();
+    }
+    return status;
+}
+
+aclptiResult NpubitCompanionBinaries::Unload()
+{
+    if (binaries_.empty()) {
+        return ACLPTI_SUCCESS;
+    }
+    const auto unload =
+        reinterpret_cast<aclrtBinaryUnLoadFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtBinaryUnLoad));
+    if (unload == nullptr) {
+        ASCTOOL_ERROR("[aclpti] original NPUBIT companion unload API is unavailable");
+        return ACLPTI_ERROR_PROFILING_FAILED;
+    }
+    aclptiResult result = ACLPTI_SUCCESS;
+    for (auto companion = binaries_.begin(); companion != binaries_.end();) {
+        const auto status = unload(companion->binary);
+        if (status == ACL_SUCCESS) {
+            companion = binaries_.erase(companion);
+        } else {
+            ASCTOOL_ERROR("[aclpti] NPUBIT companion unload failed: status=%d", status);
+            result = ACLPTI_ERROR_PROFILING_FAILED;
+            ++companion;
+        }
+    }
+    return result;
 }
 
 std::optional<double> RooflineVectorOperations(std::uint32_t bitWidth, std::uint64_t instructionCount)
@@ -169,7 +211,6 @@ struct NpubitReplay {
     void* trace = nullptr;
     std::size_t traceBytes = 0;
     std::unique_ptr<std::vector<char>> image = std::make_unique<std::vector<char>>();
-    aclrtBinHandle binary = nullptr;
     aclrtFuncHandle function = nullptr;
 
     // Indirect-jump basic-block map: host buffer owned by npubit (NpubitFree after upload),
@@ -304,7 +345,8 @@ bool ValidateTrace(const std::vector<std::uint8_t>& raw, std::string& error)
     return true;
 }
 
-bool LoadFunction(const BinarySource& source, NpubitReplay& replay, std::string& error)
+bool LoadFunction(
+    const BinarySource& source, NpubitReplay& replay, NpubitCompanionBinaries& companions, std::string& error)
 {
     if (source.name.empty()) {
         error = "original kernel name unavailable for npubit companion";
@@ -320,9 +362,9 @@ bool LoadFunction(const BinarySource& source, NpubitReplay& replay, std::string&
         error = "original binary load/get API is unavailable";
         return false;
     }
-    auto* image = RetainNpubitCompanionImage(std::move(replay.image));
-    if (load(image->data(), image->size(), &loadOptions, &replay.binary) != ACL_SUCCESS || replay.binary == nullptr ||
-        get(replay.binary, source.name.c_str(), &replay.function) != ACL_SUCCESS || replay.function == nullptr) {
+    aclrtBinHandle binary = nullptr;
+    if (companions.Load(load, std::move(replay.image), loadOptions, binary) != ACL_SUCCESS || binary == nullptr ||
+        get(binary, source.name.c_str(), &replay.function) != ACL_SUCCESS || replay.function == nullptr) {
         error = "cannot load/resolve npubit companion";
         return false;
     }
@@ -331,7 +373,7 @@ bool LoadFunction(const BinarySource& source, NpubitReplay& replay, std::string&
 
 bool PrepareNpubitReplay(
     NpubitInstrumentationType type, const NpubitDevice& device, const BinarySource& source, NpubitHandleOwner& owner,
-    NpubitReplay& replay, std::string& error)
+    NpubitReplay& replay, NpubitCompanionBinaries& companions, std::string& error)
 {
     if (!source.image || source.image->empty()) {
         error = "original ELF unavailable for npubit companion";
@@ -368,7 +410,7 @@ bool PrepareNpubitReplay(
                NpubitInstrument(handle, type, replay.trace, replay.traceBytes, args.c_str()), "NpubitInstrument",
                error) &&
            InitializeBasicBlockMap(handle, replay, error) && ExtractObject(handle, *replay.image, error) &&
-           LoadFunction(source, replay, error) && InitializeTrace(replay, error);
+           LoadFunction(source, replay, companions, error) && InitializeTrace(replay, error);
 }
 
 bool CopyTrace(const NpubitReplay& replay, std::vector<std::uint8_t>& raw, std::string& error)
@@ -742,12 +784,13 @@ bool ClassifyKernel(const std::vector<char>& elf, bool& hasSimd, bool& hasSimt)
 aclptiResult CollectPass(
     NpubitInstrumentationType type, const NpubitDevice& device, const BinarySource& source, const ReplayMemory& memory,
     const ReplayLaunchFunction& launch, aclrtSynchronizeStreamFunc synchronize, aclrtStream stream,
-    const std::function<aclptiResult()>& beforeReplay, NpubitOutput& analysis, std::string& error,
-    aclptiRooflineData* rooflineData = nullptr, std::map<std::uint64_t, NpubitDataType>* simtDtypeByAddr = nullptr)
+    const std::function<aclptiResult()>& beforeReplay, NpubitCompanionBinaries& companions, NpubitOutput& analysis,
+    std::string& error, aclptiRooflineData* rooflineData = nullptr,
+    std::map<std::uint64_t, NpubitDataType>* simtDtypeByAddr = nullptr)
 {
     NpubitHandleOwner owner;
     auto replay = std::make_unique<NpubitReplay>();
-    if (!PrepareNpubitReplay(type, device, source, owner, *replay, error)) {
+    if (!PrepareNpubitReplay(type, device, source, owner, *replay, companions, error)) {
         return ACLPTI_SUCCESS;
     }
     const auto restore = memory.Restore();
@@ -844,8 +887,8 @@ aclptiResult ReadOverheadTrace(
 } // namespace
 
 aclptiResult CollectNpubitOverhead(
-    const BinarySource& source, std::int32_t deviceId, const OverheadReplay& replay, aclptiOverheadData& data,
-    std::string& error)
+    const BinarySource& source, std::int32_t deviceId, const OverheadReplay& replay,
+    NpubitCompanionBinaries& companions, aclptiOverheadData& data, std::string& error)
 {
     data.records.clear();
     data.status = ACLPTI_ERROR_PROFILING_FAILED;
@@ -855,7 +898,7 @@ aclptiResult CollectNpubitOverhead(
     }
     NpubitHandleOwner owner;
     auto pass = std::make_unique<NpubitReplay>();
-    if (!PrepareNpubitReplay(NPUBIT_AICORE_OVERHEAD, device, source, owner, *pass, error)) {
+    if (!PrepareNpubitReplay(NPUBIT_AICORE_OVERHEAD, device, source, owner, *pass, companions, error)) {
         return ACLPTI_SUCCESS;
     }
     const auto result = replay(pass->function);
@@ -874,7 +917,7 @@ aclptiResult CollectNpubitOverhead(
 aclptiResult CollectNpubitRoofline(
     const BinarySource& source, const ReplayMemory& memory, const ReplayLaunchFunction& launch,
     aclrtSynchronizeStreamFunc synchronize, aclrtStream stream, std::int32_t deviceId,
-    const std::function<aclptiResult()>& beforeReplay, aclptiRooflineData& data)
+    const std::function<aclptiResult()>& beforeReplay, NpubitCompanionBinaries& companions, aclptiRooflineData& data)
 {
     data.status = ACLPTI_SUCCESS;
     NpubitDevice device;
@@ -921,7 +964,7 @@ aclptiResult CollectNpubitRoofline(
         std::string error;
         NpubitOutput analysis;
         const auto status = CollectPass(
-            type, device, source, memory, launch, synchronize, stream, beforeReplay, analysis, error, &data,
+            type, device, source, memory, launch, synchronize, stream, beforeReplay, companions, analysis, error, &data,
             &simtDtypeByAddr);
         if (!error.empty()) {
             data.errors.push_back("pass=" + std::to_string(static_cast<int>(type)) + ": " + error);

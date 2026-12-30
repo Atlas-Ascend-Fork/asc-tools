@@ -305,10 +305,10 @@ def assert_no_temporary_report_files(work_directory: Path):
     assert list(work_directory.glob(".*.npu-rep.tmp.*")) == []
 
 
-def assert_import_output_directory(path: Path, output_root: Path):
+def assert_import_output_directory(path: Path, output_root: Path, report: Path):
     assert path.is_absolute() and path.is_dir()
     assert path.parent == output_root.resolve()
-    assert re.fullmatch(r"npu-compute-import-[0-9]+-[0-9]+-[A-Za-z0-9]{6}", path.name)
+    assert path.name == f"npu_rep_{report.stem}"
 
 
 def assert_imported_fixture_files(output: Path):
@@ -345,7 +345,7 @@ def test_cli_recursively_packages_fixture_files(tmp_path):
     assert_no_collection_data_directories(work_directory)
     assert report.is_absolute() and report.is_file()
     assert report.parent == work_directory.resolve()
-    assert re.fullmatch(r"report_[0-9]+_[0-9a-f]{8}\.npu-rep", report.name)
+    assert re.fullmatch(r"report_[0-9]{14}_[0-9]{8}\.npu-rep", report.name)
     assert list(work_directory.glob("*.npu-rep")) == [report]
     assert_no_temporary_report_files(work_directory)
     top = decode_rep(report.read_bytes())
@@ -398,7 +398,7 @@ def test_cli_uses_explicit_report_file_and_existing_report_directory(tmp_path):
     report = extract_path(directory_result.stderr, "report")
     assert report.parent == report_directory
     assert report.is_file()
-    assert re.fullmatch(r"report_[0-9]+_[0-9a-f]{8}\.npu-rep", report.name)
+    assert re.fullmatch(r"report_[0-9]{14}_[0-9]{8}\.npu-rep", report.name)
     assert "npu-compute: data-directory=" not in directory_result.stderr
     assert_no_collection_data_directories(directory_work)
     assert_no_temporary_report_files(report_directory)
@@ -416,6 +416,7 @@ def test_cli_import_recursively_restores_report_files(tmp_path):
     environment = os.environ.copy()
     environment["TMPDIR"] = str(tmp_path / "missing-import-tmp")
     environment["ACL_API_INJECTION"] = "/npu-compute-import-must-not-load.so"
+    environment["TZ"] = "UTC-8"
     command = [str(CLI), "--import", str(report), "--export", str(output_root)]
     first_import = subprocess.run(
         command,
@@ -433,34 +434,29 @@ def test_cli_import_recursively_restores_report_files(tmp_path):
         capture_output=True,
         check=False,
     )
-
     assert first_import.returncode == 0, first_import.stderr
-    assert second_import.returncode == 0, second_import.stderr
+    assert second_import.returncode != 0
+    assert "already exists" in second_import.stderr
     first_output = extract_path(first_import.stderr, "unpacked")
-    second_output = extract_path(second_import.stderr, "unpacked")
-    assert first_output != second_output
-    for imported, output in (
-        (first_import, first_output),
-        (second_import, second_output),
-    ):
-        assert_import_output_directory(output, output_root)
-        assert "npu-compute: data-directory=" not in imported.stderr
-        assert "npu-compute: report=" not in imported.stderr
-        assert "[prof_api_stub]" not in imported.stderr
-        assert "[aclpti]" not in imported.stderr
-        assert_imported_fixture_files(output)
+    assert_import_output_directory(first_output, output_root, report)
+    assert "npu-compute: data-directory=" not in first_import.stderr
+    assert "npu-compute: report=" not in first_import.stderr
+    assert "[prof_api_stub]" not in first_import.stderr
+    assert "[aclpti]" not in first_import.stderr
+    assert_imported_fixture_files(first_output)
     assert keep.read_bytes() == b"keep"
     assert list(output_root.glob(".npu-compute-import-*")) == []
 
 
-def test_failed_app_does_not_publish_report(tmp_path):
+def test_failed_app_retains_valid_report(tmp_path):
     result, work_directory = run_fixture(tmp_path, exit_code=17)
 
     assert result.returncode == 17
     assert "npu-compute: data-directory=" not in result.stderr
     assert_no_collection_data_directories(work_directory)
-    assert "npu-compute: report=" not in result.stderr
-    assert list(work_directory.glob("*.npu-rep")) == []
+    report = extract_path(result.stderr, "report")
+    assert list(work_directory.glob("*.npu-rep")) == [report]
+    assert report.is_file()
     assert_no_temporary_report_files(work_directory)
     assert "APP exited with status 17" in result.stderr
 

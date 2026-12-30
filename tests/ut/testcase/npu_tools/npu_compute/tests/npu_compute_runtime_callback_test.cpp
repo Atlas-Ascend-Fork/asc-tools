@@ -52,7 +52,7 @@ namespace {
 constexpr char SECTIONS[] = "PipeUtilization,Memory";
 constexpr char HARDWARE_INFO_FILE[] = "HardwareInfo.jsonl";
 constexpr char DEVICE_COUNT_FILE[] = "device_count.calls";
-constexpr std::array<aclptiCallbackId, 9> HARDWARE_INFO_TRIGGER_CBIDS = {
+constexpr std::array<aclptiCallbackId, 10> HARDWARE_INFO_TRIGGER_CBIDS = {
     ACLPTI_RUNTIME_CBID_aclrtLaunchKernel,
     ACLPTI_RUNTIME_CBID_aclrtLaunchKernelWithHostArgs,
     ACLPTI_RUNTIME_CBID_aclrtLaunchSIMTKernelWithHostArgs,
@@ -60,6 +60,7 @@ constexpr std::array<aclptiCallbackId, 9> HARDWARE_INFO_TRIGGER_CBIDS = {
     ACLPTI_RUNTIME_CBID_aclrtLaunchSIMTKernelWithArgsArray,
     ACLPTI_RUNTIME_CBID_aclrtBinaryGetFunction,
     ACLPTI_RUNTIME_CBID_aclrtBinaryGetFunctionByEntry,
+    ACLPTI_RUNTIME_CBID_aclrtBinaryEnumerateFunctions,
     ACLPTI_RUNTIME_CBID_aclrtBinaryUnLoad,
     ACLPTI_RUNTIME_CBID_aclrtGetFuncBySymbol,
 };

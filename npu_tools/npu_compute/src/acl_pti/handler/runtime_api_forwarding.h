@@ -163,6 +163,18 @@ aclError ForwardAclrtBinaryGetFunction(
 }
 
 template <typename CallPolicy>
+aclError ForwardAclrtBinaryEnumerateFunctions(
+    const aclrtBinHandle binHandle, aclrtFuncHandle* funcHandles, std::uint32_t numFunctions)
+{
+    aclptiAclrtBinaryEnumerateFunctionsParams params{binHandle, funcHandles, numFunctions};
+    return InvokeRuntimeApi<CallPolicy, aclrtBinaryEnumerateFunctionsFunc>(
+        ACLPTI_RUNTIME_CBID_aclrtBinaryEnumerateFunctions, ACL_RT_API_aclrtBinaryEnumerateFunctions,
+        "aclrtBinaryEnumerateFunctions", params, [&params](aclrtBinaryEnumerateFunctionsFunc original) {
+            return original(params.binHandle, params.funcHandles, params.numFunctions);
+        });
+}
+
+template <typename CallPolicy>
 aclError ForwardAclrtMalloc(void** devPtr, std::size_t size, aclrtMemMallocPolicy policy)
 {
     aclptiAclrtMallocParams params{devPtr, size, policy};
@@ -317,6 +329,7 @@ RuntimeHandlerSet MakeForwardingHandlers()
     handlers.binaryLoadFromData = &ForwardAclrtBinaryLoadFromData<CallPolicy>;
     handlers.binaryLoadFromFile = &ForwardAclrtBinaryLoadFromFile<CallPolicy>;
     handlers.binaryGetFunction = &ForwardAclrtBinaryGetFunction<CallPolicy>;
+    handlers.binaryEnumerateFunctions = &ForwardAclrtBinaryEnumerateFunctions<CallPolicy>;
     handlers.malloc = &ForwardAclrtMalloc<CallPolicy>;
     handlers.mallocAlign32 = &ForwardAclrtMallocAlign32<CallPolicy>;
     handlers.mallocWithCfg = &ForwardAclrtMallocWithCfg<CallPolicy>;

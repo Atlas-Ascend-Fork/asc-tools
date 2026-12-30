@@ -24,6 +24,7 @@ struct RuntimeHandlerSet {
     aclrtBinaryLoadFromDataFunc binaryLoadFromData = nullptr;
     aclrtBinaryLoadFromFileFunc binaryLoadFromFile = nullptr;
     aclrtBinaryGetFunctionFunc binaryGetFunction = nullptr;
+    aclrtBinaryEnumerateFunctionsFunc binaryEnumerateFunctions = nullptr;
     aclrtMallocFunc malloc = nullptr;
     aclrtMallocAlign32Func mallocAlign32 = nullptr;
     aclrtMallocWithCfgFunc mallocWithCfg = nullptr;
@@ -40,6 +41,10 @@ struct RuntimeHandlerSet {
     aclrtGetFuncBySymbolFunc getFuncBySymbol = nullptr;
     aclrtBinaryUnLoadFunc binaryUnLoad = nullptr;
     aclrtResetDeviceForceFunc resetDeviceForce = nullptr;
+    aclrtMemcpyAsyncFunc memcpyAsync = nullptr;
+    aclrtMemsetAsyncFunc memsetAsync = nullptr;
+    aclrtRecordEventFunc recordEvent = nullptr;
+    aclrtStreamWaitEventFunc streamWaitEvent = nullptr;
 };
 
 RuntimeHandlerSet BuildKernelRuntimeHandlers();

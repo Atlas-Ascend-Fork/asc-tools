@@ -12,10 +12,8 @@
 
 #include <acl/acl_rt.h>
 #include <cstdint>
-#include <memory>
 #include <npubit.h>
 #include <string>
-#include <vector>
 
 namespace aclpti::profiling {
 
@@ -30,13 +28,6 @@ struct NpubitDevice {
 };
 
 bool ReadNpubitDevice(std::int32_t deviceId, NpubitDevice& device, std::string& error);
-
-// The runtime recycles freed device binary-pool chunks for subsequent aclrtBinaryLoadFromData
-// loads, but the AI core may keep executing stale cached contents of a recycled chunk. Loading a
-// different companion into a reused device slot corrupts execution (device exceptions or hangs),
-// so companion binaries are deliberately kept loaded until process exit: every replay round then
-// occupies a fresh device slot.
-std::vector<char>* RetainNpubitCompanionImage(std::unique_ptr<std::vector<char>> image);
 
 } // namespace aclpti::profiling
 

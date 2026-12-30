@@ -56,7 +56,6 @@ void RuntimeCallback(void*, aclptiCallbackDomain, aclptiCallbackId, const aclpti
         gShutdownAtExit = gShutdownCalls;
     }
 }
-std::size_t gGetDeviceCalls = 0;
 std::uint8_t* gKernelValue = nullptr;
 
 int RealMalloc(void** pointer, std::size_t size, aclrtMemMallocPolicy)
@@ -177,7 +176,6 @@ std::int32_t MsprofRegisterDataCallback(uint32_t, void* callback) { return callb
 
 extern "C" aclError aclrtGetDevice(std::int32_t* deviceId)
 {
-    ++gGetDeviceCalls;
     if (deviceId == nullptr) {
         return ACL_ERROR_INVALID_PARAM;
     }
@@ -269,7 +267,7 @@ TEST_P(NpuComputeRuntimeFailure, PreservesFailureAndStopsProfiling)
             ASSERT_TRUE(aclrtBinaryGetFunctionByEntry(binary, 42, &function) == ACL_SUCCESS);
             ASSERT_TRUE(gBinaryQueries == previousQueries + 2);
             ASSERT_TRUE(aclrtBinaryUnLoad(binary) == ACL_SUCCESS);
-            ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_ERROR_PROFILING_FAILURE);
+            ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_SUCCESS);
             ASSERT_TRUE(gLaunchCalls == 1 && gStartCalls == 0 && gShutdownCalls == 1);
             return;
         }
@@ -309,7 +307,7 @@ TEST_P(NpuComputeRuntimeFailure, PreservesFailureAndStopsProfiling)
         ASSERT_TRUE(gShutdownCalls == 1);
         ASSERT_TRUE(gStartCalls == 0);
         const auto launches = gLaunchCalls;
-        ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_ERROR_PROFILING_FAILURE);
+        ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_SUCCESS);
         ASSERT_TRUE(gLaunchCalls == launches + 1 && gStartCalls == 0 && gShutdownCalls == 1);
         ASSERT_TRUE(aclrtFree(pointer) == ACL_SUCCESS);
         return;
@@ -336,7 +334,6 @@ TEST_P(NpuComputeRuntimeFailure, PreservesFailureAndStopsProfiling)
     ASSERT_TRUE(*gKernelValue == initialValue);
     ASSERT_TRUE(gLaunchCalls == launchesBeforeStartFailure + 1);
     ASSERT_TRUE(gStartCalls == startsBeforeStartFailure + 1);
-    ASSERT_TRUE(gGetDeviceCalls == 1);
     ASSERT_TRUE(profilingLog.find("[aclpti] error operation=prof_start") != std::string::npos);
     ASSERT_TRUE(profilingLog.find("operation=runtime_call") != std::string::npos);
     ASSERT_TRUE(profilingLog.find("api=aclrtLaunchKernel") != std::string::npos);
@@ -350,10 +347,9 @@ TEST_P(NpuComputeRuntimeFailure, PreservesFailureAndStopsProfiling)
 
     const std::size_t launchesBeforeRetry = gLaunchCalls;
     const std::size_t startsBeforeRetry = gStartCalls;
-    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_ERROR_PROFILING_FAILURE);
+    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_SUCCESS);
     ASSERT_TRUE(gLaunchCalls == launchesBeforeRetry + 1);
     ASSERT_TRUE(gStartCalls == startsBeforeRetry);
-    ASSERT_TRUE(gGetDeviceCalls == 1);
     ASSERT_TRUE(*gKernelValue == initialValue + 1);
     gKernelValue = nullptr;
 

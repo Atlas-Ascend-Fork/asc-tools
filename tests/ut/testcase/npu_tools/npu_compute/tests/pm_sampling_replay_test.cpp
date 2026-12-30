@@ -136,10 +136,10 @@ int main()
         void* deviceAddress = &deviceOutput;
         if (shadowMemory) {
             shadowValue = kKernelOutput;
-            CHECK(
-                memory.MirrorMalloc(
-                    &deviceAddress, sizeof(deviceOutput), ACL_MEM_MALLOC_NORMAL_ONLY, ACL_RT_API_aclrtMalloc) ==
-                ACLPTI_SUCCESS);
+            memory.Track(deviceAddress, sizeof(deviceOutput), [](void** address) {
+                return Allocate(address, sizeof(deviceOutput), ACL_MEM_MALLOC_NORMAL_ONLY);
+            });
+            CHECK(memory.CaptureBefore() == ACLPTI_SUCCESS);
         }
         CHECK(unsetenv("NPU_COMPUTE_TEST_PM_MAP_FAILURE") == 0);
         if (mapFailure) {
@@ -216,7 +216,7 @@ int main()
             // when only PmSampling was selected and no replay was performed.
             CHECK(deviceOutput == kKernelOutput);
             if (shadowMemory) {
-                CHECK(memory.MirrorFree(deviceAddress) == ACLPTI_SUCCESS);
+                memory.Release(deviceAddress);
             }
         }
         CHECK(calls.front() == 'S');
@@ -230,7 +230,7 @@ int main()
             CHECK(warmups == 5);
             CHECK(calls == "SLSLSLSLSLSBLSE");
             CHECK(deviceOutput == kKernelOutput + 1);
-            CHECK(memory.MirrorFree(deviceAddress) == ACLPTI_SUCCESS);
+            memory.Release(deviceAddress);
         }
         if (scenario == 1) {
             CHECK(modes.front() == 0 && modes.size() > 1);

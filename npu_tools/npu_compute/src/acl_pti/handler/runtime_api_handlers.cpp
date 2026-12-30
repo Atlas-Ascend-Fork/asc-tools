@@ -33,9 +33,7 @@ struct RuntimeEntry<Api, aclError (*)(Args...)> {
             const auto original = reinterpret_cast<Function>(acltoolGetOriginalRuntimeApi(Api));
             return original == nullptr ? ACL_ERROR_INTERNAL_ERROR : original(args...);
         }
-        const auto result = handler(args...);
-        initialization::DeliverKernelCompletion();
-        return result;
+        return handler(args...);
     }
 };
 
@@ -79,6 +77,8 @@ bool RegisterRuntimeApiHandlers(RuntimeHandlerMode mode)
             acltoolRegisterAclrtBinaryLoadFromFileCallbacks, handlers.binaryLoadFromFile) &&
         RegisterRuntimeHandler<ACL_RT_API_aclrtBinaryGetFunction>(
             acltoolRegisterAclrtBinaryGetFunctionCallbacks, handlers.binaryGetFunction) &&
+        RegisterRuntimeHandler<ACL_RT_API_aclrtBinaryEnumerateFunctions>(
+            acltoolRegisterAclrtBinaryEnumerateFunctionsCallbacks, handlers.binaryEnumerateFunctions) &&
         RegisterRuntimeHandler<ACL_RT_API_aclrtMalloc>(acltoolRegisterAclrtMallocCallbacks, handlers.malloc) &&
         RegisterRuntimeHandler<ACL_RT_API_aclrtMallocAlign32>(
             acltoolRegisterAclrtMallocAlign32Callbacks, handlers.mallocAlign32) &&
@@ -106,9 +106,19 @@ bool RegisterRuntimeApiHandlers(RuntimeHandlerMode mode)
             acltoolRegisterAclrtBinaryUnLoadCallbacks, handlers.binaryUnLoad) &&
         RegisterRuntimeHandler<ACL_RT_API_aclrtResetDeviceForce>(
             acltoolRegisterAclrtResetDeviceForceCallbacks, handlers.resetDeviceForce);
-    if (registered && mode == RuntimeHandlerMode::Application) {
+    if (registered) {
         registered = RegisterRuntimeHandler<ACL_RT_API_aclrtLaunchKernelWithConfig>(
             acltoolRegisterAclrtLaunchKernelWithConfigCallbacks, handlers.launchKernelWithConfig);
+    }
+    if (registered && mode == RuntimeHandlerMode::Kernel) {
+        registered = RegisterRuntimeHandler<ACL_RT_API_aclrtMemcpyAsync>(
+                         acltoolRegisterAclrtMemcpyAsyncCallbacks, handlers.memcpyAsync) &&
+                     RegisterRuntimeHandler<ACL_RT_API_aclrtMemsetAsync>(
+                         acltoolRegisterAclrtMemsetAsyncCallbacks, handlers.memsetAsync) &&
+                     RegisterRuntimeHandler<ACL_RT_API_aclrtRecordEvent>(
+                         acltoolRegisterAclrtRecordEventCallbacks, handlers.recordEvent) &&
+                     RegisterRuntimeHandler<ACL_RT_API_aclrtStreamWaitEvent>(
+                         acltoolRegisterAclrtStreamWaitEventCallbacks, handlers.streamWaitEvent);
     }
     if (!registered) {
         ASCTOOL_ERROR("[aclpti] runtime handler registration failed code=%u", NPU_COMPUTE_LOG_CODE_UNSPECIFIED);

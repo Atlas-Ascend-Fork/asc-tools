@@ -36,8 +36,8 @@ public:
     aclptiResult ReleaseReplay(uint64_t replayId);
     aclptiResult ReceiveRawData(const MsprofRawData* raw);
     aclptiResult CloseReplay(bool force);
-    // Manager finishes any active replay first; joining transfers result ownership to the caller.
     // No result means no original launch started; an empty prepared collection still has a result.
+    std::optional<aclptiProfilingDataResult> TakeResult();
     std::optional<aclptiProfilingDataResult> StopAndTakeResult();
 
 private:
@@ -103,8 +103,7 @@ private:
         std::vector<aclptiRawDataChunk> pcSamplingData;
     };
 
-    void AssembleProfilingResult();
-    void PreserveReplayData(uint64_t replayId, ReplayData& replay);
+    static void PreserveReplayData(uint64_t replayId, ReplayData& replay, aclptiProfilingDataResult& result);
 
     // Result access follows the same phase ownership as PrepareReplay/Process/FinishActive.
     bool PrepareReplayResult(const ReplayPrepareInfo& info);

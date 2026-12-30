@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 #include <vector>
 #include <utility>
 
@@ -436,7 +437,7 @@ struct KernelCallPolicy {
     static void Complete(aclError result)
     {
         if (result != ACL_SUCCESS) {
-            (void)profiling::GetReplayRuntime().StopProfiling(ACLPTI_ERROR_PROFILING_FAILED);
+            (void)profiling::GetReplayRuntime().StopStandaloneProfiling();
         }
     }
 };
@@ -453,15 +454,68 @@ aclError InvokeRuntimeAndRecord(
         });
 }
 
-// Share the original launch followed by profiling replay across launch APIs.
-// The member pointer reads the function after ENTER callbacks have updated params.
+template <typename Function, typename Params, typename Operation>
+aclError InvokeDeviceApi(
+    aclptiCallbackId cbid, aclrtApiId apiId, const char* apiName, Params& params, Operation operation)
+{
+    return InvokeRuntimeApi<KernelCallPolicy, Function>(cbid, apiId, apiName, params, [&](Function original) {
+        return profiling::GetReplayRuntime().Submit([&] { return operation(original); });
+    });
+}
+
+template <typename Function, typename Params>
+aclError InvokeAllocation(aclptiCallbackId cbid, aclrtApiId apiId, const char* apiName, Params& params)
+{
+    return InvokeRuntimeApi<KernelCallPolicy, Function>(cbid, apiId, apiName, params, [&](Function original) {
+        const auto allocate = [&](void** address) {
+            if constexpr (std::is_same_v<Params, aclptiAclrtMallocWithCfgParams>) {
+                return original(address, params.size, params.policy, params.cfg);
+            } else {
+                return original(address, params.size, params.policy);
+            }
+        };
+        return profiling::GetReplayRuntime().Allocate(params.devPtr, params.size, allocate);
+    });
+}
+
+template <aclrtApiId Api, typename Function, typename... Args>
+aclError SubmitDeviceApi(Args... args)
+{
+    const auto original = reinterpret_cast<Function>(acltoolGetOriginalRuntimeApi(Api));
+    return original == nullptr ? ACL_ERROR_INTERNAL_ERROR :
+                                 profiling::GetReplayRuntime().Submit([&] { return original(args...); });
+}
+
+aclError AclrtMemcpyAsyncHandler(
+    void* dst, std::size_t destMax, const void* src, std::size_t count, aclrtMemcpyKind kind, aclrtStream stream)
+{
+    return SubmitDeviceApi<ACL_RT_API_aclrtMemcpyAsync, aclrtMemcpyAsyncFunc>(dst, destMax, src, count, kind, stream);
+}
+
+aclError AclrtMemsetAsyncHandler(
+    void* dst, std::size_t maxCount, std::int32_t value, std::size_t count, aclrtStream stream)
+{
+    return SubmitDeviceApi<ACL_RT_API_aclrtMemsetAsync, aclrtMemsetAsyncFunc>(dst, maxCount, value, count, stream);
+}
+
+aclError AclrtRecordEventHandler(aclrtEvent event, aclrtStream stream)
+{
+    return SubmitDeviceApi<ACL_RT_API_aclrtRecordEvent, aclrtRecordEventFunc>(event, stream);
+}
+
+aclError AclrtStreamWaitEventHandler(aclrtStream stream, aclrtEvent event)
+{
+    return SubmitDeviceApi<ACL_RT_API_aclrtStreamWaitEvent, aclrtStreamWaitEventFunc>(stream, event);
+}
+
 template <typename Function, typename Params, typename Launch>
 aclError InvokeLaunch(
     aclptiCallbackId cbid, aclrtApiId apiId, const char* apiName, Params& params,
-    aclrtFuncHandle Params::*functionMember, Launch launch)
+    aclrtFuncHandle Params::*functionMember, std::optional<uint64_t> blockDim, Launch launch)
 {
     return InvokeRuntimeApi<KernelCallPolicy, Function>(
-        cbid, apiId, apiName, params, [&params, functionMember, launch, apiName](Function original) -> aclError {
+        cbid, apiId, apiName, params,
+        [&params, functionMember, blockDim, launch, apiName](Function original) -> aclError {
             const auto function = params.*functionMember;
             const auto invoke = [&original, &launch, apiName, function](
                                     aclrtFuncHandle selectedFunction, bool instrumented) {
@@ -473,14 +527,16 @@ aclError InvokeLaunch(
                 }
                 return launchStatus;
             };
-            const aclError result = invoke(function, false);
-            if (result != ACL_SUCCESS) {
-                return result;
-            }
-            const auto status = profiling::GetReplayRuntime().ReplayKernel(function, invoke, params.stream);
-            ASCTOOL_DEBUG("[aclpti] launch replay api=%s result=%d", apiName, static_cast<int>(status));
-            return MapProfilingResult(status);
+            return profiling::GetReplayRuntime().Launch({function, blockDim, params.stream, 0, 0, -1, {}}, invoke);
         });
+}
+
+std::optional<uint64_t> GridSize(const dim3& grid)
+{
+    const uint64_t plane = static_cast<uint64_t>(grid.x) * grid.y;
+    return grid.z != 0 && plane > std::numeric_limits<uint64_t>::max() / grid.z ?
+               std::nullopt :
+               std::optional<uint64_t>(plane * grid.z);
 }
 
 aclError AclrtLaunchKernelWithHostArgsHandler(
@@ -491,7 +547,7 @@ aclError AclrtLaunchKernelWithHostArgsHandler(
                                                      hostArgs,   argsSize,  placeHolderArray, placeHolderNum};
     return InvokeLaunch<aclrtLaunchKernelWithHostArgsFunc>(
         ACLPTI_RUNTIME_CBID_aclrtLaunchKernelWithHostArgs, ACL_RT_API_aclrtLaunchKernelWithHostArgs,
-        "aclrtLaunchKernelWithHostArgs", params, &aclptiAclrtLaunchKernelWithHostArgsParams::funcHandle,
+        "aclrtLaunchKernelWithHostArgs", params, &aclptiAclrtLaunchKernelWithHostArgsParams::funcHandle, numBlocks,
         [&params](auto launch, aclrtFuncHandle function, bool instrumented) {
             ReplayLaunchArguments prepared;
             const auto status = prepared.PrepareHostArgs(
@@ -516,7 +572,7 @@ aclError AclrtLaunchSIMTKernelWithHostArgsHandler(
     return InvokeLaunch<aclrtLaunchSIMTKernelWithHostArgsFunc>(
         ACLPTI_RUNTIME_CBID_aclrtLaunchSIMTKernelWithHostArgs, ACL_RT_API_aclrtLaunchSIMTKernelWithHostArgs,
         "aclrtLaunchSIMTKernelWithHostArgs", params, &aclptiAclrtLaunchSIMTKernelWithHostArgsParams::func,
-        [&params](auto launch, aclrtFuncHandle function, bool instrumented) {
+        GridSize(gridDim), [&params](auto launch, aclrtFuncHandle function, bool instrumented) {
             ReplayLaunchArguments prepared;
             const auto status = prepared.PrepareHostArgs(
                 function, instrumented, params.hostArgs, params.argsSize, params.placeHolderArray,
@@ -537,7 +593,7 @@ aclError AclrtLaunchKernelWithArgsArrayHandler(
     aclptiAclrtLaunchKernelWithArgsArrayParams params{func, numBlocks, stream, cfg, args};
     return InvokeLaunch<aclrtLaunchKernelWithArgsArrayFunc>(
         ACLPTI_RUNTIME_CBID_aclrtLaunchKernelWithArgsArray, ACL_RT_API_aclrtLaunchKernelWithArgsArray,
-        "aclrtLaunchKernelWithArgsArray", params, &aclptiAclrtLaunchKernelWithArgsArrayParams::func,
+        "aclrtLaunchKernelWithArgsArray", params, &aclptiAclrtLaunchKernelWithArgsArrayParams::func, numBlocks,
         [&params](auto launch, aclrtFuncHandle function, bool instrumented) {
             ReplayLaunchArguments prepared;
             const auto status = prepared.PrepareArgsArray(function, instrumented, params.args);
@@ -556,7 +612,7 @@ aclError AclrtLaunchSIMTKernelWithArgsArrayHandler(
     return InvokeLaunch<aclrtLaunchSIMTKernelWithArgsArrayFunc>(
         ACLPTI_RUNTIME_CBID_aclrtLaunchSIMTKernelWithArgsArray, ACL_RT_API_aclrtLaunchSIMTKernelWithArgsArray,
         "aclrtLaunchSIMTKernelWithArgsArray", params, &aclptiAclrtLaunchSIMTKernelWithArgsArrayParams::func,
-        [&params](auto launch, aclrtFuncHandle function, bool instrumented) {
+        GridSize(gridDim), [&params](auto launch, aclrtFuncHandle function, bool instrumented) {
             ReplayLaunchArguments prepared;
             const auto status = prepared.PrepareArgsArray(function, instrumented, params.args);
             if (status != ACL_SUCCESS) {
@@ -572,14 +628,10 @@ aclError AclrtMemcpyHandler(
     void* destination, std::size_t destinationSize, const void* source, std::size_t count, aclrtMemcpyKind kind)
 {
     aclptiAclrtMemcpyParams params{destination, destinationSize, source, count, kind};
-    return InvokeRuntimeAndRecord<aclrtMemcpyFunc>(
+    return InvokeDeviceApi<aclrtMemcpyFunc>(
         ACLPTI_RUNTIME_CBID_aclrtMemcpy, ACL_RT_API_aclrtMemcpy, "aclrtMemcpy", params,
         [&params](aclrtMemcpyFunc function) {
             return function(params.dst, params.destMax, params.src, params.count, params.kind);
-        },
-        [&params] {
-            return profiling::GetReplayRuntime().MirrorMemcpy(
-                params.dst, params.destMax, params.src, params.count, params.kind);
         });
 }
 
@@ -628,67 +680,79 @@ aclError AclrtBinaryGetFunctionHandler(
         });
 }
 
+aclError AclrtBinaryEnumerateFunctionsHandler(
+    const aclrtBinHandle binHandle, aclrtFuncHandle* funcHandles, std::uint32_t numFunctions)
+{
+    aclptiAclrtBinaryEnumerateFunctionsParams params{binHandle, funcHandles, numFunctions};
+    return InvokeRuntimeAndRecord<aclrtBinaryEnumerateFunctionsFunc>(
+        ACLPTI_RUNTIME_CBID_aclrtBinaryEnumerateFunctions, ACL_RT_API_aclrtBinaryEnumerateFunctions,
+        "aclrtBinaryEnumerateFunctions", params,
+        [&params](aclrtBinaryEnumerateFunctionsFunc original) {
+            return original(params.binHandle, params.funcHandles, params.numFunctions);
+        },
+        [&params] {
+            return profiling::GetReplayRuntime().RegisterEnumeratedFunctions(
+                params.binHandle, params.funcHandles, params.numFunctions);
+        });
+}
+
 aclError AclrtMallocHandler(void** devPtr, std::size_t size, aclrtMemMallocPolicy policy)
 {
     aclptiAclrtMallocParams params{devPtr, size, policy};
-    return InvokeRuntimeAndRecord<aclrtMallocFunc>(
-        ACLPTI_RUNTIME_CBID_aclrtMalloc, ACL_RT_API_aclrtMalloc, "aclrtMalloc", params,
-        [&params](aclrtMallocFunc mallocFunction) { return mallocFunction(params.devPtr, params.size, params.policy); },
-        [&params] {
-            return profiling::GetReplayRuntime().MirrorMalloc(
-                params.devPtr, params.size, params.policy, ACL_RT_API_aclrtMalloc);
-        });
+    return InvokeAllocation<aclrtMallocFunc>(
+        ACLPTI_RUNTIME_CBID_aclrtMalloc, ACL_RT_API_aclrtMalloc, "aclrtMalloc", params);
 }
 
 aclError AclrtMallocAlign32Handler(void** devPtr, std::size_t size, aclrtMemMallocPolicy policy)
 {
     aclptiAclrtMallocAlign32Params params{devPtr, size, policy};
-    return InvokeRuntimeAndRecord<aclrtMallocAlign32Func>(
-        ACLPTI_RUNTIME_CBID_aclrtMallocAlign32, ACL_RT_API_aclrtMallocAlign32, "aclrtMallocAlign32", params,
-        [&params](aclrtMallocAlign32Func mallocFunction) {
-            return mallocFunction(params.devPtr, params.size, params.policy);
-        },
-        [&params] {
-            return profiling::GetReplayRuntime().MirrorMalloc(
-                params.devPtr, params.size, params.policy, ACL_RT_API_aclrtMallocAlign32);
-        });
+    return InvokeAllocation<aclrtMallocAlign32Func>(
+        ACLPTI_RUNTIME_CBID_aclrtMallocAlign32, ACL_RT_API_aclrtMallocAlign32, "aclrtMallocAlign32", params);
 }
 
 aclError AclrtMallocWithCfgHandler(void** devPtr, std::size_t size, aclrtMemMallocPolicy policy, aclrtMallocConfig* cfg)
 {
     aclptiAclrtMallocWithCfgParams params{devPtr, size, policy, cfg};
-    return InvokeRuntimeAndRecord<aclrtMallocWithCfgFunc>(
-        ACLPTI_RUNTIME_CBID_aclrtMallocWithCfg, ACL_RT_API_aclrtMallocWithCfg, "aclrtMallocWithCfg", params,
-        [&params](aclrtMallocWithCfgFunc mallocFunction) {
-            return mallocFunction(params.devPtr, params.size, params.policy, params.cfg);
-        },
-        [&params] {
-            return profiling::GetReplayRuntime().MirrorMalloc(
-                params.devPtr, params.size, params.policy, ACL_RT_API_aclrtMallocWithCfg, params.cfg);
-        });
+    return InvokeAllocation<aclrtMallocWithCfgFunc>(
+        ACLPTI_RUNTIME_CBID_aclrtMallocWithCfg, ACL_RT_API_aclrtMallocWithCfg, "aclrtMallocWithCfg", params);
 }
 
 aclError AclrtMemsetHandler(void* devPtr, std::size_t maxCount, std::int32_t value, std::size_t count)
 {
     aclptiAclrtMemsetParams params{devPtr, maxCount, value, count};
-    return InvokeRuntimeAndRecord<aclrtMemsetFunc>(
+    return InvokeDeviceApi<aclrtMemsetFunc>(
         ACLPTI_RUNTIME_CBID_aclrtMemset, ACL_RT_API_aclrtMemset, "aclrtMemset", params,
         [&params](aclrtMemsetFunc function) {
             return function(params.devPtr, params.maxCount, params.value, params.count);
-        },
-        [&params] {
-            return profiling::GetReplayRuntime().MirrorMemset(
-                params.devPtr, params.maxCount, params.value, params.count);
         });
 }
 
 aclError AclrtFreeHandler(void* devPtr)
 {
     aclptiAclrtFreeParams params{devPtr};
-    return InvokeRuntimeAndRecord<aclrtFreeFunc>(
+    return InvokeRuntimeApi<KernelCallPolicy, aclrtFreeFunc>(
         ACLPTI_RUNTIME_CBID_aclrtFree, ACL_RT_API_aclrtFree, "aclrtFree", params,
-        [&params](aclrtFreeFunc function) { return function(params.devPtr); },
-        [&params] { return profiling::GetReplayRuntime().MirrorFree(params.devPtr); });
+        [&params](aclrtFreeFunc function) { return profiling::GetReplayRuntime().Free(params.devPtr, function); });
+}
+
+aclError AclrtResetDeviceHandler(std::int32_t deviceId)
+{
+    aclptiAclrtResetDeviceParams params{deviceId};
+    return InvokeRuntimeApi<KernelCallPolicy, aclrtResetDeviceFunc>(
+        ACLPTI_RUNTIME_CBID_aclrtResetDevice, ACL_RT_API_aclrtResetDevice, "aclrtResetDevice", params,
+        [&](aclrtResetDeviceFunc original) {
+            return profiling::GetReplayRuntime().ResetDevice(
+                params.deviceId, [&] { return original(params.deviceId); });
+        });
+}
+
+aclError AclrtResetDeviceForceHandler(std::int32_t deviceId)
+{
+    const auto original =
+        reinterpret_cast<aclrtResetDeviceForceFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtResetDeviceForce));
+    return original == nullptr ?
+               ACL_ERROR_INTERNAL_ERROR :
+               profiling::GetReplayRuntime().ResetDevice(deviceId, [&] { return original(deviceId); });
 }
 
 aclError AclrtBinaryGetFunctionByEntryHandler(
@@ -713,7 +777,7 @@ aclError AclrtLaunchKernelHandler(
     aclptiAclrtLaunchKernelParams params{function, blockCount, argsData, argsSize, stream};
     return InvokeLaunch<aclrtLaunchKernelFunc>(
         ACLPTI_RUNTIME_CBID_aclrtLaunchKernel, ACL_RT_API_aclrtLaunchKernel, "aclrtLaunchKernel", params,
-        &aclptiAclrtLaunchKernelParams::funcHandle,
+        &aclptiAclrtLaunchKernelParams::funcHandle, blockCount,
         [&params](auto launch, aclrtFuncHandle function, bool instrumented) {
             ReplayLaunchArguments prepared;
             const auto status = prepared.PrepareHostArgs(function, instrumented, params.argsData, params.argsSize);
@@ -722,6 +786,21 @@ aclError AclrtLaunchKernelHandler(
             }
             const void* argsData = instrumented ? prepared.hostArguments.data() : params.argsData;
             return launch(function, params.numBlocks, argsData, prepared.argsSize, params.stream);
+        });
+}
+
+aclError AclrtLaunchKernelWithConfigHandler(
+    aclrtFuncHandle function, uint32_t numBlocks, aclrtStream stream, aclrtLaunchKernelCfg* config,
+    aclrtArgsHandle args, void* reserve)
+{
+    aclptiAclrtLaunchKernelWithConfigParams params{function, numBlocks, stream, config, args, reserve};
+    return InvokeLaunch<aclrtLaunchKernelWithConfigFunc>(
+        ACLPTI_RUNTIME_CBID_aclrtLaunchKernelWithConfig, ACL_RT_API_aclrtLaunchKernelWithConfig,
+        "aclrtLaunchKernelWithConfig", params, &aclptiAclrtLaunchKernelWithConfigParams::funcHandle, numBlocks,
+        [&params](auto launch, aclrtFuncHandle selected, bool instrumented) {
+            return instrumented ?
+                       ACL_ERROR_FEATURE_UNSUPPORTED :
+                       launch(selected, params.numBlocks, params.stream, params.cfg, params.argsHandle, params.reserve);
         });
 }
 
@@ -759,12 +838,7 @@ aclError AclrtSynchronizeStreamHandler(aclrtStream stream)
     aclptiAclrtSynchronizeStreamParams params{stream};
     return InvokeRuntimeApi<KernelCallPolicy, aclrtSynchronizeStreamFunc>(
         ACLPTI_RUNTIME_CBID_aclrtSynchronizeStream, ACL_RT_API_aclrtSynchronizeStream, "aclrtSynchronizeStream", params,
-        [&params](aclrtSynchronizeStreamFunc function) {
-            auto& runtime = profiling::GetReplayRuntime();
-            return runtime.IsSourceCounterStreamAbandoned(params.stream) ?
-                       runtime.SynchronizeSourceCounterStreamWithTimeout(params.stream) :
-                       function(params.stream);
-        });
+        [&params](aclrtSynchronizeStreamFunc function) { return function(params.stream); });
 }
 
 } // namespace
@@ -781,13 +855,21 @@ RuntimeHandlerSet BuildKernelRuntimeHandlers()
     handlers.binaryLoadFromData = &AclrtBinaryLoadFromDataHandler;
     handlers.binaryLoadFromFile = &AclrtBinaryLoadFromFileHandler;
     handlers.binaryGetFunction = &AclrtBinaryGetFunctionHandler;
+    handlers.binaryEnumerateFunctions = &AclrtBinaryEnumerateFunctionsHandler;
     handlers.malloc = &AclrtMallocHandler;
     handlers.mallocAlign32 = &AclrtMallocAlign32Handler;
     handlers.mallocWithCfg = &AclrtMallocWithCfgHandler;
     handlers.memorySetHandler = &AclrtMemsetHandler;
     handlers.free = &AclrtFreeHandler;
+    handlers.resetDevice = &AclrtResetDeviceHandler;
+    handlers.resetDeviceForce = &AclrtResetDeviceForceHandler;
+    handlers.memcpyAsync = &AclrtMemcpyAsyncHandler;
+    handlers.memsetAsync = &AclrtMemsetAsyncHandler;
+    handlers.recordEvent = &AclrtRecordEventHandler;
+    handlers.streamWaitEvent = &AclrtStreamWaitEventHandler;
     handlers.binaryGetFunctionByEntry = &AclrtBinaryGetFunctionByEntryHandler;
     handlers.launchKernel = &AclrtLaunchKernelHandler;
+    handlers.launchKernelWithConfig = &AclrtLaunchKernelWithConfigHandler;
     handlers.getFuncBySymbol = &AclrtGetFuncBySymbolHandler;
     handlers.binaryUnLoad = &AclrtBinaryUnLoadHandler;
     return handlers;

@@ -77,39 +77,52 @@ using ArtifactGroups = std::map<std::string, std::set<std::string>>;
 struct ManifestGroups {
     ArtifactGroups pmuGroups;
     ArtifactGroups samplingGroups;
-    bool hardwareFound = false;
     bool pipelineManifestFound = false;
-    bool communicationManifestFound = false;
     std::size_t pipelineFragments = 0;
 };
 
-bool HasManifestEntry(const std::vector<ipc::ManifestEntry>& manifest, const ipc::ManifestEntry& entry)
+struct SessionManifest {
+    std::map<std::string, ManifestGroups> kernels;
+    bool hardwareFound = false;
+    bool communicationManifestFound = false;
+};
+
+using ArtifactManifest = std::map<uint64_t, ipc::ManifestEntry>;
+
+bool HasManifestEntry(const ArtifactManifest& manifest, const ipc::ManifestEntry& entry)
 {
-    return std::any_of(manifest.begin(), manifest.end(), [&entry](const auto& value) {
-        return value.id == entry.id && value.name == entry.name && value.bytes == entry.bytes;
-    });
+    const auto found = manifest.find(entry.id);
+    return found != manifest.end() && found->second.name == entry.name && found->second.bytes == entry.bytes;
 }
 
-ManifestGroups CollectManifestGroups(
-    const ipc::Result& result, const std::vector<ipc::ManifestEntry>& manifest,
-    const std::set<std::string>& expectedPmu, bool pipelineExpected, bool samplingExpected, bool sourceExpected)
+SessionManifest CollectManifestGroups(
+    const ipc::Result& result, const ArtifactManifest& manifest, const std::set<std::string>& expectedPmu,
+    bool pipelineExpected, bool samplingExpected, bool sourceExpected)
 {
     std::set<uint64_t> ids;
-    ManifestGroups groups;
+    SessionManifest session;
     for (const auto& entry : result.manifest) {
         Require(ids.insert(entry.id).second, "ARTIFACT: duplicate manifest entry");
         Require(HasManifestEntry(manifest, entry), "ARTIFACT: manifest length mismatch");
-        const auto separator = entry.name.find_last_of('/');
-        const std::string parent = separator == std::string::npos ? "" : entry.name.substr(0, separator);
-        const std::string base = separator == std::string::npos ? entry.name : entry.name.substr(separator + 1);
         if (entry.name == "HardwareInfo.jsonl") {
-            Require(!groups.hardwareFound, "ARTIFACT: duplicate hardware information");
-            groups.hardwareFound = true;
-        } else if (parent == communication::kProcessDirectory) {
+            session.hardwareFound = true;
+            continue;
+        }
+        const auto firstSeparator = entry.name.find('/');
+        const bool scoped = firstSeparator != std::string::npos && entry.name.rfind("kernel-", 0) == 0;
+        const auto relative = scoped ? entry.name.substr(firstSeparator + 1) : entry.name;
+        const auto separator = relative.find_last_of('/');
+        const std::string parent = separator == std::string::npos ? "" : relative.substr(0, separator);
+        const std::string base = separator == std::string::npos ? relative : relative.substr(separator + 1);
+        if (!scoped && parent == communication::kProcessDirectory) {
             Require(IsCommunicationMode(result.sections), "unexpected Communication data");
-            if (base == "manifest.json")
-                groups.communicationManifestFound = true;
-        } else if (parent == ".biu-staging/process-uds") {
+            if (base == ipc::kManifestFileName) {
+                session.communicationManifestFound = true;
+            }
+            continue;
+        }
+        auto& groups = session.kernels[scoped ? entry.name.substr(0, firstSeparator) : std::string()];
+        if (parent == ".biu-staging/process-uds") {
             Require(pipelineExpected, "ARTIFACT: unexpected Pipeline data");
             if (base == ipc::kManifestFileName) {
                 groups.pipelineManifestFound = true;
@@ -128,7 +141,7 @@ ManifestGroups CollectManifestGroups(
             Require(groups.pmuGroups[parent].insert(base).second, "ARTIFACT: duplicate PMU artifact");
         }
     }
-    return groups;
+    return session;
 }
 
 struct CollectionValidation {
@@ -227,9 +240,7 @@ void ArtifactReceiver::BeginArtifact(const ipc::Frame& frame)
         begin.id != 0 && begin.kind == ipc::KindForName(begin.name) &&
             begin.artifactType == ipc::ArtifactTypeForName(begin.name),
         "ARTIFACT: invalid name or kind");
-    for (const auto& entry : manifest_) {
-        Require(entry.id != begin.id && entry.name != begin.name, "ARTIFACT: duplicate artifact");
-    }
+    Require(manifest_.count(begin.id) == 0 && artifact_names_.count(begin.name) == 0, "ARTIFACT: duplicate artifact");
     active_ = std::move(begin);
     offset_ = 0;
     OpenArtifactDirectory();
@@ -296,7 +307,8 @@ void ArtifactReceiver::CommitArtifactFile()
 void ArtifactReceiver::CompleteArtifact()
 {
     // Match the sender's manifest even when an optional file was discarded locally.
-    manifest_.push_back({active_.id, active_.name, offset_});
+    manifest_.emplace(active_.id, ipc::ManifestEntry{active_.id, active_.name, offset_});
+    artifact_names_.insert(active_.name);
     CleanupArtifactFile();
     active_.id = 0;
 }
@@ -382,15 +394,18 @@ void WarnMissingSamplingFiles(const boost::filesystem::path& directory, const Ma
 }
 
 void ValidatePmuGroups(
-    const ManifestGroups& groups, const std::set<std::string>& expectedPmu, CollectionValidation& validation)
+    const boost::filesystem::path& directory, const ManifestGroups& groups, const std::set<std::string>& expectedPmu,
+    CollectionValidation& validation)
 {
     if (!expectedPmu.empty()) {
-        validation.Check(!groups.pmuGroups.empty(), "ARTIFACT: required PMU artifact missing");
+        validation.Check(!groups.pmuGroups.empty(), directory.string() + ": required PMU artifact missing");
         for (const auto& [parent, files] : groups.pmuGroups) {
             for (const auto& name : expectedPmu) {
                 // The producer reports whether a Warp result was required or legitimately skipped.
                 if (name != ipc::kSimtOccupancyFileName) {
-                    validation.Check(files.count(name) != 0, parent + "/" + name + ": required PMU artifact missing");
+                    validation.Check(
+                        files.count(name) != 0,
+                        (directory / parent / name).string() + ": required PMU artifact missing");
                 }
             }
         }
@@ -417,7 +432,7 @@ void ValidateSourceCounterGroups(
 }
 
 void ValidateApplicationManifest(
-    const std::vector<ipc::ManifestEntry>& resultManifest, const std::vector<ipc::ManifestEntry>& manifest,
+    const std::vector<ipc::ManifestEntry>& resultManifest, const ArtifactManifest& manifest,
     CollectionValidation& validation)
 {
     std::set<std::string> names;
@@ -460,27 +475,33 @@ bool ArtifactReceiver::Validate(
     bool samplingExpected = false;
     bool sourceExpected = false;
     const auto expectedPmu = ExpectedPmuFiles(config, pipelineExpected, samplingExpected, sourceExpected);
-    const auto groups =
+    const auto session =
         CollectManifestGroups(result, manifest_, expectedPmu, pipelineExpected, samplingExpected, sourceExpected);
     if (IsCommunicationMode(config.sections)) {
-        validation.Check(groups.communicationManifestFound, "Communication manifest missing");
+        validation.Check(session.communicationManifestFound, "Communication manifest missing");
+    } else {
+        validation.Check(session.hardwareFound, "HardwareInfo.jsonl: required artifact missing");
+        validation.Check(
+            !session.kernels.empty(),
+            "No kernel artifacts received; if filtering by name, use msobjdump --dump-elf on the actual application "
+            "binary");
     }
-    if (!IsCommunicationMode(config.sections)) {
-        validation.Check(groups.hardwareFound, "HardwareInfo.jsonl: required artifact missing");
+    for (const auto& [kernel, groups] : session.kernels) {
+        const auto directory = kernel.empty() ? directory_path_ : directory_path_ / kernel;
+        validation.Check(
+            pipelineExpected == (groups.pipelineManifestFound && groups.pipelineFragments > 0),
+            directory.string() + ": required Pipeline artifact missing");
+        if (samplingExpected) {
+            WarnMissingSamplingFiles(directory, groups);
+        }
+        if (sourceExpected) {
+            ValidateSourceCounterGroups(directory, groups, validation);
+        }
+        for (const auto& [parent, files] : groups.samplingGroups) {
+            ValidateSamplingGroup(directory, parent, files, groups.pmuGroups, validation);
+        }
+        ValidatePmuGroups(directory, groups, expectedPmu, validation);
     }
-    validation.Check(
-        pipelineExpected == (groups.pipelineManifestFound && groups.pipelineFragments > 0),
-        "ARTIFACT: required Pipeline artifact missing");
-    if (samplingExpected) {
-        WarnMissingSamplingFiles(directory_path_, groups);
-    }
-    if (sourceExpected) {
-        ValidateSourceCounterGroups(directory_path_, groups, validation);
-    }
-    for (const auto& [parent, files] : groups.samplingGroups) {
-        ValidateSamplingGroup(directory_path_, parent, files, groups.pmuGroups, validation);
-    }
-    ValidatePmuGroups(groups, expectedPmu, validation);
     return validation.complete;
 }
 } // namespace npucompute::cli

@@ -20,6 +20,8 @@
 
 namespace aclpti::profiling {
 
+class NpubitCompanionBinaries;
+
 std::size_t SourceCounterBufferSize(std::size_t reported, std::size_t defaultTraceMiB);
 
 struct SourceCounterReplayResult {
@@ -31,7 +33,7 @@ using SourceCounterReplay = std::function<SourceCounterReplayResult(aclrtFuncHan
 
 aclptiResult CollectSourceCounterData(
     const BinarySource& source, std::int32_t deviceId, const SourceCounterReplay& replay,
-    aclptiSourceCounterData& data);
+    NpubitCompanionBinaries& companions, aclptiSourceCounterData& data);
 
 } // namespace aclpti::profiling
 #endif

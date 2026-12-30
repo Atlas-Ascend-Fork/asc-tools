@@ -40,6 +40,6 @@ struct SimtWarpCollectOptions {
 aclptiResult CollectNpubitSimtWarp(
     const SimtWarpBinarySource& source, const ReplayMemory& replayMemory, const ReplayLaunchFunction& launch,
     aclrtSynchronizeStreamFunc synchronize, aclrtStream stream, const SimtWarpCollectOptions& options,
-    SimtWarpData& output);
+    NpubitCompanionBinaries& companions, SimtWarpData& output);
 
 } // namespace aclpti::profiling

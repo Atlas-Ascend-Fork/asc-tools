@@ -699,6 +699,9 @@ TEST(NpuComputeCli, HelpGroupsOptionsByUsage)
     EXPECT_EQ(usage.find("file path"), std::string::npos);
     EXPECT_NE(usage.find("Accepted values: basic, full. Names are case-sensitive."), std::string::npos);
     EXPECT_NE(usage.find("--set nor --section is specified.\n"), std::string::npos);
+    EXPECT_NE(usage.find("-s, --launch-skip"), std::string::npos);
+    EXPECT_NE(usage.find("-c, --launch-count"), std::string::npos);
+    EXPECT_NE(usage.find("-k, --kernel-name"), std::string::npos);
     EXPECT_NE(
         usage.find("Accepted values: kernel, application. Default: kernel.\n"
                    "                                  In application mode, select only --section Communication.\n\n"),
@@ -916,4 +919,78 @@ TEST(NpuComputeCli, RooflineUsesTheExistingSectionOption)
     EXPECT_TRUE(Parse({"npu-compute", "--section", "Roofline", "--section", "Memory", "./app"}, &config, &errors));
     EXPECT_EQ(config.sections, (std::vector<std::string>{"Roofline", "Memory"}));
     EXPECT_FALSE(Parse({"npu-compute", "--section", "roofline", "./app"}, &config, &errors));
+}
+
+TEST(NpuComputeCli, KernelLaunchFilters)
+{
+    CliConfig config;
+    std::vector<std::string> errors;
+    ASSERT_TRUE(Parse(
+        {"npu-compute", "-s", "65535", "--launch-count=0001", "--kernel-name", "regex:AddCustom_.*_2", "./app"},
+        &config, &errors));
+    EXPECT_EQ(config.launch_skip, 65535U);
+    EXPECT_EQ(config.launch_count, 1U);
+    EXPECT_EQ(config.kernel_name, "regex:AddCustom_.*_2");
+
+    const std::string exactName(4095, 'K');
+    ASSERT_TRUE(
+        Parse({"npu-compute", "--launch-skip=0", "-c", "65535", "-k", exactName, "--", "./app"}, &config, &errors));
+    EXPECT_EQ(config.launch_skip, 0U);
+    EXPECT_EQ(config.launch_count, 65535U);
+    EXPECT_EQ(config.kernel_name, exactName);
+
+    const std::vector<std::string> appArgs{"-s", "4", "--launch-count=5", "-k", "app-filter"};
+    ASSERT_TRUE(Parse({"npu-compute", "./app", "-s", "4", "--launch-count=5", "-k", "app-filter"}, &config, &errors));
+    EXPECT_EQ(config.program_arguments, appArgs);
+    EXPECT_EQ(config.launch_skip, 0U);
+    EXPECT_EQ(config.launch_count, 0U);
+    EXPECT_TRUE(config.kernel_name.empty());
+}
+
+TEST(NpuComputeCli, KernelLaunchFiltersRejectInvalidValues)
+{
+    CliConfig config;
+    std::vector<std::string> errors;
+    for (const std::vector<std::string>& options :
+         {std::vector<std::string>{"--launch-skip="},
+          {"-s"},
+          {"-s", "-1"},
+          {"-s", "65536"},
+          {"-s", "18446744073709551616"},
+          {"-c", "0"},
+          {"-c", "+1"},
+          {"-c", " 1"},
+          {"-c", "1x"},
+          {"--launch-count=65536"},
+          {"--kernel-name="},
+          {"-k", "regex:"},
+          {"-k", "regex:["},
+          {"-k", std::string(4096, 'K')},
+          {"-s", "0", "--launch-skip=1"},
+          {"-c", "1", "--launch-count=2"},
+          {"-k", "Foo", "--kernel-name=Bar"}}) {
+        SCOPED_TRACE(options.front());
+        std::vector<std::string> arguments{"npu-compute"};
+        arguments.insert(arguments.end(), options.begin(), options.end());
+        arguments.insert(arguments.end(), {"--", "./app"});
+        EXPECT_FALSE(Parse(arguments, &config, &errors));
+        EXPECT_FALSE(errors.empty());
+    }
+}
+
+TEST(NpuComputeCli, KernelLaunchFiltersRequireACollectionInKernelMode)
+{
+    CliConfig config;
+    std::vector<std::string> errors;
+    for (const std::string filter : {"--launch-skip=0", "--launch-count=1", "--kernel-name=Foo"}) {
+        SCOPED_TRACE(filter);
+        EXPECT_FALSE(Parse({"npu-compute", filter}, &config, &errors));
+        EXPECT_FALSE(Parse({"npu-compute", "--import=report.npu-rep", filter}, &config, &errors));
+        EXPECT_FALSE(Parse({"npu-compute", "--list-sections", filter}, &config, &errors));
+        EXPECT_FALSE(Parse({"npu-compute", "--list-sets", filter}, &config, &errors));
+        EXPECT_FALSE(Parse(
+            {"npu-compute", "--replay-mode=application", "--section=Communication", filter, "./app"}, &config,
+            &errors));
+        EXPECT_FALSE(Parse({"npu-compute", "--section=Communication", filter, "./app"}, &config, &errors));
+    }
 }

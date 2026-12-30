@@ -10,6 +10,7 @@
 #include "collection_session.h"
 #include "ipc/npu_compute_uds_client.h"
 #include "launch/launcher.h"
+#include "report/collection_processor.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -136,6 +137,8 @@ int FinishSession(
         result.signal = child.PendingSignal();
     }
     outcome.artifacts = state.client.ArtifactCount();
+    outcome.kernelLaunchCount = state.client.KernelLaunchCount();
+    outcome.issues = state.client.Issues();
     outcome.complete = state.client.Complete() ? "1" : "0";
     outcome.childExit = child.ExitDescription();
     outcome.outcome = (state.failureDomain == "BOOTSTRAP" || state.failureDomain == "INTERNAL") ? "infra_failed" :
@@ -166,7 +169,6 @@ int FinishSession(
         *error = result.appError;
         return result.appResult;
     }
-    outcome.issues = state.client.Issues();
     outcome.outcome = state.client.Complete() ? "success" : "collection_failed";
     return 0;
 }
@@ -275,29 +277,6 @@ void CollectRanks(
     }
 }
 
-void FlattenSingleRank(const boost::filesystem::path& rankDirectory, const boost::filesystem::path& directory)
-{
-    namespace fs = boost::filesystem;
-    std::vector<fs::path> names;
-    for (const auto& file : fs::directory_iterator(rankDirectory)) {
-        names.push_back(file.path().filename());
-    }
-    std::size_t moved = 0;
-    try {
-        for (; moved < names.size(); ++moved) {
-            fs::rename(rankDirectory / names[moved], directory / names[moved]);
-        }
-        fs::remove(rankDirectory);
-    } catch (...) {
-        while (moved > 0) {
-            const auto& name = names[--moved];
-            boost::system::error_code error;
-            fs::rename(directory / name, rankDirectory / name, error);
-        }
-        throw;
-    }
-}
-
 void FinishRankCollection(
     pid_t pid, RankReceiver& rank, const boost::filesystem::path& directory, bool singleRank,
     CollectionOutcome& outcome)
@@ -323,7 +302,7 @@ void FinishRankCollection(
         if (artifacts == 0) {
             boost::filesystem::remove_all(rank.directory);
         } else if (singleRank) {
-            FlattenSingleRank(rank.directory, directory);
+            FlattenCollectionSubdirectory(rank.directory, directory);
         }
     } catch (const std::exception& failure) {
         outcome.issues.push_back(prefix + failure.what());
@@ -380,6 +359,9 @@ ipc::Config LoadCollectionConfig(const CliConfig& config)
     result.replayMode = ReplayModeName(config.replay_mode);
     result.cacheControlMode =
         config.cache_control == CacheControl::All ? ipc::kCacheControlModeAll : ipc::kCacheControlModeNone;
+    result.launchSkip = config.launch_skip;
+    result.launchCount = config.launch_count;
+    result.kernelName = config.kernel_name;
     ipc::ValidateConfig(result);
     return result;
 }

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <boost/filesystem.hpp>
 #include <boost/system/error_code.hpp>
 #include <fstream>
@@ -73,8 +74,16 @@ private:
     boost::filesystem::path path_;
 };
 
+uint64_t FixedLocalEpochMilliseconds()
+{
+    std::tm local_time{};
+    strptime("20231115061320", "%Y%m%d%H%M%S", &local_time);
+    local_time.tm_isdst = -1;
+    return static_cast<uint64_t>(std::mktime(&local_time)) * 1000U + 123U;
+}
+
 struct FixedSources {
-    uint64_t epoch_milliseconds = 1700000000123ULL;
+    uint64_t epoch_milliseconds = FixedLocalEpochMilliseconds();
     std::vector<std::array<uint8_t, 4>> random_values;
     std::size_t random_index = 0;
     bool fail_epoch = false;
@@ -140,12 +149,12 @@ int TestDefaultAndDirectoryTargets()
     }
     CHECK(resolved_default);
     CHECK(error.empty());
-    CHECK(target.path == temporary.Path() / "report_1700000000123_0123abff.npu-rep");
+    CHECK(target.path == temporary.Path() / "report_20231115061320_19115007.npu-rep");
 
     const boost::filesystem::path output_directory = temporary.Path() / "reports";
     CHECK(boost::filesystem::create_directory(output_directory));
     CHECK(ResolveReportTargetWithSources(output_directory.string(), sources, &target, &error));
-    CHECK(target.path == output_directory / "report_1700000000123_deadbeef.npu-rep");
+    CHECK(target.path == output_directory / "report_20231115061320_35928559.npu-rep");
     return 0;
 }
 
@@ -174,13 +183,13 @@ int TestCollisionRetry()
     CHECK(!temporary.Path().empty());
     FixedSources fixed;
     fixed.random_values = {{{0x00U, 0x00U, 0x00U, 0x01U}}, {{0x00U, 0x00U, 0x00U, 0x02U}}};
-    CHECK(WriteFile(temporary.Path() / "report_1700000000123_00000001.npu-rep"));
+    CHECK(WriteFile(temporary.Path() / "report_20231115061320_00000001.npu-rep"));
     const ReportNameSources sources = Sources(temporary.Path(), &fixed);
     ReportTarget target;
     std::string error;
 
     CHECK(ResolveReportTargetWithSources(std::nullopt, sources, &target, &error));
-    CHECK(target.path == temporary.Path() / "report_1700000000123_00000002.npu-rep");
+    CHECK(target.path == temporary.Path() / "report_20231115061320_00000002.npu-rep");
     CHECK(fixed.random_index == 2U);
     return 0;
 }

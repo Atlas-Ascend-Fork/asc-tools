@@ -52,6 +52,11 @@ struct DirectoryItem {
     bool is_directory = false;
 };
 
+struct KernelReportEntries {
+    std::string stored_name;
+    std::vector<RepEntry> entries;
+};
+
 enum class CollectionDirectoryMode {
     Pack,
     Retain,
@@ -62,6 +67,7 @@ struct ProcessingContext {
     std::vector<std::string>& issues;
     std::vector<boost::filesystem::path>& discarded;
     bool include_status = false;
+    bool kernel_session = false;
     std::size_t file_count = 0;
 };
 
@@ -92,6 +98,13 @@ bool StoredNameLess(const DirectoryItem& left, const DirectoryItem& right)
         left.stored_name.begin(), left.stored_name.end(), right.stored_name.begin(), right.stored_name.end(),
         [](unsigned char left_byte, unsigned char right_byte) { return left_byte < right_byte; });
 }
+
+bool IsKernelDirectoryName(const boost::filesystem::path& path)
+{
+    return path.filename().string().rfind("kernel-", 0) == 0;
+}
+
+bool IsKernelDirectory(const DirectoryItem& item) { return item.is_directory && IsKernelDirectoryName(item.path); }
 
 void AddIssue(ProcessingContext& context, const std::string& issue) { context.issues.push_back(issue); }
 
@@ -240,7 +253,7 @@ bool CollectDirectoryItems(
     return true;
 }
 
-bool AddCollectionStatus(const std::vector<std::string>& issues, std::vector<RepEntry>* entries, std::string* error)
+std::string CollectionStatusJson(const std::vector<std::string>& issues)
 {
     boost::property_tree::ptree status;
     boost::property_tree::ptree messages;
@@ -252,41 +265,48 @@ bool AddCollectionStatus(const std::vector<std::string>& issues, std::vector<Rep
     status.add_child("issues", messages);
     std::ostringstream json;
     boost::property_tree::write_json(json, status, false);
-    const std::string json_text = json.str();
-    if (json_text.empty()) {
-        return Fail("encode collection status failed", error);
-    }
-    const std::string bytes = "{\"complete\":false," + json_text.substr(1);
-    entries->push_back({kCollectionStatusName, NpuRepFileType::Json, {bytes.begin(), bytes.end()}});
-    std::sort(entries->begin(), entries->end(), [](const RepEntry& left, const RepEntry& right) {
+    return "{\"complete\":false," + json.str().substr(1);
+}
+
+void SortRepEntries(std::vector<RepEntry>& entries)
+{
+    std::sort(entries.begin(), entries.end(), [](const RepEntry& left, const RepEntry& right) {
         return left.file_name < right.file_name;
     });
-    return true;
+}
+
+void AddCollectionStatus(const std::vector<std::string>& issues, std::vector<RepEntry>* entries)
+{
+    const auto bytes = CollectionStatusJson(issues);
+    entries->push_back({kCollectionStatusName, NpuRepFileType::Json, {bytes.begin(), bytes.end()}});
+    SortRepEntries(*entries);
 }
 
 bool ProcessDirectoryInternal(
     const boost::filesystem::path& directory, ProcessingContext& context, std::vector<uint8_t>* encoded,
-    std::string* error, bool root, std::size_t depth);
+    std::string* error, bool root, std::size_t depth, std::vector<RepEntry>* deferred_entries = nullptr);
 
 bool ProcessDirectoryItem(
     const DirectoryItem& item, ProcessingContext& context, std::vector<RepEntry>& entries, std::string* error,
     std::size_t depth)
 {
     if (item.is_directory) {
-        if (context.mode == CollectionDirectoryMode::Retain) {
-            return ProcessDirectoryInternal(item.path, context, nullptr, error, false, depth + 1U);
-        }
-
         RepEntry entry;
         entry.file_name = item.stored_name;
         entry.file_type = NpuRepFileType::NpuRep;
-        if (!ProcessDirectoryInternal(item.path, context, &entry.payload, error, false, depth + 1U)) {
+        const bool retain = context.mode == CollectionDirectoryMode::Retain;
+        const auto count = context.file_count;
+        if (!ProcessDirectoryInternal(
+                item.path, context, retain ? nullptr : &entry.payload, error, false, depth + 1U)) {
             return false;
         }
-        if (entry.payload.empty()) {
-            return true;
+        if (context.kernel_session && depth == 1U && IsKernelDirectory(item) && count == context.file_count) {
+            if (retain) {
+                context.discarded.push_back(item.path);
+            }
+        } else if (!retain && !entry.payload.empty()) {
+            entries.push_back(std::move(entry));
         }
-        entries.push_back(std::move(entry));
         return true;
     }
 
@@ -305,16 +325,37 @@ bool ProcessDirectoryItem(
         }
         return true;
     }
-    ++context.file_count;
+    if (!context.kernel_session || depth != 1U || item.stored_name != kHardwareInfoName) {
+        ++context.file_count;
+    }
     if (context.mode == CollectionDirectoryMode::Pack) {
         entries.push_back({item.stored_name, type, std::move(payload)});
     }
     return true;
 }
 
+bool EncodeKernelReports(
+    std::vector<KernelReportEntries>& kernels, std::vector<RepEntry>& shared_entries, std::string* error)
+{
+    std::vector<RepEntry> reports;
+    reports.reserve(kernels.size());
+    for (auto& kernel : kernels) {
+        kernel.entries.insert(kernel.entries.end(), shared_entries.begin(), shared_entries.end());
+        SortRepEntries(kernel.entries);
+        RepEntry report{std::move(kernel.stored_name), NpuRepFileType::NpuRep, {}};
+        if (!EncodeRep(kernel.entries, &report.payload, error)) {
+            return false;
+        }
+        std::vector<RepEntry>().swap(kernel.entries);
+        reports.push_back(std::move(report));
+    }
+    shared_entries = std::move(reports);
+    return true;
+}
+
 bool ProcessDirectoryInternal(
     const boost::filesystem::path& directory, ProcessingContext& context, std::vector<uint8_t>* encoded,
-    std::string* error, bool root, std::size_t depth)
+    std::string* error, bool root, std::size_t depth, std::vector<RepEntry>* deferred_entries)
 {
     if (context.mode == CollectionDirectoryMode::Pack && depth > NPU_REP_MAX_DEPTH) {
         return Fail("maximum nested report depth exceeded: " + directory.string(), error);
@@ -330,10 +371,22 @@ bool ProcessDirectoryInternal(
         return true;
     }
 
+    const bool grouped = root && context.kernel_session && context.mode == CollectionDirectoryMode::Pack &&
+                         std::any_of(items.begin(), items.end(), IsKernelDirectory);
+    std::vector<KernelReportEntries> kernels;
     std::vector<RepEntry> entries;
     entries.reserve(items.size());
     for (const DirectoryItem& item : items) {
-        if (!ProcessDirectoryItem(item, context, entries, error, depth)) {
+        if (grouped && IsKernelDirectory(item)) {
+            KernelReportEntries kernel{item.stored_name, {}};
+            const auto count = context.file_count;
+            if (!ProcessDirectoryInternal(item.path, context, nullptr, error, false, depth + 1U, &kernel.entries)) {
+                return false;
+            }
+            if (context.file_count != count) {
+                kernels.push_back(std::move(kernel));
+            }
+        } else if (!ProcessDirectoryItem(item, context, entries, error, depth)) {
             return false;
         }
     }
@@ -343,7 +396,11 @@ bool ProcessDirectoryInternal(
         // any valid result file remains.
         return true;
     }
-    if (root && context.file_count == 0U) {
+    if (deferred_entries != nullptr) {
+        *deferred_entries = std::move(entries);
+        return true;
+    }
+    if (root && (context.file_count == 0U || (grouped && kernels.empty()))) {
         // Preserve the packing API contract: an empty report is reported by
         // the error text and empty output, while directory/encoding failures
         // are the cases that return false.
@@ -353,9 +410,10 @@ bool ProcessDirectoryInternal(
         return true;
     }
     if (root && context.include_status && !context.issues.empty() && encoded != nullptr) {
-        if (!AddCollectionStatus(context.issues, &entries, error)) {
-            return false;
-        }
+        AddCollectionStatus(context.issues, &entries);
+    }
+    if (grouped && !EncodeKernelReports(kernels, entries, error)) {
+        return false;
     }
     std::vector<uint8_t> complete_rep;
     if (!EncodeRep(entries, &complete_rep, error)) {
@@ -473,7 +531,7 @@ bool ProcessCollectionFile(
 bool ProcessCollectionDirectory(
     const boost::filesystem::path& directory, CollectionDirectoryMode mode, std::vector<uint8_t>* encoded,
     std::vector<boost::filesystem::path>* discarded, std::string* error, std::vector<std::string>* issues,
-    std::size_t* valid_count)
+    std::size_t* valid_count, bool kernelSession)
 {
     if (error != nullptr) {
         error->clear();
@@ -502,7 +560,7 @@ bool ProcessCollectionDirectory(
     std::vector<boost::filesystem::path> local_discarded;
     ProcessingContext context{
         mode, issues != nullptr ? *issues : local_issues, discarded != nullptr ? *discarded : local_discarded,
-        mode == CollectionDirectoryMode::Pack && issues != nullptr};
+        mode == CollectionDirectoryMode::Pack && issues != nullptr, kernelSession};
     try {
         const bool result = ProcessDirectoryInternal(directory, context, encoded, error, true, 1U);
         if (valid_count != nullptr) {
@@ -520,7 +578,8 @@ bool ProcessCollectionDirectory(
 } // namespace
 
 bool ValidateAndCleanCollectionDirectory(
-    const boost::filesystem::path& directory, std::string* error, std::vector<std::string>* issues)
+    const boost::filesystem::path& directory, std::string* error, std::vector<std::string>* issues,
+    bool* hasKernelResults)
 {
     // Retain mode uses the shared traversal and per-file processing. Cleanup
     // is deliberately kept at this semantic entry point and runs only after
@@ -531,7 +590,8 @@ bool ValidateAndCleanCollectionDirectory(
     std::vector<boost::filesystem::path> discarded;
     std::size_t valid_count = 0U;
     if (!ProcessCollectionDirectory(
-            directory, CollectionDirectoryMode::Retain, nullptr, &discarded, error, issues, &valid_count)) {
+            directory, CollectionDirectoryMode::Retain, nullptr, &discarded, error, issues, &valid_count,
+            hasKernelResults != nullptr)) {
         return false;
     }
     for (const auto& path : discarded) {
@@ -543,17 +603,89 @@ bool ValidateAndCleanCollectionDirectory(
                 error);
         }
     }
+    if (hasKernelResults != nullptr) {
+        *hasKernelResults = valid_count != 0U;
+        return true;
+    }
     return valid_count != 0U || Fail("no valid collection result files", error);
 }
 
 bool PackDirectoryToRep(
     const boost::filesystem::path& directory, std::vector<uint8_t>* encoded, std::string* error,
-    std::vector<std::string>* issues)
+    std::vector<std::string>* issues, bool kernelSession)
 {
     // Pack mode uses the shared traversal and per-file processing, then
     // returns the encoded nested report to the caller.
     return ProcessCollectionDirectory(
-        directory, CollectionDirectoryMode::Pack, encoded, nullptr, error, issues, nullptr);
+        directory, CollectionDirectoryMode::Pack, encoded, nullptr, error, issues, nullptr, kernelSession);
+}
+
+bool WriteCollectionStatus(
+    const boost::filesystem::path& directory, const std::vector<std::string>& issues, std::string* error)
+{
+    const auto path = directory / kCollectionStatusName;
+    return asctools::security::WriteExclusiveFile(path.string(), CollectionStatusJson(issues)) ||
+           Fail("write collection status failed: " + path.string(), error);
+}
+
+bool WriteRawKernelMetadata(
+    const boost::filesystem::path& directory, const std::vector<std::string>& issues, std::string* error)
+{
+    namespace fs = boost::filesystem;
+    try {
+        std::vector<fs::path> kernels;
+        std::vector<fs::path> shared_files;
+        for (const auto& item : fs::directory_iterator(directory)) {
+            const auto status = item.symlink_status();
+            if (IsKernelDirectoryName(item.path()) && fs::is_directory(status)) {
+                kernels.push_back(item.path());
+            } else if (fs::is_regular_file(status)) {
+                shared_files.push_back(item.path());
+            }
+        }
+        if (kernels.empty()) {
+            return issues.empty() || WriteCollectionStatus(directory, issues, error);
+        }
+        for (const auto& file : shared_files) {
+            for (const auto& kernel : kernels) {
+                fs::copy_file(file, kernel / file.filename());
+            }
+            fs::remove(file);
+        }
+        bool written = true;
+        for (const auto& kernel : kernels) {
+            if (!issues.empty() && !WriteCollectionStatus(kernel, issues, error)) {
+                written = false;
+            }
+        }
+        return written;
+    } catch (const fs::filesystem_error& failure) {
+        return Fail("organize raw kernel results failed: " + std::string(failure.what()), error);
+    }
+}
+
+void FlattenCollectionSubdirectory(
+    const boost::filesystem::path& subdirectory, const boost::filesystem::path& directory)
+{
+    namespace fs = boost::filesystem;
+    std::vector<fs::path> names;
+    for (const auto& file : fs::directory_iterator(subdirectory)) {
+        names.push_back(file.path().filename());
+    }
+    std::size_t moved = 0;
+    try {
+        for (; moved < names.size(); ++moved) {
+            fs::rename(subdirectory / names[moved], directory / names[moved]);
+        }
+        fs::remove(subdirectory);
+    } catch (...) {
+        while (moved > 0) {
+            const auto& name = names[--moved];
+            boost::system::error_code error;
+            fs::rename(directory / name, subdirectory / name, error);
+        }
+        throw;
+    }
 }
 
 } // namespace npucompute::cli

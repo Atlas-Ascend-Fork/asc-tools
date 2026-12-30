@@ -20,6 +20,7 @@ namespace npucompute {
 class PmuDataConsumer final {
 public:
     using Processor = std::function<aclptiResult(std::shared_ptr<const aclptiProfilingDataResult>)>;
+    using Task = std::function<aclptiResult()>;
 
     static std::shared_ptr<PmuDataConsumer> Create(Processor processor);
     ~PmuDataConsumer();
@@ -29,9 +30,10 @@ public:
 
     aclptiResult Start();
     aclptiResult Submit(std::shared_ptr<const aclptiProfilingDataResult> result);
+    aclptiResult SubmitTask(Task task);
     aclptiResult ShutdownAndDrain();
 
-    explicit PmuDataConsumer(Processor processor);
+    explicit PmuDataConsumer(Processor processor = {});
 
 private:
     class Impl;

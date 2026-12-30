@@ -45,7 +45,8 @@ typedef enum aclptiRuntimeCallbackId {
     ACLPTI_RUNTIME_CBID_aclrtMallocWithCfg = 20,
     ACLPTI_RUNTIME_CBID_aclrtBinaryLoadFromFile = 21,
     ACLPTI_RUNTIME_CBID_aclrtLaunchKernelWithConfig = 22,
-    ACLPTI_RUNTIME_CBID_SIZE = 23,
+    ACLPTI_RUNTIME_CBID_aclrtBinaryEnumerateFunctions = 23,
+    ACLPTI_RUNTIME_CBID_SIZE = 24,
 } aclptiRuntimeCallbackId;
 
 typedef struct aclptiAclrtLaunchKernelWithHostArgsParams {
@@ -116,6 +117,12 @@ typedef struct aclptiAclrtBinaryGetFunctionParams {
     const char* kernelName;
     aclrtFuncHandle* funcHandle;
 } aclptiAclrtBinaryGetFunctionParams;
+
+typedef struct aclptiAclrtBinaryEnumerateFunctionsParams {
+    aclrtBinHandle binHandle;
+    aclrtFuncHandle* funcHandles;
+    uint32_t numFunctions;
+} aclptiAclrtBinaryEnumerateFunctionsParams;
 
 typedef struct aclptiAclrtMallocParams {
     void** devPtr;

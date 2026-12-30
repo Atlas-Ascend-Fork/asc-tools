@@ -17,9 +17,13 @@
 #include "range_profiler.h"
 #include "replay_memory.h"
 #include "binary_registry.h"
+#include "acl_pti/initialization.h"
 
 #include <atomic>
 #include <mutex>
+#include <optional>
+#include <regex>
+#include <shared_mutex>
 #include <vector>
 #include <utility>
 
@@ -34,6 +38,9 @@ public:
         data::ProfilingDataManager::BorrowedResultCallback onData = nullptr,
         MsprofRawDataCallback processorUploader = nullptr);
     aclptiResult ShutdownLocal();
+    void ConfigureKernelCollection(
+        const initialization::KernelCollectionConfig& config, initialization::KernelCollectedCallback onCollected);
+    uint64_t KernelLaunchCount() const { return launchCount_.load(std::memory_order_relaxed); }
 
     /// Applies the requested profiling collection configuration.
     aclptiResult SetConfig(const aclptiRangeProfilerSetConfigParams* params);
@@ -59,42 +66,39 @@ public:
     aclptiResult RegisterBinaryFromFile(const char* path, const aclrtBinaryLoadOptions* options, aclrtBinHandle binary);
     aclptiResult RegisterBinaryFunction(aclrtBinHandle binary, const char* name, aclrtFuncHandle function);
     aclptiResult RegisterBinaryFunction(aclrtBinHandle binary, std::uint64_t entry, aclrtFuncHandle function);
+    aclptiResult RegisterEnumeratedFunctions(
+        aclrtBinHandle binary, const aclrtFuncHandle* functions, std::uint32_t count);
     aclptiResult RegisterSymbolFunction(aclrtFuncHandle function);
     aclptiResult PrepareBinaryUnload(aclrtBinHandle binary, BinaryRegistry::UnloadContext& context);
     aclptiResult CompleteBinaryUnload(BinaryRegistry::UnloadContext& context);
 
-    /// Stops profiling once; callers preserve the error that triggered shutdown.
-    aclptiResult StopProfiling(aclptiResult reason = ACLPTI_SUCCESS);
+    aclptiResult StopStandaloneProfiling();
 
-    /// Allocates replay shadow memory for a successful device allocation.
-    aclptiResult MirrorMalloc(
-        void** devPtr, std::size_t size, aclrtMemMallocPolicy policy, aclrtApiId api, aclrtMallocConfig* cfg = nullptr);
-
-    /// Releases replay shadow memory associated with a device allocation.
-    aclptiResult MirrorFree(void* devPtr);
-
-    /// Mirrors a supported device memory copy for replay.
-    aclptiResult MirrorMemcpy(
-        void* destination, std::size_t destinationSize, const void* source, std::size_t count, aclrtMemcpyKind kind);
-
-    /// Mirrors a device memset for replay.
-    aclptiResult MirrorMemset(void* devPtr, std::size_t maxCount, std::int32_t value, std::size_t count);
-
-    /// Delegates replay rounds to RangeProfiler and shuts down profiling afterwards.
-    /// Called after the handler has successfully submitted the original launch.
-    /// The callback invokes the supplied function using the original launch arguments.
-    /// Invoked synchronously and never retained; captured arguments must live until return.
-    aclptiResult ReplayKernel(
-        aclrtFuncHandle originalFunction, const ReplayLaunchFunction& launchFunction, aclrtStream stream);
-
-    bool IsSourceCounterStreamAbandoned(const void* stream) const;
-    aclError SynchronizeSourceCounterStreamWithTimeout(aclrtStream stream);
+    aclError Submit(const std::function<aclError()>& operation);
+    aclError Allocate(void** address, std::size_t size, const std::function<aclError(void**)>& allocate);
+    aclError Free(void* address, aclrtFreeFunc release);
+    aclError ResetDevice(std::int32_t deviceId, const std::function<aclError()>& reset);
+    aclError Launch(initialization::KernelLaunchInfo launch, const ReplayLaunchFunction& launchFunction);
 
 private:
+    struct DeviceReplay {
+        std::shared_timed_mutex submissions;
+        std::mutex contextsMutex;
+        std::map<aclrtContext, ReplayMemory> contexts;
+        bool replayAvailable = true;
+        bool allocationTrackingFailed = false;
+    };
+
+    DeviceReplay& GetDeviceReplay(std::int32_t deviceId);
+    DeviceReplay* CurrentDeviceReplay(aclrtContext& context, std::int32_t& deviceId);
+    bool SelectKernel(initialization::KernelLaunchInfo& launch);
+    aclError RunIsolated(
+        ReplayMemory& memory, aclrtFuncHandle originalFunction, const ReplayLaunchFunction& launchFunction,
+        aclrtStream stream, aclptiResult& status);
+    void ReleaseSnapshots();
+
     bool NeedsOriginalBinary() const { return CollectSourceCounter() || CollectRoofline() || CollectOverhead(); }
     bool NeedsBinaryRegistration() const;
-    static constexpr std::int32_t kDefaultSourceCounterSyncTimeoutMs = 60000;
-    static std::int32_t ReadSourceCounterSyncTimeoutMs();
 
     /// Reports whether new profiling work may be started.
     bool ProfilingAvailable() const;
@@ -109,18 +113,25 @@ private:
     aclptiResult ReadPmSamplingOffset(aclrtFuncHandle function, std::uint64_t& offset);
 
     bool initialized_ = false;
-    bool managedSession_ = false;
+    bool configured_ = false;
     std::atomic<bool> profilingAvailable_{true};
-    ReplayMemory replayMemory_;
+    initialization::KernelCollectedCallback onCollected_ = nullptr;
+    initialization::KernelCollectionConfig kernelCollection_;
+    std::optional<std::regex> kernelPattern_;
+    std::mutex launchFilterMutex_;
+    std::atomic<uint64_t> launchCount_{0};
+    std::atomic<uint64_t> matchedLaunchCount_{0};
+    std::atomic<uint64_t> kernelCount_{0};
+    std::mutex replayMutex_;
+    std::mutex devicesMutex_;
+    std::map<std::int32_t, DeviceReplay> devices_;
+    std::atomic<bool> deviceTrackingFailed_{false};
+    std::mutex allocationOwnersMutex_;
+    std::map<void*, std::pair<DeviceReplay*, aclrtContext>> allocationOwners_;
     BinaryRegistry binaryRegistry_;
     RangeProfiler rangeProfiler_;
     std::mutex probeBufferMutex_;
     std::vector<std::pair<aclrtFuncHandle, void*>> probeBuffers_;
-    mutable std::mutex sourceCounterStreamMutex_;
-    // A single original launch owns this runtime's collection and replay stream.
-    aclrtStream abandonedSourceCounterStream_ = nullptr;
-    bool sourceCounterStreamAbandoned_ = false;
-    std::int32_t sourceCounterSyncTimeoutMs_ = kDefaultSourceCounterSyncTimeoutMs;
 };
 
 /// Returns the process-wide replay runtime.

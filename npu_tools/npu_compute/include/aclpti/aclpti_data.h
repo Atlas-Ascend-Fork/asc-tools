@@ -256,7 +256,7 @@ struct aclptiSourceCounterRow {
 struct aclptiSourceCounterData {
     std::shared_ptr<const std::vector<char>> originalElf;
     aclptiResult status = ACLPTI_ERROR_NOT_SUPPORTED;
-    // Entries may repeat across cores/subcores; the report merges them by original ELF address.
+    // Entries are unique by original ELF address and are aggregated during collection.
     std::vector<std::pair<uint64_t, aclptiSourceCounterRow>> rows;
     std::vector<std::string> errors;
     std::string originalDisassembly; // llvm-objdump -d -l -S output for originalElf.

@@ -10,278 +10,74 @@
 #include "npu_compute_log.h"
 #include "replay_memory.h"
 
-#include <new>
-
 namespace aclpti::profiling {
 
-aclptiResult ReplayMemory::TrackShadowAllocation(
-    void* devPtr, void* shadow, std::size_t size, aclrtFreeFunc freeFunction)
+void ReplayMemory::Track(void* address, std::size_t size, const std::function<aclError(void**)>& allocate)
 {
-    const std::uintptr_t origin = reinterpret_cast<std::uintptr_t>(devPtr);
-    try {
-        const auto inserted = shadowBuffers_.emplace(origin, ShadowBuffer{shadow, size, false});
-        if (inserted.second) {
-            ASCTOOL_DEBUG("[aclpti] shadow malloc origin=%p shadow=%p size=%zu", devPtr, shadow, size);
-            return ACLPTI_SUCCESS;
-        }
-        const aclError freeResult = freeFunction(shadow);
-        if (freeResult != ACL_SUCCESS) {
-            ASCTOOL_ERROR(
-                "[aclpti] error operation=shadow_duplicate_cleanup status=%d shadow=%p"
-                " code=%u",
-                freeResult, shadow, static_cast<unsigned>(static_cast<uint32_t>(freeResult)));
-        }
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    } catch (const std::bad_alloc&) {
-        const aclError freeStatus = freeFunction(shadow);
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_metadata_alloc status=%d cleanup_status=%d"
-            " code=%u",
-            ACLPTI_ERROR_OUT_OF_MEMORY, freeStatus,
-            static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_OUT_OF_MEMORY)));
-        return ACLPTI_ERROR_OUT_OF_MEMORY;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& buffer = buffers_.emplace(address, ShadowBuffer{nullptr, size}).first->second;
+    if (acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtFree) == nullptr) {
+        return;
+    }
+    const auto status = allocate(&buffer.before);
+    if (status != ACL_SUCCESS) {
+        buffer.before = nullptr;
+        ASCTOOL_WARNING("[aclpti] snapshot allocation failed address=%p size=%zu status=%d", address, size, status);
     }
 }
 
-aclptiResult ReplayMemory::MirrorMalloc(
-    void* const* devPtr, std::size_t size, aclrtMemMallocPolicy policy, aclrtApiId api, aclrtMallocConfig* cfg)
+void ReplayMemory::ReleaseBuffer(const ShadowBuffer& buffer)
 {
-    if (devPtr == nullptr || *devPtr == nullptr || size == 0) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_malloc status=%d reason=invalid_parameter"
-            " code=%u",
-            ACLPTI_ERROR_INVALID_PARAMETER,
-            static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_INVALID_PARAMETER)));
-        return ACLPTI_ERROR_INVALID_PARAMETER;
+    const auto release = reinterpret_cast<aclrtFreeFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtFree));
+    if (release == nullptr || buffer.before == nullptr) {
+        return;
     }
-    const auto mallocFunction = acltoolGetOriginalRuntimeApi(api);
-    const auto freeFunction = reinterpret_cast<aclrtFreeFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtFree));
-    if (mallocFunction == nullptr || freeFunction == nullptr) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_malloc_lookup status=%d malloc_available=%d free_available=%d"
-            " code=%u",
-            ACLPTI_ERROR_PROFILING_FAILED, static_cast<int>(mallocFunction != nullptr),
-            static_cast<int>(freeFunction != nullptr),
-            static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_PROFILING_FAILED)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
+    const aclError status = release(buffer.before);
+    if (status != ACL_SUCCESS) {
+        ASCTOOL_WARNING("[aclpti] snapshot free failed address=%p status=%d", buffer.before, status);
     }
-
-    void* shadow = nullptr;
-    const aclError result = api == ACL_RT_API_aclrtMallocWithCfg ?
-                                reinterpret_cast<aclrtMallocWithCfgFunc>(mallocFunction)(&shadow, size, policy, cfg) :
-                                reinterpret_cast<aclrtMallocFunc>(mallocFunction)(&shadow, size, policy);
-    if (result != ACL_SUCCESS) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_malloc status=%d api=aclrtMalloc"
-            " code=%u",
-            result, static_cast<unsigned>(static_cast<uint32_t>(result)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    }
-    if (shadow == nullptr) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_malloc status=%d reason=null_shadow"
-            " code=%u",
-            ACLPTI_ERROR_PROFILING_FAILED, static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_PROFILING_FAILED)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    }
-    return TrackShadowAllocation(*devPtr, shadow, size, freeFunction);
 }
 
-aclptiResult ReplayMemory::MirrorFree(void* devPtr)
+void ReplayMemory::Release(void* address)
 {
-    const auto freeFunction = reinterpret_cast<aclrtFreeFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtFree));
-    if (freeFunction == nullptr) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_free_lookup status=%d api=aclrtFree"
-            " code=%u",
-            ACLPTI_ERROR_PROFILING_FAILED, static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_PROFILING_FAILED)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto entry = buffers_.find(address);
+    if (entry != buffers_.end()) {
+        ReleaseBuffer(entry->second);
+        buffers_.erase(entry);
     }
-
-    const aclptiResult orphanFailure = RetryOrphanedShadows(freeFunction);
-    const auto iterator = shadowBuffers_.find(reinterpret_cast<std::uintptr_t>(devPtr));
-    if (iterator == shadowBuffers_.end()) {
-        return orphanFailure;
-    }
-    if (iterator->second.orphaned) {
-        return orphanFailure;
-    }
-    ASCTOOL_DEBUG("[aclpti] shadow free origin=%p shadow=%p", devPtr, iterator->second.shadow);
-    const aclError result = freeFunction(iterator->second.shadow);
-    if (result != ACL_SUCCESS) {
-        iterator->second.orphaned = true;
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_free status=%d shadow=%p"
-            " code=%u",
-            result, iterator->second.shadow, static_cast<unsigned>(static_cast<uint32_t>(result)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    }
-    shadowBuffers_.erase(iterator);
-    return orphanFailure;
 }
 
-aclptiResult ReplayMemory::RetryOrphanedShadows(aclrtFreeFunc freeFunction)
+void ReplayMemory::ReleaseAll()
 {
-    aclptiResult status = ACLPTI_SUCCESS;
-    auto iterator = shadowBuffers_.begin();
-    while (iterator != shadowBuffers_.end()) {
-        if (!iterator->second.orphaned) {
-            ++iterator;
-            continue;
+    for (const auto& entry : buffers_) {
+        ReleaseBuffer(entry.second);
+    }
+    buffers_.clear();
+}
+
+aclptiResult ReplayMemory::CopySnapshot(bool capture) const
+{
+    const auto copy = reinterpret_cast<aclrtMemcpyFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtMemcpy));
+    if (copy == nullptr) {
+        return ACLPTI_ERROR_PROFILING_FAILED;
+    }
+    for (const auto& [origin, buffer] : buffers_) {
+        if (buffer.before == nullptr) {
+            return ACLPTI_ERROR_PROFILING_FAILED;
         }
-        const aclError result = freeFunction(iterator->second.shadow);
-        if (result == ACL_SUCCESS) {
-            iterator = shadowBuffers_.erase(iterator);
-            continue;
+        void* destination = capture ? buffer.before : origin;
+        const void* source = capture ? origin : buffer.before;
+        const aclError status = copy(destination, buffer.size, source, buffer.size, ACL_MEMCPY_DEVICE_TO_DEVICE);
+        if (status != ACL_SUCCESS) {
+            ASCTOOL_ERROR("[aclpti] snapshot copy failed address=%p capture=%d status=%d", origin, capture, status);
+            return ACLPTI_ERROR_PROFILING_FAILED;
         }
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_orphan_cleanup status=%d shadow=%p"
-            " code=%u",
-            result, iterator->second.shadow, static_cast<unsigned>(static_cast<uint32_t>(result)));
-        status = ACLPTI_ERROR_PROFILING_FAILED;
-        ++iterator;
-    }
-    return status;
-}
-
-aclptiResult ReplayMemory::MirrorMemcpy(
-    void* destination, std::size_t destinationSize, const void* source, std::size_t count, aclrtMemcpyKind kind) const
-{
-    if (count > destinationSize) {
-        return ACLPTI_ERROR_INVALID_PARAMETER;
-    }
-    if (count == 0 || (kind != ACL_MEMCPY_DEVICE_TO_DEVICE && kind != ACL_MEMCPY_HOST_TO_DEVICE)) {
-        return ACLPTI_SUCCESS;
-    }
-
-    ShadowBuffer destinationBuffer{};
-    std::size_t destinationOffset = 0;
-    if (!FindShadowBuffer(destination, count, &destinationBuffer, &destinationOffset)) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_memcpy status=%d reason=shadow_not_found destination=%p count=%zu"
-            " code=%u",
-            ACLPTI_ERROR_PROFILING_FAILED, destination, count,
-            static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_PROFILING_FAILED)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    }
-    const auto memcpyFunction = reinterpret_cast<aclrtMemcpyFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtMemcpy));
-    if (memcpyFunction == nullptr) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_memcpy_lookup status=%d api=aclrtMemcpy"
-            " code=%u",
-            ACLPTI_ERROR_PROFILING_FAILED, static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_PROFILING_FAILED)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    }
-
-    void* shadowDestination = static_cast<std::uint8_t*>(destinationBuffer.shadow) + destinationOffset;
-    const int result =
-        memcpyFunction(shadowDestination, destinationBuffer.size - destinationOffset, source, count, kind);
-    ASCTOOL_DEBUG(
-        "[aclpti] mirror memcpy kind=%d destination=%p shadow=%p count=%zu result=%d", kind, destination,
-        shadowDestination, count, result);
-    if (result != ACL_SUCCESS) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_memcpy status=%d api=aclrtMemcpy"
-            " code=%u",
-            result, static_cast<unsigned>(static_cast<uint32_t>(result)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
     }
     return ACLPTI_SUCCESS;
 }
 
-aclptiResult ReplayMemory::MirrorMemset(void* devPtr, std::size_t maxCount, std::int32_t value, std::size_t count) const
-{
-    if (count > maxCount) {
-        return ACLPTI_ERROR_INVALID_PARAMETER;
-    }
-    if (count == 0) {
-        return ACLPTI_SUCCESS;
-    }
-
-    ShadowBuffer buffer{};
-    std::size_t offset = 0;
-    if (!FindShadowBuffer(devPtr, count, &buffer, &offset)) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_memset status=%d reason=shadow_not_found origin=%p count=%zu"
-            " code=%u",
-            ACLPTI_ERROR_PROFILING_FAILED, devPtr, count,
-            static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_PROFILING_FAILED)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    }
-    const auto memsetFunction = reinterpret_cast<aclrtMemsetFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtMemset));
-    if (memsetFunction == nullptr) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_memset_lookup status=%d api=aclrtMemset"
-            " code=%u",
-            ACLPTI_ERROR_PROFILING_FAILED, static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_PROFILING_FAILED)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    }
-    void* shadow = static_cast<std::uint8_t*>(buffer.shadow) + offset;
-    const int result = memsetFunction(shadow, buffer.size - offset, value, count);
-    ASCTOOL_DEBUG(
-        "[aclpti] mirror memset origin=%p shadow=%p value=%d count=%zu result=%d", devPtr, shadow, value, count,
-        result);
-    if (result != ACL_SUCCESS) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=shadow_memset status=%d api=aclrtMemset"
-            " code=%u",
-            result, static_cast<unsigned>(static_cast<uint32_t>(result)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    }
-    return ACLPTI_SUCCESS;
-}
-
-aclptiResult ReplayMemory::Restore() const
-{
-    const auto memcpyFunction = reinterpret_cast<aclrtMemcpyFunc>(acltoolGetOriginalRuntimeApi(ACL_RT_API_aclrtMemcpy));
-    if (memcpyFunction == nullptr) {
-        ASCTOOL_ERROR(
-            "[aclpti] error operation=replay_restore_lookup status=%d api=aclrtMemcpy"
-            " code=%u",
-            ACLPTI_ERROR_PROFILING_FAILED, static_cast<unsigned>(static_cast<uint32_t>(ACLPTI_ERROR_PROFILING_FAILED)));
-        return ACLPTI_ERROR_PROFILING_FAILED;
-    }
-    for (const auto& entry : shadowBuffers_) {
-        if (entry.second.orphaned) {
-            continue;
-        }
-        void* origin = reinterpret_cast<void*>(entry.first);
-        const aclError result = memcpyFunction(
-            origin, entry.second.size, entry.second.shadow, entry.second.size, ACL_MEMCPY_DEVICE_TO_DEVICE);
-        if (result != ACL_SUCCESS) {
-            ASCTOOL_ERROR(
-                "[aclpti] error operation=replay_restore status=%d origin=%p shadow=%p size=%zu"
-                " code=%u",
-                result, origin, entry.second.shadow, entry.second.size,
-                static_cast<unsigned>(static_cast<uint32_t>(result)));
-            return ACLPTI_ERROR_RESULT_UNRELIABLE;
-        }
-        ASCTOOL_DEBUG("[aclpti] restore origin=%p shadow=%p size=%zu", origin, entry.second.shadow, entry.second.size);
-    }
-    return ACLPTI_SUCCESS;
-}
-
-bool ReplayMemory::FindShadowBuffer(
-    const void* pointer, std::size_t count, ShadowBuffer* buffer, std::size_t* offset) const
-{
-    if (pointer == nullptr) {
-        return false;
-    }
-
-    const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(pointer);
-    auto iterator = shadowBuffers_.upper_bound(address);
-    if (iterator == shadowBuffers_.begin()) {
-        return false;
-    }
-    --iterator;
-
-    const std::size_t bufferOffset = static_cast<std::size_t>(address - iterator->first);
-    if (bufferOffset > iterator->second.size || count > iterator->second.size - bufferOffset) {
-        return false;
-    }
-    *buffer = iterator->second;
-    *offset = bufferOffset;
-    return true;
-}
+aclptiResult ReplayMemory::CaptureBefore() const { return CopySnapshot(true); }
+aclptiResult ReplayMemory::Restore() const { return CopySnapshot(false); }
 
 } // namespace aclpti::profiling

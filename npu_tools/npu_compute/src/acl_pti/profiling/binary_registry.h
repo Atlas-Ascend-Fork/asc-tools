@@ -69,12 +69,14 @@ public:
         bool pipeline = true, bool sourceCounter = false, bool captureForWarp = false);
     aclptiResult RegisterBinaryFunction(aclrtBinHandle binary, const char* name, aclrtFuncHandle function);
     aclptiResult RegisterBinaryFunction(aclrtBinHandle binary, std::uint64_t entry, aclrtFuncHandle function);
+    aclptiResult RegisterEnumeratedFunctions(
+        aclrtBinHandle binary, const aclrtFuncHandle* functions, std::uint32_t count);
     aclptiResult RegisterSymbolFunction(
         aclrtFuncHandle function, bool pmSampling = false, bool pipeline = true, bool sourceCounter = false);
     aclptiResult PrepareBinaryUnload(aclrtBinHandle binary, UnloadContext& context);
     aclptiResult CompleteBinaryUnload(UnloadContext& context);
-    // Called after the replay stream was synchronized, while the Runtime is still usable.
-    aclptiResult ReleaseReplayedCompanions(aclrtFuncHandle original);
+    void RetainActiveCompanions(aclrtFuncHandle original);
+    aclptiResult ReleaseAllCompanions();
     // Capture while Runtime handles are valid. Shared immutable images outlive binary unload.
     bool GetSource(aclrtFuncHandle original, BinarySource& source, bool requireName = true) const;
     bool GetPmSamplingSnapshot(aclrtFuncHandle original, PmSamplingBinarySnapshot& snapshot) const;
@@ -92,6 +94,7 @@ private:
     struct Binary {
         std::unique_ptr<Binary> pipeline;
         aclrtBinHandle companion = nullptr;
+        bool keepCompanions = false;
         std::unordered_map<aclrtFuncHandle, aclrtFuncHandle> functions;
         // Runtime may retain the image pointer; keep it alive through companion unload.
         std::shared_ptr<const std::vector<char>> instrumentedImage;
@@ -135,6 +138,7 @@ private:
     SimtWarpSourceRegistry simtWarpSources_;
     mutable std::mutex mutex_;
     std::unordered_map<aclrtBinHandle, Binary> binaries_;
+    std::vector<Binary> retainedBinaries_;
 };
 
 } // namespace aclpti::profiling

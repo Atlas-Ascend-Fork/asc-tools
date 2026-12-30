@@ -53,6 +53,7 @@ int main(int argc, char** argv)
 {
     int sleepMilliseconds = 0;
     int requestedExitCode = 0;
+    int launchCount = 1;
     for (int index = 1; index < argc; ++index) {
         std::fprintf(stderr, "[demo] argv[%d]=%s\n", index, argv[index]);
         if (std::strcmp(argv[index], "--sleep-ms") == 0 && index + 1 < argc) {
@@ -67,6 +68,10 @@ int main(int argc, char** argv)
                 return 2;
             }
             std::fprintf(stderr, "[demo] argv[%d]=%s\n", index, argv[index]);
+        } else if (std::strcmp(argv[index], "--launches") == 0 && index + 1 < argc) {
+            if (!ParseInteger(argv[++index], &launchCount) || launchCount == 0) {
+                return 2;
+            }
         }
     }
 
@@ -103,15 +108,17 @@ int main(int argc, char** argv)
     }
 
     KernelArgs args{static_cast<std::uint8_t*>(devPtr)};
-    result = aclrtLaunchKernel(nullptr, 1, &args, sizeof(args), nullptr);
-    if (result != 0) {
-        std::fprintf(stderr, "[demo] aclrtLaunchKernel failed: %d\n", result);
-        return ReleaseAndReturn(devPtr, result);
+    for (int index = 1; index <= launchCount; ++index) {
+        result = aclrtLaunchKernel(nullptr, index, &args, sizeof(args), nullptr);
+        if (result != 0) {
+            std::fprintf(stderr, "[demo] aclrtLaunchKernel failed: %d\n", result);
+            return ReleaseAndReturn(devPtr, result);
+        }
     }
 
     std::uint8_t output = 0;
     result = aclrtMemcpy(&output, sizeof(output), devPtr, 1, ACL_MEMCPY_DEVICE_TO_HOST);
-    if (result == 0 && output != 6) {
+    if (result == 0 && output != static_cast<uint8_t>(initialValue + launchCount)) {
         std::fprintf(stderr, "[demo] unexpected kernel output: %u\n", static_cast<unsigned>(output));
         result = -1;
     }

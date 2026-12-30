@@ -9,7 +9,7 @@
  */
 /**
  * @file replay_memory.h
- * @brief Mirrors device memory operations and restores captured state before kernel replay.
+ * @brief Captures and restores device allocations around kernel replay.
  */
 #ifndef NPU_TOOLS_NPU_COMPUTE_SRC_ACL_PTI_PROFILING_REPLAY_MEMORY_H
 #define NPU_TOOLS_NPU_COMPUTE_SRC_ACL_PTI_PROFILING_REPLAY_MEMORY_H
@@ -18,50 +18,32 @@
 #include "injection/injection_hook.h"
 
 #include <cstddef>
-#include <cstdint>
+#include <functional>
 #include <map>
+#include <mutex>
 
 namespace aclpti::profiling {
 
 class ReplayMemory {
 public:
-    /// Allocates a shadow buffer using the original allocation API, policy, and configuration.
-    // clang-format off
-    aclptiResult MirrorMalloc(
-        void* const *devPtr, std::size_t size, aclrtMemMallocPolicy policy, aclrtApiId api,
-        aclrtMallocConfig* cfg = nullptr);
-    // clang-format on
-
-    /// Releases and forgets the shadow buffer associated with a device allocation.
-    aclptiResult MirrorFree(void* devPtr);
-
-    /// Mirrors a supported copy into the corresponding shadow buffer.
-    aclptiResult MirrorMemcpy(
-        void* destination, std::size_t destinationSize, const void* source, std::size_t count,
-        aclrtMemcpyKind kind) const;
-
-    /// Mirrors a device memset into the corresponding shadow buffer.
-    aclptiResult MirrorMemset(void* devPtr, std::size_t maxCount, std::int32_t value, std::size_t count) const;
-
-    /// Restores all tracked device allocations from their shadow buffers.
+    void Track(void* address, std::size_t size, const std::function<aclError(void**)>& allocate);
+    void Release(void* address);
+    void ReleaseAll();
+    bool Empty() const { return buffers_.empty(); }
+    aclptiResult CaptureBefore() const;
     aclptiResult Restore() const;
 
 private:
-    aclptiResult TrackShadowAllocation(void* devPtr, void* shadow, std::size_t size, aclrtFreeFunc freeFunction);
-
     struct ShadowBuffer {
-        void* shadow;
+        void* before = nullptr;
         std::size_t size;
-        bool orphaned;
     };
 
-    /// Finds the shadow buffer and byte offset covering a device memory range.
-    bool FindShadowBuffer(const void* pointer, std::size_t count, ShadowBuffer* buffer, std::size_t* offset) const;
+    static void ReleaseBuffer(const ShadowBuffer& buffer);
+    aclptiResult CopySnapshot(bool capture) const;
 
-    /// Retries shadow frees that previously failed after the user allocation was released.
-    aclptiResult RetryOrphanedShadows(aclrtFreeFunc freeFunction);
-
-    std::map<std::uintptr_t, ShadowBuffer> shadowBuffers_;
+    std::mutex mutex_;
+    std::map<void*, ShadowBuffer> buffers_;
 };
 
 } // namespace aclpti::profiling

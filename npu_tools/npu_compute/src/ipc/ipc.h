@@ -78,6 +78,9 @@ struct Config {
     std::string replayMode = "kernel";
     uint64_t featureFlags = 0;
     uint32_t cacheControlMode = kCacheControlModeAll;
+    uint64_t launchSkip = 0;
+    uint64_t launchCount = 0;
+    std::string kernelName;
 };
 struct Hello {
     uint32_t pid = 0;
@@ -121,6 +124,7 @@ struct Result {
     uint64_t errorCount = 0;
     std::vector<std::string> sections;
     std::vector<ManifestEntry> manifest;
+    uint64_t kernelLaunchCount = 0;
 };
 struct Error {
     uint32_t code = 0;
@@ -167,6 +171,7 @@ ArtifactChunk DecodeArtifactChunk(const Bytes& value);
 Bytes EncodeArtifactEnd(const ArtifactEnd& value);
 ArtifactEnd DecodeArtifactEnd(const Bytes& value);
 Bytes EncodeResult(const Result& value);
+std::vector<Frame> EncodeResultFrames(Result value);
 Result DecodeResult(const Bytes& value);
 Bytes EncodeError(const Error& value);
 Error DecodeError(const Bytes& value);

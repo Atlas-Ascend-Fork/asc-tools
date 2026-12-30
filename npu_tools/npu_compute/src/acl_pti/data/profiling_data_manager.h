@@ -19,7 +19,7 @@
 
 namespace aclpti::data {
 
-// Coordinates one active replay and one worker; accumulated results span all prepared replays.
+// Coordinates one active replay and one worker; each result spans the replays for one kernel.
 // Normal order: Initialize -> (PrepareReplay -> RecordReplayStatus -> ReleaseReplay)* -> Shutdown.
 class NPU_COMPUTE_LOCAL ProfilingDataManager final {
 public:
@@ -42,8 +42,9 @@ public:
     aclptiResult PrepareReplay(const ReplayPrepareInfo& info);
     // Closes reception, waits for accepted work, and merges collection/processing status.
     ReplayResult RecordReplayStatus(const ReplayStopInfo& info);
-    // Releases only the closed reception context; aggregated data remains until Shutdown.
+    // Releases only the closed reception context; aggregated data remains until publication.
     aclptiResult ReleaseReplay(uint64_t replayId);
+    aclptiResult PublishKernelResult();
     aclptiResult SetOverheadData(aclptiOverheadData data);
     aclptiResult SetRooflineData(aclptiRooflineData data);
     aclptiResult SetSimtWarpData(aclptiSimtWarpData data);
@@ -58,7 +59,7 @@ private:
     enum class ManagerState { Created, Running, Stopping, Stopped };
 
     aclptiResult ShutdownImpl(bool force);
-    aclptiResult PublishFinalResult();
+    aclptiResult PublishResult(bool stopWorker);
     static std::int32_t RawDataThunk(MsprofRawData* raw);
     // Registered defaults persist; callback_ is the snapshot selected for this collection.
     aclptiProfilingDataCallback registeredCallback_;

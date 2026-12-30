@@ -403,14 +403,24 @@ add_test(NAME npu_compute.simt_args_array_replay
 )
 
 add_executable(acl_pti_shadow_memory_test shadow_memory_test.cpp l2_rtc_stub.cpp)
+target_include_directories(acl_pti_shadow_memory_test PRIVATE "${NPU_COMPUTE_SOURCE_DIR}/src")
 target_link_libraries(acl_pti_shadow_memory_test
   PRIVATE acl_pti_unit ${NPU_COMPUTE_ACLPTI_UNIT_BACKENDS}
 )
 set_target_properties(acl_pti_shadow_memory_test PROPERTIES ENABLE_EXPORTS YES)
 add_test(NAME npu_compute.shadow_memory
-  COMMAND acl_pti_shadow_memory_test --gtest_filter=Modes/NpuComputeShadowMemory.MirrorsMemoryAndRestoresInputsAcrossReplay/0)
+  COMMAND acl_pti_shadow_memory_test --gtest_filter=Modes/NpuComputeShadowMemory.SnapshotsInputsAndKeepsLastReplayOutput/0)
 add_test(NAME npu_compute.shadow_memory_none
-  COMMAND acl_pti_shadow_memory_test --gtest_filter=Modes/NpuComputeShadowMemory.MirrorsMemoryAndRestoresInputsAcrossReplay/1)
+  COMMAND acl_pti_shadow_memory_test --gtest_filter=Modes/NpuComputeShadowMemory.SnapshotsInputsAndKeepsLastReplayOutput/1)
+add_test(NAME npu_compute.shadow_allocation_failure
+  COMMAND acl_pti_shadow_memory_test --gtest_filter=NpuComputeShadowMemory.ForwardsBusinessWhenSnapshotAllocationFails)
+add_test(NAME npu_compute.shadow_device_drain_timeout
+  COMMAND acl_pti_shadow_memory_test --gtest_filter=NpuComputeShadowMemory.ForwardsBusinessWhenDeviceDrainTimesOut)
+add_test(NAME npu_compute.shadow_multi_kernel
+  COMMAND acl_pti_shadow_memory_test
+    --gtest_filter=NpuComputeShadowMemory.CountsBusinessLaunchesAndContinuesAfterFailedMatch:NpuComputeShadowMemory.FreesTrackedAllocationFromThreadWithoutContext)
+add_test(NAME npu_compute.npubit_companion_cleanup
+  COMMAND acl_pti_shadow_memory_test --gtest_filter=NpuComputeNpubitCompanions.*)
 
 add_executable(acl_pti_cache_memory_test cache_memory_test.cpp)
 target_link_libraries(acl_pti_cache_memory_test PRIVATE
@@ -444,7 +454,6 @@ add_executable(acl_pti_runtime_failure_short_circuit_test
 target_link_libraries(acl_pti_runtime_failure_short_circuit_test
   PRIVATE acl_pti_test ${NPU_COMPUTE_ACLPTI_DSO_BACKENDS}
 )
-set_target_properties(acl_pti_runtime_failure_short_circuit_test PROPERTIES ENABLE_EXPORTS YES)
 set_target_properties(acl_pti_runtime_failure_short_circuit_test
   PROPERTIES ENABLE_EXPORTS YES
 )
@@ -466,15 +475,10 @@ target_link_libraries(acl_pti_hook_failure_domain_test
   PRIVATE acl_pti_test ${NPU_COMPUTE_ACLPTI_DSO_BACKENDS}
 )
 set_target_properties(acl_pti_hook_failure_domain_test PROPERTIES ENABLE_EXPORTS YES)
-foreach(scenario IN ITEMS
-    SourceCounterTimeoutKeepsBusinessSyncBounded
-    SourceCounterSyncTimeoutUsesOverride
-    SourceCounterInvalidSyncTimeoutUsesDefault)
-  add_test(NAME npu_compute.hook_failure.${scenario}
-    COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.${scenario})
-endforeach()
-add_test(NAME npu_compute.hook_failure.shadow_malloc_stop
-  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.ShadowMallocStopsProfiling
+add_test(NAME npu_compute.hook_failure.source_counter_sync
+  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.SourceCounterUsesNormalStreamSynchronization)
+add_test(NAME npu_compute.hook_failure.shadow_malloc
+  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.ShadowMallocFailureSkipsReplay
 )
 add_test(NAME npu_compute.hook_failure.replay_sync
   COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.ReplaySynchronizeFailure
@@ -489,25 +493,22 @@ add_test(NAME npu_compute.hook_failure.profiling_flow
   COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.ProfilingFlowFailure
 )
 add_test(NAME npu_compute.hook_failure.shadow_free
-  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.ShadowFreeRetry
+  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.ShadowFreeFailurePreservesBusinessStatus
 )
 add_test(NAME npu_compute.hook_failure.null_free
   COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.NullFreeDoesNotStopProfiling
 )
-add_test(NAME npu_compute.hook_failure.shadow_memcpy_stop
-  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.ShadowMemcpyStopsProfiling
+add_test(NAME npu_compute.hook_failure.before_snapshot_copy
+  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.BeforeSnapshotCopyFailureSkipsReplay
 )
-add_test(NAME npu_compute.hook_failure.missing_memcpy_mirror
-  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.MissingMemcpyMirrorStopsProfiling
-)
-add_test(NAME npu_compute.hook_failure.missing_memset_mirror
-  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.MissingMemsetMirrorStopsProfiling
+add_test(NAME npu_compute.hook_failure.copy_and_clear
+  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.CopyAndClearDoNotUpdateSnapshots
 )
 add_test(NAME npu_compute.hook_failure.malloc_missing_free
   COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.MallocMissingFreeStopsProfiling
 )
 add_test(NAME npu_compute.hook_failure.shadow_metadata_oom
-  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.ShadowMetadataAllocationFailure
+  COMMAND acl_pti_hook_failure_domain_test --gtest_filter=NpuComputeHookFailure.ShadowMetadataAllocationFailure*
 )
 
 add_library(acl_prof_api_loader_test_plugin SHARED loader_test_plugin.cpp)
@@ -1009,7 +1010,7 @@ target_include_directories(npu_compute_pm_sampling_config_test PRIVATE
   ${NPU_COMPUTE_SOURCE_DIR}/src/compute
 )
 target_link_libraries(npu_compute_pm_sampling_config_test PRIVATE
-  npu_compute_test_headers npu_compute_ipc
+  npu_compute_test_headers npu_compute_ipc Boost::filesystem
 )
 add_test(NAME npu_compute.pm_sampling_config COMMAND npu_compute_pm_sampling_config_test)
 
@@ -1211,7 +1212,8 @@ add_executable(npu_compute_communication_config_test communication_config_test.c
   ${NPU_COMPUTE_SOURCE_DIR}/src/cli/config/config.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/cli/config/option_registry.cpp)
 target_include_directories(npu_compute_communication_config_test PRIVATE ${NPU_COMPUTE_SOURCE_DIR}/src/cli ${NPU_COMPUTE_SOURCE_DIR}/src/compute)
-target_link_libraries(npu_compute_communication_config_test PRIVATE npu_compute_test_headers npu_compute_ipc)
+target_link_libraries(npu_compute_communication_config_test PRIVATE
+  npu_compute_test_headers npu_compute_ipc Boost::filesystem)
 add_test(NAME npu_compute.communication_config COMMAND npu_compute_communication_config_test)
 add_executable(npu_compute_communication_decoder_test communication_decoder_test.cpp
   ${NPU_COMPUTE_SOURCE_DIR}/src/acl_pti/data/raw_data_decoder.cpp

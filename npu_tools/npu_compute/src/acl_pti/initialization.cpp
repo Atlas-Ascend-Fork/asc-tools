@@ -24,7 +24,6 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <pthread.h>
 #include <utility>
 
@@ -42,7 +41,8 @@ std::atomic<uint64_t> admission{0};
 pthread_mutex_t admissionMutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t admissionChanged = PTHREAD_COND_INITIALIZER;
 thread_local uint32_t callbackDepth = 0;
-thread_local std::optional<aclptiResult> pendingKernelCompletion;
+std::atomic<bool> kernelAdmission{false};
+std::shared_mutex kernelAdmissionGate;
 std::mutex controlMutex;
 std::condition_variable controlChanged;
 SessionMode mode = SessionMode::None;
@@ -52,7 +52,6 @@ aclptiResult shutdownStatus = ACLPTI_SUCCESS;
 struct KernelSession {
     data::ProfilingDataManager data;
     profiling::ReplayRuntime runtime{data};
-    KernelCompleteCallback onComplete = nullptr;
 };
 
 std::unique_ptr<callback::Dispatcher> processorDispatcher;
@@ -222,6 +221,9 @@ int32_t ResolveAicoreTimestampDeviceId()
 
 CallbackAccess::CallbackAccess(Kind kind) noexcept
 {
+    if (kind == Kind::Runtime && callbackDepth == 0 && kernelAdmission.load(std::memory_order_acquire)) {
+        kernelGate_ = std::shared_lock<std::shared_mutex>(kernelAdmissionGate);
+    }
     const uint64_t permittedFlag = kind == Kind::Configure ? kConfigurable : kOpen;
     const uint64_t increment = kind == Kind::Raw ? kRawUpload : 1;
     auto value = admission.load(std::memory_order_acquire);
@@ -251,27 +253,6 @@ CallbackAccess::~CallbackAccess()
 bool InProcessorCallback() noexcept { return callbackDepth != 0; }
 
 bool CollectionOpen() noexcept { return (admission.load(std::memory_order_acquire) & kOpen) != 0; }
-
-void NoteKernelCompletion(aclptiResult status) noexcept
-{
-    if (kernelSession != nullptr && InProcessorCallback()) {
-        pendingKernelCompletion = status;
-    }
-}
-
-void DeliverKernelCompletion() noexcept
-{
-    if (!pendingKernelCompletion || callbackDepth != 1) {
-        return;
-    }
-    const auto status = *pendingKernelCompletion;
-    pendingKernelCompletion.reset();
-    try {
-        kernelSession->onComplete(status);
-    } catch (...) {
-        ASCTOOL_ERROR("[aclpti] processor completion callback threw code=%u", NPU_COMPUTE_LOG_CODE_UNSPECIFIED);
-    }
-}
 
 aclptiResult RegisterApplicationLifecycle(ApplicationLifecycleCallback onInit, ApplicationLifecycleCallback onFinalize)
 {
@@ -339,9 +320,10 @@ aclptiResult PrepareApplicationSession(
     }
 }
 
-aclptiResult PrepareKernelSession(KernelResultCallback onData, KernelCompleteCallback onComplete)
+aclptiResult PrepareKernelCollection(
+    const KernelCollectionConfig& config, KernelResultCallback onData, KernelCollectedCallback onCollected)
 {
-    if (onData == nullptr || onComplete == nullptr) {
+    if (onData == nullptr || onCollected == nullptr) {
         return ACLPTI_ERROR_INVALID_PARAMETER;
     }
     std::lock_guard<std::mutex> lock(controlMutex);
@@ -351,16 +333,17 @@ aclptiResult PrepareKernelSession(KernelResultCallback onData, KernelCompleteCal
     try {
         auto dispatcher = std::make_unique<callback::Dispatcher>();
         auto session = std::make_unique<KernelSession>();
+        session->runtime.ConfigureKernelCollection(config, onCollected);
         const auto status = PrepareKernel(session->runtime, onData, &ReceiveKernel);
         if (status != ACLPTI_SUCCESS) {
             handler::ClearRuntimeApiHandlers();
             return status;
         }
-        session->onComplete = onComplete;
         kernelSession = std::move(session);
         profiling::BindReplayRuntime(&kernelSession->runtime);
         RecordProcessorDispatcher(std::move(dispatcher));
         mode = SessionMode::Kernel;
+        kernelAdmission.store(true, std::memory_order_release);
         RecordPrepared();
         return ACLPTI_SUCCESS;
     } catch (...) {
@@ -377,7 +360,7 @@ void ActivateProcessorSession() noexcept
     }
 }
 
-aclptiResult ShutdownProcessorSession(profiling::ApplicationEndReason reason) noexcept
+aclptiResult ShutdownProcessorSession(profiling::ApplicationEndReason reason, uint64_t* kernelLaunchCount) noexcept
 {
     if (InProcessorCallback()) {
         return ACLPTI_ERROR_INVALID_STATE;
@@ -392,8 +375,14 @@ aclptiResult ShutdownProcessorSession(profiling::ApplicationEndReason reason) no
         rollback = state == SessionState::Prepared && reason == profiling::ApplicationEndReason::StartupRollback;
         state = SessionState::Closing;
     }
-    CloseAdmission();
-    handler::ClearRuntimeApiHandlers();
+    {
+        std::unique_lock<std::shared_mutex> kernelGate(kernelAdmissionGate, std::defer_lock);
+        if (mode == SessionMode::Kernel) {
+            kernelGate.lock();
+        }
+        CloseAdmission();
+        handler::ClearRuntimeApiHandlers();
+    }
     aclptiResult status = ACLPTI_SUCCESS;
     try {
         if (applicationSession != nullptr || mode == SessionMode::StandaloneApplication) {
@@ -407,6 +396,9 @@ aclptiResult ShutdownProcessorSession(profiling::ApplicationEndReason reason) no
             applicationSession.reset();
         } else if (kernelSession != nullptr) {
             const CallbackFrame frame;
+            if (kernelLaunchCount != nullptr) {
+                *kernelLaunchCount = kernelSession->runtime.KernelLaunchCount();
+            }
             status = kernelSession->runtime.ShutdownLocal();
             profiling::BindReplayRuntime(nullptr);
             kernelSession.reset();

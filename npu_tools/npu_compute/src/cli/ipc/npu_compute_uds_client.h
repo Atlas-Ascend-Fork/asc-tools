@@ -11,6 +11,7 @@
 #define NPU_COMPUTE_INTERNAL_UDS_CLIENT_H
 #include "ipc/ipc.h"
 #include <atomic>
+#include <optional>
 namespace npucompute::cli {
 inline constexpr char kCollectorNotConnected[] = "UDS: target command exited before a collection process connected";
 inline constexpr char kCannEnvironmentHint[] =
@@ -25,6 +26,7 @@ public:
         ipc::Channel channel, const ipc::Bootstrap& bootstrap, const ipc::Config& config, const std::string& directory,
         const std::atomic<bool>& childExited, const std::atomic<bool>& cancelled);
     size_t ArtifactCount() const { return artifact_count_; }
+    std::optional<uint64_t> KernelLaunchCount() const { return kernel_launch_count_; }
     bool Complete() const { return complete_; }
     bool Ready() const { return ready_; }
     const std::vector<std::string>& Issues() const { return issues_; }
@@ -42,6 +44,7 @@ private:
     void WaitForResultClose(ipc::Channel& channel, const std::atomic<bool>& cancelled) const;
 
     size_t artifact_count_ = 0;
+    std::optional<uint64_t> kernel_launch_count_;
     bool complete_ = false;
     std::vector<std::string> issues_;
     std::atomic<bool> ready_{false};

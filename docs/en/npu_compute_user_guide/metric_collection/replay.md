@@ -4,9 +4,9 @@
 
 | Comparison | `kernel` (default) | `application` |
 |---|---|---|
-| Analysis target | Execution efficiency inside one operator invocation | Compute and communication timing in an application |
-| Application scope | One process, one operator and one invocation | Multiple processes and multiple Kernel invocations |
-| Collection mechanism | Replays the target Kernel as needed within the same application run | Collects records reported during one target application run |
+| Analysis target | Execution efficiency for selected Kernel launches in one process | Compute and communication timing in an application |
+| Application scope | One or more business Kernel launches in one process | Multiple processes and multiple Kernel invocations |
+| Collection mechanism | Replays each selected business Kernel launch independently | Collects records reported during one target application run |
 | Supported Sections | The 12 Sections in [Section Introduction](sections.md), except `Communication` | Only [Communication](sections.md#communication) |
 | Result granularity | Task, Block, pipeline intervals, Warp, and instructions, depending on the selected Sections | Per-process device summaries, compute and communication intervals, and per-invocation basic summaries |
 | `--cache-control` | Supported | Accepts `all` and `none`, but currently does not flush the cache |
@@ -14,6 +14,8 @@
 The replay mode determines how the tool performs collection. Both modes can provide summaries for individual Kernel invocations. See [Performance Summaries](../reports/basic_info/summary_jsonl.md) for record types.
 
 ## Kernel Replay
+
+`kernel` mode targets one process and identifies launches in business submission order. It first matches names with `-k`/`--kernel-name`, then skips matches with `-s`/`--launch-skip`, and finally limits collection with `-c`/`--launch-count`. Each selected business Kernel launch has an independent replay process and result directory.
 
 Selecting [OverheadStat](sections.md#overheadstat) adds an instrumented replay for each selected Kernel invocation. The four overhead timestamps come from the same replay. Both the default `basic` and `full` Sets include this Section.
 

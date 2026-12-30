@@ -64,10 +64,12 @@ constexpr const char* kRuntimeApiNames[ACL_RT_API_MAX] = {
     "aclrtLaunchKernelWithConfig",
     "aclrtSynchronizeDevice",
     "aclrtMemcpyAsync",
+    "aclrtMemsetAsync",
     "aclrtRecordEvent",
     "aclrtStreamWaitEvent",
     "aclrtDestroyEvent",
     "aclrtResetEvent",
+    "aclrtBinaryEnumerateFunctions",
 };
 
 std::mutex g_initMutex;
@@ -402,6 +404,19 @@ extern "C" aclError aclrtMemcpyAsyncHook(
     return result;
 }
 
+extern "C" aclError aclrtMemsetAsyncHook(void* dst, size_t maxCount, int32_t value, size_t count, aclrtStream stream)
+{
+    constexpr aclrtApiId id = ACL_RT_API_aclrtMemsetAsync;
+    const auto callback = GetDispatchTarget<aclrtMemsetAsyncFunc>(id);
+    if (callback == nullptr) {
+        LogMissingCallback("aclrtMemsetAsync", id);
+        return ACL_ERROR_UNINITIALIZE;
+    }
+    const aclError result = callback(dst, maxCount, value, count, stream);
+    LogHookResult("aclrtMemsetAsync", id, result);
+    return result;
+}
+
 extern "C" aclError aclrtSynchronizeDeviceHook(void)
 {
     constexpr aclrtApiId id = ACL_RT_API_aclrtSynchronizeDevice;
@@ -480,6 +495,20 @@ extern "C" aclError aclrtBinaryGetFunctionByEntryHook(
     }
     const aclError result = callback(binHandle, funcEntry, funcHandle);
     LogHookResult("aclrtBinaryGetFunctionByEntry", id, result);
+    return result;
+}
+
+extern "C" aclError aclrtBinaryEnumerateFunctionsHook(
+    const aclrtBinHandle binHandle, aclrtFuncHandle* funcHandles, uint32_t numFunctions)
+{
+    constexpr aclrtApiId id = ACL_RT_API_aclrtBinaryEnumerateFunctions;
+    const auto callback = GetDispatchTarget<aclrtBinaryEnumerateFunctionsFunc>(id);
+    if (callback == nullptr) {
+        LogMissingCallback("aclrtBinaryEnumerateFunctions", id);
+        return ACL_ERROR_UNINITIALIZE;
+    }
+    const aclError result = callback(binHandle, funcHandles, numFunctions);
+    LogHookResult("aclrtBinaryEnumerateFunctions", id, result);
     return result;
 }
 
@@ -720,10 +749,12 @@ aclApiTable& GetAclApiTable()
             FunctionToAddress(&aclrtLaunchKernelWithConfigHook),
             FunctionToAddress(&aclrtSynchronizeDeviceHook),
             FunctionToAddress(&aclrtMemcpyAsyncHook),
+            FunctionToAddress(&aclrtMemsetAsyncHook),
             FunctionToAddress(&aclrtRecordEventHook),
             FunctionToAddress(&aclrtStreamWaitEventHook),
             FunctionToAddress(&aclrtDestroyEventHook),
             FunctionToAddress(&aclrtResetEventHook),
+            FunctionToAddress(&aclrtBinaryEnumerateFunctionsHook),
         },
         {},
         {},
@@ -948,6 +979,11 @@ extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtMemcpyAsyncCall
     return RegisterCallback(ACL_RT_API_aclrtMemcpyAsync, FunctionToAddress(callback));
 }
 
+extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtMemsetAsyncCallbacks(aclrtMemsetAsyncFunc callback)
+{
+    return RegisterCallback(ACL_RT_API_aclrtMemsetAsync, FunctionToAddress(callback));
+}
+
 extern "C" ACL_TOOL_INJECTION_EXPORT int32_t acltoolRegisterAclrtMemcpyCallbacks(aclrtMemcpyFunc callback)
 {
     return RegisterCallback(ACL_RT_API_aclrtMemcpy, FunctionToAddress(callback));
@@ -992,6 +1028,12 @@ extern "C" ACL_TOOL_INJECTION_EXPORT int32_t
 acltoolRegisterAclrtBinaryGetFunctionByEntryCallbacks(aclrtBinaryGetFunctionByEntryFunc callback)
 {
     return RegisterCallback(ACL_RT_API_aclrtBinaryGetFunctionByEntry, FunctionToAddress(callback));
+}
+
+extern "C" ACL_TOOL_INJECTION_EXPORT int32_t
+acltoolRegisterAclrtBinaryEnumerateFunctionsCallbacks(aclrtBinaryEnumerateFunctionsFunc callback)
+{
+    return RegisterCallback(ACL_RT_API_aclrtBinaryEnumerateFunctions, FunctionToAddress(callback));
 }
 
 extern "C" ACL_TOOL_INJECTION_EXPORT int32_t

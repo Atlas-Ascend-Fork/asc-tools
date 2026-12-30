@@ -408,8 +408,7 @@ TEST(NpuComputeLauncher, FailedAppRemovesEmptyDataAndDoesNotPublishReport)
     const ScopedCurrentDirectory currentDirectory(workDirectory.Path());
     ASSERT_TRUE(currentDirectory.IsActive());
     const boost::filesystem::path output = workDirectory.Path() / "result.npu-rep";
-    CliConfig config = FixtureConfig(output);
-    config.program_arguments = {"--exit-code", "23"};
+    const auto config = ShellConfig("exit 23", output);
     std::string report = "old report";
     std::string error;
 
@@ -422,7 +421,7 @@ TEST(NpuComputeLauncher, FailedAppRemovesEmptyDataAndDoesNotPublishReport)
     EXPECT_EQ(error.find("latest CANN package"), std::string::npos);
 }
 
-TEST(NpuComputeLauncher, MissingHardwareInfoRemovesEmptyDataAndDoesNotPublishReport)
+TEST(NpuComputeLauncher, EmptySessionWritesOnlyStatusEvenWithNoHardwareInfo)
 {
     TestDirectory workDirectory;
     ASSERT_TRUE(!workDirectory.Path().empty());
@@ -436,9 +435,9 @@ TEST(NpuComputeLauncher, MissingHardwareInfoRemovesEmptyDataAndDoesNotPublishRep
     ASSERT_TRUE(LaunchTarget(config, &report, &error) == 3);
     ASSERT_TRUE(report.empty());
     ASSERT_TRUE(!HasCollectionDirectoryIn(workDirectory.Path()));
-    ASSERT_TRUE(boost::filesystem::is_empty(workDirectory.Path()));
     ASSERT_TRUE(!boost::filesystem::exists(output));
     ASSERT_TRUE(error.find("required artifact missing") != std::string::npos);
+    EXPECT_NE(error.find("collection-status.json"), std::string::npos);
 }
 
 TEST(NpuComputeLauncher, MissingHardwareInfoPublishesPartialReport)
@@ -499,6 +498,141 @@ TEST(NpuComputeLauncher, IncompleteResultPublishesPartialReport)
     ASSERT_TRUE(!HasCollectionDirectoryIn(workDirectory.Path()));
     ASSERT_TRUE(boost::filesystem::is_regular_file(output));
     ASSERT_TRUE(error.find("collection incomplete") != std::string::npos);
+}
+
+TEST(NpuComputeLauncher, UsesActualLaunchCountForPackedKernelLayout)
+{
+    for (const auto* mode : {"kernel-single", "kernel-filtered", "kernel-multi"}) {
+        SCOPED_TRACE(mode);
+        TestDirectory workDirectory;
+        const ScopedCurrentDirectory currentDirectory(workDirectory.Path());
+        ASSERT_TRUE(currentDirectory.IsActive());
+        const auto output = workDirectory.Path() / "result.npu-rep";
+        auto config = FixtureConfig(output, mode);
+        const bool multi = std::string(mode) == "kernel-multi";
+        if (std::string(mode) == "kernel-filtered") {
+            config.launch_skip = 1;
+            config.launch_count = 2;
+            config.kernel_name = "example_kernel";
+        }
+        if (multi) {
+            config.sections.push_back("Pipeline");
+            config.collect_pipeline = true;
+        }
+        std::string report;
+        std::string error;
+        ASSERT_EQ(LaunchTarget(config, &report, &error), 0) << error;
+        ASSERT_EQ(report, output.string());
+        std::vector<ImportedProfileEntry> entries;
+        ASSERT_TRUE(ReadImportedProfileResults(output, &entries, &error)) << error;
+        const bool flat = std::string(mode) == "kernel-single";
+        ASSERT_EQ(entries.size(), flat ? 4U : (multi ? 2U : 1U));
+        EXPECT_EQ(entries.front().name, flat ? "HardwareInfo.jsonl" : "kernel-1.npu.rep");
+        if (multi) {
+            EXPECT_EQ(entries[1].name, "kernel-2.npu.rep");
+        }
+        const auto extracted = workDirectory.Path() / "extracted";
+        ASSERT_TRUE(boost::filesystem::create_directory(extracted));
+        ASSERT_TRUE(npucompute::cli::UnpackImportedProfileResults(entries, extracted, &error)) << error;
+        const auto first = flat ? extracted : extracted / "kernel-1";
+        EXPECT_TRUE(boost::filesystem::is_regular_file(first / "HardwareInfo.jsonl"));
+        EXPECT_TRUE(boost::filesystem::is_regular_file(first / "summary.db"));
+        EXPECT_TRUE(boost::filesystem::is_regular_file(first / "summary.jsonl"));
+        if (multi) {
+            EXPECT_TRUE(boost::filesystem::is_regular_file(first / "PipeTrace.json"));
+            EXPECT_TRUE(boost::filesystem::is_regular_file(extracted / "kernel-2" / "HardwareInfo.jsonl"));
+            EXPECT_TRUE(boost::filesystem::is_regular_file(extracted / "kernel-2" / "PipeTrace.json"));
+            EXPECT_TRUE(boost::filesystem::is_regular_file(extracted / "kernel-2" / "summary.db"));
+            EXPECT_FALSE(boost::filesystem::exists(extracted / "PipeTrace.json"));
+        }
+    }
+}
+
+TEST(NpuComputeLauncher, RawKernelLayoutMatchesUnpackedReports)
+{
+    for (const auto* mode : {"kernel-single", "kernel-multi"}) {
+        SCOPED_TRACE(mode);
+        TestDirectory workDirectory;
+        const ScopedCurrentDirectory currentDirectory(workDirectory.Path());
+        ASSERT_TRUE(currentDirectory.IsActive());
+        auto config = FixtureConfig(workDirectory.Path(), mode);
+        config.no_pack = true;
+        const bool multi = std::string(mode) == "kernel-multi";
+        if (multi) {
+            config.sections.push_back("Pipeline");
+            config.collect_pipeline = true;
+        }
+        std::string report;
+        std::string error;
+        ASSERT_EQ(LaunchTarget(config, &report, &error), 0) << error;
+        const boost::filesystem::path root(report);
+        EXPECT_EQ(boost::filesystem::is_regular_file(root / "HardwareInfo.jsonl"), !multi);
+        EXPECT_EQ(boost::filesystem::is_regular_file(root / "kernel-1/HardwareInfo.jsonl"), multi);
+        EXPECT_EQ(boost::filesystem::is_regular_file(root / "kernel-2/HardwareInfo.jsonl"), multi);
+        EXPECT_FALSE(boost::filesystem::exists(root / "collection-status.json"));
+        EXPECT_EQ(boost::filesystem::is_regular_file(root / "summary.db"), !multi);
+        EXPECT_EQ(boost::filesystem::is_regular_file(root / "kernel-1/summary.db"), multi);
+        EXPECT_EQ(boost::filesystem::is_regular_file(root / "kernel-2/PipeTrace.json"), multi);
+    }
+}
+
+TEST(NpuComputeLauncher, RetainsSuccessfulKernelAndStatusWhenAnotherKernelAndTargetFail)
+{
+    for (const bool noPack : {true, false}) {
+        SCOPED_TRACE(noPack);
+        TestDirectory workDirectory;
+        const ScopedCurrentDirectory currentDirectory(workDirectory.Path());
+        ASSERT_TRUE(currentDirectory.IsActive());
+        const auto output = noPack ? workDirectory.Path() : workDirectory.Path() / "result.npu-rep";
+        auto config = FixtureConfig(output, "kernel-partial");
+        config.no_pack = noPack;
+        config.program_arguments.insert(config.program_arguments.end(), {"--exit-code", "23"});
+        std::string report;
+        std::string error;
+        ASSERT_EQ(LaunchTarget(config, &report, &error), 23) << error;
+        EXPECT_NE(error.find("APP exited with status 23"), std::string::npos);
+        ASSERT_FALSE(report.empty());
+        auto results = boost::filesystem::path(report);
+        if (!noPack) {
+            std::vector<ImportedProfileEntry> entries;
+            ASSERT_TRUE(ReadImportedProfileResults(results, &entries, &error)) << error;
+            results = workDirectory.Path() / "extracted";
+            ASSERT_TRUE(boost::filesystem::create_directory(results));
+            ASSERT_TRUE(npucompute::cli::UnpackImportedProfileResults(entries, results, &error)) << error;
+        }
+        EXPECT_FALSE(boost::filesystem::exists(results / "kernel-1"));
+        EXPECT_FALSE(boost::filesystem::exists(results / "HardwareInfo.jsonl"));
+        EXPECT_FALSE(boost::filesystem::exists(results / "collection-status.json"));
+        EXPECT_TRUE(boost::filesystem::is_regular_file(results / "kernel-2" / "HardwareInfo.jsonl"));
+        EXPECT_TRUE(boost::filesystem::is_regular_file(results / "kernel-2" / "summary.db"));
+        std::ifstream status((results / "kernel-2" / "collection-status.json").string());
+        ASSERT_TRUE(status.is_open());
+        const std::string content{std::istreambuf_iterator<char>(status), std::istreambuf_iterator<char>()};
+        EXPECT_NE(content.find("kernel-1"), std::string::npos);
+        EXPECT_NE(content.find("APP exited with status 23"), std::string::npos);
+    }
+}
+
+TEST(NpuComputeLauncher, ZeroHitsWriteSessionStatusWithoutPackingHardwareOnly)
+{
+    for (const bool noPack : {true, false}) {
+        SCOPED_TRACE(noPack);
+        TestDirectory workDirectory;
+        const ScopedCurrentDirectory currentDirectory(workDirectory.Path());
+        ASSERT_TRUE(currentDirectory.IsActive());
+        const auto output = workDirectory.Path() / "result.npu-rep";
+        auto config = FixtureConfig(noPack ? workDirectory.Path() : output, "kernel-zero");
+        config.no_pack = noPack;
+        std::string report;
+        std::string error;
+        ASSERT_EQ(LaunchTarget(config, &report, &error), 3) << error;
+        EXPECT_EQ(report.empty(), !noPack);
+        EXPECT_FALSE(boost::filesystem::exists(output));
+        EXPECT_NE(error.find("collection-status.json"), std::string::npos);
+        const boost::filesystem::directory_iterator statusDirectory(workDirectory.Path());
+        ASSERT_NE(statusDirectory, boost::filesystem::directory_iterator());
+        EXPECT_TRUE(boost::filesystem::is_regular_file(statusDirectory->path() / "collection-status.json"));
+    }
 }
 
 TEST(NpuComputeLauncher, PartialBiuErrorPublishesRawAndPackedReports)
@@ -601,7 +735,8 @@ TEST(NpuComputeLauncher, NoPackPreservesDirectoryAndCleansFailures)
     ASSERT_TRUE(!boost::filesystem::exists(boost::filesystem::path(output) / ".hardware_info.lock"));
     ASSERT_TRUE(boost::filesystem::is_empty(workDirectory.Path()));
     boost::filesystem::remove_all(output);
-    config.program_arguments = {"--exit-code", "23"};
+    config = ShellConfig("exit 23", outputDirectory.Path());
+    config.no_pack = true;
     ASSERT_TRUE(LaunchTarget(config, &output, &error) == 23);
     ASSERT_TRUE(output.empty());
     ASSERT_TRUE(boost::filesystem::is_empty(outputDirectory.Path()));

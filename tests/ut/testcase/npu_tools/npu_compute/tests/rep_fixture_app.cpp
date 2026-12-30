@@ -287,6 +287,40 @@ int main(int argc, char** argv)
             publisher.Write(bytes);
             publisher.Commit(1);
         };
+        if (mode.rfind("kernel-", 0) == 0) {
+            if (mode == "kernel-filtered" && (hello.config.launchSkip != 1 || hello.config.launchCount != 2 ||
+                                              hello.config.kernelName != "example_kernel")) {
+                throw std::runtime_error("launch filters did not reach the collector");
+            }
+            publish("HardwareInfo.jsonl", kHardwareInfo);
+            if (mode == "kernel-partial") {
+                publish("kernel-1/PipeUtilization.csv", "invalid CSV\n");
+            } else if (mode != "kernel-zero") {
+                publish("kernel-1/PipeUtilization.csv", kPipeCsv);
+                publish("kernel-1/summary.jsonl", kSummary);
+            }
+            if (mode == "kernel-multi" || mode == "kernel-partial") {
+                publish("kernel-2/PipeUtilization.csv", "block_id,pipe_utilization\n0,50\n");
+                publish("kernel-2/summary.jsonl", kSummary);
+            }
+            if (mode == "kernel-multi") {
+                for (const auto* kernel : {"kernel-1/", "kernel-2/"}) {
+                    const std::string stage = std::string(kernel) + ".biu-staging/process-uds/";
+                    publish(
+                        stage + "manifest.json",
+                        R"({"version":1,"state":"complete","status":0,"fragments":[{"resultSequence":"0","replayId":"0","deviceId":0,"file":"result-0.json","eventCount":"1"}]})");
+                    publish(
+                        stage + "result-0.json",
+                        R"({"displayTimeUnit":"ns","profilingType":"op","schemaVersion":1,"traceEvents":[{"cname":"startup","dur":0.5,"name":"SCALAR","ph":"X","pid":"group0.cubecore","tid":"SCALAR","ts":1.0}]})");
+                }
+            }
+            npucompute::ipc::Result result;
+            result.sections = hello.config.sections;
+            result.kernelLaunchCount = mode == "kernel-single" ? 1 : 3;
+            result.complete = mode != "kernel-partial" && mode != "kernel-zero";
+            result.errorCount = mode == "kernel-partial" ? 1 : 0;
+            return publisher.Finish(std::move(result)) ? exit_code : 3;
+        }
         if (mode != "empty") {
             if (mode != "missing-occupancy") {
                 if (mode == "empty-occupancy") {
@@ -399,6 +433,7 @@ int main(int argc, char** argv)
         }
         npucompute::ipc::Result result;
         result.sections = hello.config.sections;
+        result.kernelLaunchCount = mode == "empty" ? 0 : 1;
         result.rowCount = mode == "empty" ? 0 : 1;
         result.complete = mode != "incomplete";
         result.status = result.code = result.complete ? 0 : 1;

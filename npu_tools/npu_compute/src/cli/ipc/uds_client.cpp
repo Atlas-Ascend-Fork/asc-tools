@@ -131,6 +131,7 @@ void UdsClient::ReceiveFrames(
             if (frame.type == ipc::Type::Result) {
                 result.manifest = std::move(manifest);
                 const bool complete = receiver.Validate(result, config, &issues_);
+                kernel_launch_count_ = result.kernelLaunchCount;
                 channel.Send(ipc::Type::ResultAck, {}, ipc::After(ipc::kIoTimeout));
                 WaitForResultClose(channel, cancelled);
                 complete_ = complete;

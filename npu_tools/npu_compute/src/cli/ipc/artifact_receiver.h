@@ -11,6 +11,8 @@
 #define NPU_COMPUTE_ARTIFACT_RECEIVER_H
 #include "ipc/ipc.h"
 #include <boost/filesystem/path.hpp>
+#include <map>
+#include <set>
 #include <string>
 namespace npucompute::cli {
 class ArtifactReceiver {
@@ -41,7 +43,8 @@ private:
     std::string temporary_;
     std::string active_name_;
     uint64_t offset_ = 0;
-    std::vector<ipc::ManifestEntry> manifest_;
+    std::map<uint64_t, ipc::ManifestEntry> manifest_;
+    std::set<std::string> artifact_names_;
 };
 } // namespace npucompute::cli
 #endif

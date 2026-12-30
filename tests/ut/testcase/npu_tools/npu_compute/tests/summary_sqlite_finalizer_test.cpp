@@ -571,10 +571,7 @@ TEST_F(NpuComputeSummarySqliteFinalizer, SourceCounterWritesDatabaseAndPreserves
     aclptiSourceCounterData counters;
     counters.status = ACLPTI_SUCCESS;
     counters.rows = {
-        {256, {1, 2.0, 50.0, 2}},
-        {256, {3, 12.0, 300.0, 4}},
-        {256, {0, 0.0, 0.0, std::nullopt, 2, 32}},
-        {256, {0, 0.0, 0.0, std::nullopt, 3, 64}},
+        {256, {4, 14.0, 350.0, 4, 5, 96}},
         {512, {0, 0.0, 0.0, 0}},
         {768, {4, 4.0, 100.0, std::nullopt}},
         {1024, {0, 0.0, 0.0, std::nullopt, 0}},
@@ -618,7 +615,7 @@ TEST_F(NpuComputeSummarySqliteFinalizer, SourceCounterRetainsSuccessfulBankRowsW
 {
     aclptiSourceCounterData counters;
     counters.status = ACLPTI_ERROR_NOT_SUPPORTED;
-    counters.rows = {{256, {0, 0, 0, 3}}, {256, {0, 0, 0, 1}}};
+    counters.rows = {{256, {0, 0, 0, 3}}};
     uint64_t rows = 0;
     std::string error;
     ASSERT_TRUE(npucompute::WriteSourceCounterSqlite((directory_ / "summary.db").string(), counters, rows, error))

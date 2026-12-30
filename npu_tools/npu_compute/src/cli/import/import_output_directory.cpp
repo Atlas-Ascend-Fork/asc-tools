@@ -18,12 +18,10 @@
 #include <boost/system/error_code.hpp>
 
 #include <cerrno>
-#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <string>
 #include <system_error>
-#include <utility>
 
 namespace npucompute::cli {
 namespace {
@@ -31,8 +29,6 @@ namespace {
 constexpr char NPU_REP_SUFFIX[] = ".npu-rep";
 constexpr char NESTED_NPU_REP_SUFFIX[] = ".npu.rep";
 constexpr char REP_SUFFIX[] = ".rep";
-constexpr std::size_t MAXIMUM_NAME_ATTEMPTS = 128U;
-constexpr std::size_t MKDTEMP_RANDOM_LENGTH = 6U;
 
 bool Fail(const std::string& message, std::string* error)
 {
@@ -83,25 +79,9 @@ bool RemoveSuffix(std::string* name)
     return false;
 }
 
-bool ValidateInputName(const boost::filesystem::path& inputRep, std::string* error)
-{
-    std::string name = inputRep.filename().string();
-    if (!RemoveSuffix(&name)) {
-        return Fail(
-            "--import expects a report file, but '" + inputRep.string() + "' has an unsupported report file name.",
-            error);
-    }
-    return true;
-}
-
 bool ResolveOutputRoot(
-    const boost::filesystem::path& inputRep, const std::optional<std::string>& exportPath,
-    boost::filesystem::path* outputRoot, std::string* error)
+    const std::optional<std::string>& exportPath, boost::filesystem::path* outputRoot, std::string* error)
 {
-    if (!ValidateInputName(inputRep, error)) {
-        return false;
-    }
-
     boost::system::error_code currentPathError;
     const boost::filesystem::path currentDirectory = boost::filesystem::current_path(currentPathError);
     if (currentPathError) {
@@ -132,50 +112,15 @@ bool ResolveOutputRoot(
 }
 
 bool CreateTemporaryDirectory(
-    const boost::filesystem::path& outputRoot, boost::filesystem::path* temporaryPath,
-    boost::filesystem::path* finalPath, std::string* error)
+    const boost::filesystem::path& outputRoot, boost::filesystem::path* temporaryPath, std::string* error)
 {
-    const auto milliseconds =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
-    if (milliseconds.count() < 0) {
-        return Fail("import output directory timestamp is before the Unix epoch", error);
+    std::string pathTemplate = (outputRoot / ".npu-compute-import-tmp-XXXXXX").string();
+    char* created = ::mkdtemp(pathTemplate.data());
+    if (created == nullptr) {
+        return FailErrno("create import temporary directory failed in '" + outputRoot.string() + "'", error);
     }
-
-    const std::string namePrefix =
-        "npu-compute-import-" + std::to_string(milliseconds.count()) + "-" + std::to_string(::getpid()) + "-";
-    for (std::size_t attempt = 0; attempt < MAXIMUM_NAME_ATTEMPTS; ++attempt) {
-        std::string pathTemplate = (outputRoot / ("." + namePrefix + "tmp-XXXXXX")).string();
-        pathTemplate.push_back('\0');
-        char* created = ::mkdtemp(pathTemplate.data());
-        if (created == nullptr) {
-            return FailErrno("create import temporary directory failed in '" + outputRoot.string() + "'", error);
-        }
-
-        const boost::filesystem::path createdPath = created;
-        const std::string temporaryName = createdPath.filename().string();
-        const std::string randomSuffix = temporaryName.substr(temporaryName.size() - MKDTEMP_RANDOM_LENGTH);
-        const boost::filesystem::path candidateFinalPath = outputRoot / (namePrefix + randomSuffix);
-        boost::filesystem::file_status finalStatus;
-        if (!ReadStatus(candidateFinalPath, &finalStatus, error)) {
-            boost::system::error_code removeError;
-            boost::filesystem::remove(createdPath, removeError);
-            return false;
-        }
-        if (!boost::filesystem::exists(finalStatus)) {
-            *temporaryPath = createdPath;
-            *finalPath = candidateFinalPath;
-            return true;
-        }
-
-        boost::system::error_code removeError;
-        if (!boost::filesystem::remove(createdPath, removeError)) {
-            return Fail(
-                "remove colliding import temporary directory failed: " + createdPath.string() + ": " +
-                    removeError.message(),
-                error);
-        }
-    }
-    return Fail("unable to generate a unique import output directory after 128 attempts", error);
+    *temporaryPath = created;
+    return true;
 }
 
 int RenameNoReplace(const char* source, const char* target)
@@ -244,14 +189,28 @@ bool ImportOutputDirectory::Create(
     directory->CleanupTemporaryDirectory();
     directory->finalPath_.clear();
 
+    std::string reportName = inputRep.filename().string();
+    if (!RemoveSuffix(&reportName)) {
+        return Fail(
+            "--import expects a report file, but '" + inputRep.string() + "' has an unsupported report file name.",
+            error);
+    }
     boost::filesystem::path outputRoot;
-    if (!ResolveOutputRoot(inputRep, exportPath, &outputRoot, error)) {
+    if (!ResolveOutputRoot(exportPath, &outputRoot, error)) {
         return false;
     }
-    if (!CreateTemporaryDirectory(outputRoot, &directory->temporaryPath_, &directory->finalPath_, error)) {
-        directory->finalPath_.clear();
+    const boost::filesystem::path finalPath = outputRoot / ("npu_rep_" + reportName);
+    boost::filesystem::file_status finalStatus;
+    if (!ReadStatus(finalPath, &finalStatus, error)) {
         return false;
     }
+    if (boost::filesystem::exists(finalStatus)) {
+        return Fail("import output directory already exists: '" + finalPath.string() + "'", error);
+    }
+    if (!CreateTemporaryDirectory(outputRoot, &directory->temporaryPath_, error)) {
+        return false;
+    }
+    directory->finalPath_ = finalPath;
     return true;
 }
 

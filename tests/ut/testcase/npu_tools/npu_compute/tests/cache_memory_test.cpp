@@ -11,6 +11,7 @@
 #include "injection/injection_hook.h"
 #include "injection/runtime_stub_api.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
@@ -81,6 +82,7 @@ int main(int argc, char** argv)
     CHECK(RuntimeStubSetOriginFunction("aclrtFree", &Free) == 0);
     aclptiSubscribeHandle subscriber = nullptr;
     CHECK(aclptiSubscribe(&subscriber, nullptr, nullptr, nullptr) == ACLPTI_SUCCESS);
+    CHECK(aclrtSetDevice(0) == ACL_SUCCESS);
     const char* sections[] = {"PipeUtilization"};
     aclptiRangeProfilerSetConfigParams config{sections, 1};
     config.cacheControl = none ? ACLPTI_CACHE_CONTROL_NONE : ACLPTI_CACHE_CONTROL_ALL;
@@ -101,8 +103,8 @@ int main(int argc, char** argv)
     }
     if (scenario == "shadow_failure") {
         failShadow = true;
-        CHECK(aclrtMalloc(&pointer, 8, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_ERROR_PROFILING_FAILURE);
-        CHECK(pointer != nullptr && shutdownCalls == 1);
+        CHECK(aclrtMalloc(&pointer, 8, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS);
+        CHECK(pointer != nullptr && shutdownCalls == 0);
         CHECK(aclrtFree(pointer) == ACL_SUCCESS);
         CHECK(freeCalls == 1);
         return 0;
@@ -120,23 +122,24 @@ int main(int argc, char** argv)
         const auto policy = policies[index];
         CHECK(aclrtMalloc(&pointer, 8, policy) == ACL_SUCCESS);
         CHECK(mallocPolicies.size() == (index + 1) * 2);
-        CHECK(mallocPolicies[index * 2] == policy && mallocPolicies[index * 2 + 1] == policy);
+        CHECK(std::count(mallocPolicies.end() - 2, mallocPolicies.end(), policy) == 2);
         CHECK(aclrtFree(pointer) == ACL_SUCCESS);
 
         CHECK(aclrtMallocAlign32(&pointer, 8, policy) == ACL_SUCCESS);
         CHECK(alignedPolicies.size() == (index + 1) * 2);
-        CHECK(alignedPolicies[index * 2] == policy && alignedPolicies[index * 2 + 1] == policy);
+        CHECK(std::count(alignedPolicies.end() - 2, alignedPolicies.end(), policy) == 2);
         CHECK(aclrtFree(pointer) == ACL_SUCCESS);
 
         CHECK(aclrtMallocWithCfg(&pointer, 8, policy, &mallocConfig) == ACL_SUCCESS);
         CHECK(configuredPolicies.size() == (index + 1) * 2);
-        CHECK(configuredPolicies[index * 2] == policy && configuredPolicies[index * 2 + 1] == policy);
-        CHECK(configs[index * 2] == &mallocConfig && configs[index * 2 + 1] == &mallocConfig);
+        CHECK(std::count(configuredPolicies.end() - 2, configuredPolicies.end(), policy) == 2);
+        CHECK(std::count(configs.end() - 2, configs.end(), &mallocConfig) == 2);
         CHECK(aclrtFree(pointer) == ACL_SUCCESS);
     }
     CHECK(mallocCalls == 16 && freeCalls == 48);
     CHECK(aclrtMallocWithCfg(&pointer, 8, ACL_MEM_MALLOC_HUGE_FIRST, nullptr) == ACL_SUCCESS);
-    CHECK(configs.size() == 18 && configs[16] == nullptr && configs[17] == nullptr);
+    CHECK(configs.size() == 18);
+    CHECK(std::count(configs.end() - 2, configs.end(), nullptr) == 2);
     CHECK(aclrtFree(pointer) == ACL_SUCCESS);
     // Allocations no longer determine cache-control, so configuration can change before replay.
     config.cacheControl = none ? ACLPTI_CACHE_CONTROL_ALL : ACLPTI_CACHE_CONTROL_NONE;

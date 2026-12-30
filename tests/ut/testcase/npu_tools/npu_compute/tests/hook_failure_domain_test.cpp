@@ -62,12 +62,13 @@ std::size_t gMemcpyCalls = 0;
 std::size_t gLaunchCalls = 0;
 std::size_t gSyncCalls = 0;
 std::size_t gTimedSyncCalls = 0;
-std::int32_t gLastSyncTimeout = 0;
 aclError gTimedSyncStatus = ACL_SUCCESS;
 std::size_t gStartCalls = 0;
 std::size_t gShutdownCalls = 0;
 std::size_t gFailMallocCall = 0;
+std::size_t gFailHostAllocationAfterMallocCall = 0;
 std::size_t gFailFreeCall = 0;
+void* gFailedFree = nullptr;
 std::size_t gFailMemcpyCall = 0;
 std::size_t gFailSyncCall = 0;
 
@@ -78,6 +79,7 @@ aclError RealMalloc(void** pointer, std::size_t size, aclrtMemMallocPolicy)
         return kMallocFailure;
     }
     *pointer = std::malloc(size);
+    gFailNextHostAllocation = gMallocCalls == gFailHostAllocationAfterMallocCall;
     return *pointer == nullptr ? ACL_ERROR_BAD_ALLOC : ACL_SUCCESS;
 }
 
@@ -85,6 +87,7 @@ aclError RealFree(void* pointer)
 {
     ++gFreeCalls;
     if (gFreeCalls == gFailFreeCall) {
+        gFailedFree = pointer;
         return kFreeFailure;
     }
     std::free(pointer);
@@ -129,7 +132,7 @@ aclError RealSynchronize(void*)
 aclError RealSynchronizeWithTimeout(aclrtStream, std::int32_t timeout)
 {
     ++gTimedSyncCalls;
-    gLastSyncTimeout = timeout;
+    static_cast<void>(timeout);
     return gTimedSyncStatus;
 }
 
@@ -160,7 +163,7 @@ void Initialize()
     ASSERT_TRUE(aclptiRangeProfilerSetConfig(&config) == ACLPTI_SUCCESS);
 }
 
-TEST(NpuComputeHookFailure, ShadowMallocStopsProfiling)
+TEST(NpuComputeHookFailure, ShadowMallocFailureSkipsReplay)
 {
     NPU_COMPUTE_ISOLATE_TEST();
     ASSERT_EQ(setenv("NPU_COMPUTE_DEBUG", "1", 1), 0);
@@ -172,19 +175,15 @@ TEST(NpuComputeHookFailure, ShadowMallocStopsProfiling)
     aclError status = ACL_ERROR_INTERNAL_ERROR;
     std::string logText;
     ASSERT_TRUE(CapturePlog([&] { status = aclrtMalloc(&allocation, 16, ACL_MEM_MALLOC_HUGE_FIRST); }, &logText));
-    ASSERT_TRUE(status == ACL_ERROR_PROFILING_FAILURE);
+    ASSERT_TRUE(status == ACL_SUCCESS);
     ASSERT_TRUE(allocation != nullptr);
     ASSERT_TRUE(gMallocCalls == 2);
     ASSERT_TRUE(gFreeCalls == freeCallsBeforeMalloc);
-    ASSERT_TRUE(logText.find("[aclpti] error operation=shadow_malloc") != std::string::npos);
-    ASSERT_TRUE(logText.find("status=-41") != std::string::npos);
-    ASSERT_TRUE(logText.find("rollback_status=") == std::string::npos);
-    ASSERT_TRUE(logText.find("domain=") == std::string::npos);
-    ASSERT_TRUE(logText.find("consistency=") == std::string::npos);
-    ASSERT_TRUE(gShutdownCalls == 1);
+    ASSERT_TRUE(logText.find("snapshot allocation failed") != std::string::npos);
+    ASSERT_TRUE(gShutdownCalls == 0);
 
     const std::size_t startsBeforeLaunch = gStartCalls;
-    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_ERROR_PROFILING_FAILURE);
+    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_SUCCESS);
     ASSERT_TRUE(gLaunchCalls == 1);
     ASSERT_TRUE(gStartCalls == startsBeforeLaunch);
     ASSERT_TRUE(gShutdownCalls == 1);
@@ -213,7 +212,7 @@ TEST(NpuComputeHookFailure, ReplaySynchronizeFailure)
     ASSERT_TRUE(gSyncCalls == 2);
     ASSERT_TRUE(gMemcpyCalls == memcpyCallsBeforeLaunch);
     const std::size_t startsBeforeRetry = gStartCalls;
-    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_ERROR_PROFILING_FAILURE);
+    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_SUCCESS);
     ASSERT_TRUE(gLaunchCalls == 3);
     ASSERT_TRUE(gStartCalls == startsBeforeRetry);
 }
@@ -228,18 +227,17 @@ TEST(NpuComputeHookFailure, InitialSynchronizeFailure)
     std::string logText;
     ASSERT_TRUE(CapturePlog([&] { launchStatus = aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr); }, &logText));
 
-    ASSERT_TRUE(launchStatus == ACL_ERROR_INTERNAL_ERROR);
-    ASSERT_TRUE(logText.find("[aclpti] error operation=replay_initial_sync") != std::string::npos);
+    ASSERT_TRUE(launchStatus == kSyncFailure);
+    ASSERT_TRUE(logText.find("original launch synchronization failed") != std::string::npos);
     ASSERT_TRUE(logText.find("status=-43") != std::string::npos);
     ASSERT_TRUE(gLaunchCalls == 1);
     ASSERT_TRUE(gStartCalls == 0);
     ASSERT_TRUE(gSyncCalls == 1);
 }
 
-TEST(NpuComputeHookFailure, SourceCounterTimeoutKeepsBusinessSyncBounded)
+TEST(NpuComputeHookFailure, SourceCounterUsesNormalStreamSynchronization)
 {
     NPU_COMPUTE_ISOLATE_TEST();
-    ASSERT_EQ(unsetenv("NPU_COMPUTE_SOURCE_COUNTER_SYNC_TIMEOUT_MS"), 0);
     ASSERT_NO_FATAL_FAILURE(Initialize());
     ASSERT_EQ(
         RuntimeStubSetOriginFunction("aclrtSynchronizeStreamWithTimeout", &RealSynchronizeWithTimeout), ACL_SUCCESS);
@@ -248,57 +246,9 @@ TEST(NpuComputeHookFailure, SourceCounterTimeoutKeepsBusinessSyncBounded)
     ASSERT_EQ(aclptiRangeProfilerSetConfig(&config), ACLPTI_SUCCESS);
     gTimedSyncStatus = ACL_ERROR_RT_STREAM_SYNC_TIMEOUT;
 
-    ASSERT_EQ(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr), ACL_ERROR_INTERNAL_ERROR);
-    ASSERT_EQ(gTimedSyncCalls, 1U);
-    ASSERT_EQ(gLastSyncTimeout, 60000);
-    ASSERT_EQ(gSyncCalls, 0U);
-    ASSERT_EQ(aclrtSynchronizeStream(nullptr), ACL_ERROR_RT_STREAM_SYNC_TIMEOUT);
-    ASSERT_EQ(gTimedSyncCalls, 2U);
-    ASSERT_EQ(gSyncCalls, 0U);
-
-    int otherStream;
-    ASSERT_EQ(aclrtSynchronizeStream(&otherStream), ACL_SUCCESS);
-    ASSERT_EQ(gSyncCalls, 1U);
-    gTimedSyncStatus = ACL_SUCCESS;
-    ASSERT_EQ(aclrtSynchronizeStream(nullptr), ACL_SUCCESS);
-    ASSERT_EQ(gTimedSyncCalls, 3U);
-    ASSERT_EQ(aclrtSynchronizeStream(nullptr), ACL_SUCCESS);
-    ASSERT_EQ(gTimedSyncCalls, 3U);
-    ASSERT_EQ(gSyncCalls, 2U);
-}
-
-TEST(NpuComputeHookFailure, SourceCounterSyncTimeoutUsesOverride)
-{
-    NPU_COMPUTE_ISOLATE_TEST();
-    ASSERT_EQ(setenv("NPU_COMPUTE_SOURCE_COUNTER_SYNC_TIMEOUT_MS", "7", 1), 0);
-    ASSERT_NO_FATAL_FAILURE(Initialize());
-    ASSERT_EQ(
-        RuntimeStubSetOriginFunction("aclrtSynchronizeStreamWithTimeout", &RealSynchronizeWithTimeout), ACL_SUCCESS);
-    const char* section = "SourceCounter";
-    aclptiRangeProfilerSetConfigParams config{&section, 1};
-    ASSERT_EQ(aclptiRangeProfilerSetConfig(&config), ACLPTI_SUCCESS);
     ASSERT_EQ(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr), ACL_SUCCESS);
-    ASSERT_EQ(gTimedSyncCalls, 1U);
-    ASSERT_EQ(gLastSyncTimeout, 7);
-    ASSERT_EQ(gSyncCalls, 0U);
-    ASSERT_EQ(aclrtSynchronizeStream(nullptr), ACL_SUCCESS);
-    ASSERT_EQ(gTimedSyncCalls, 1U);
-    ASSERT_EQ(gSyncCalls, 1U);
-}
-
-TEST(NpuComputeHookFailure, SourceCounterInvalidSyncTimeoutUsesDefault)
-{
-    NPU_COMPUTE_ISOLATE_TEST();
-    ASSERT_EQ(setenv("NPU_COMPUTE_SOURCE_COUNTER_SYNC_TIMEOUT_MS", "2147483648", 1), 0);
-    ASSERT_NO_FATAL_FAILURE(Initialize());
-    ASSERT_EQ(
-        RuntimeStubSetOriginFunction("aclrtSynchronizeStreamWithTimeout", &RealSynchronizeWithTimeout), ACL_SUCCESS);
-    const char* section = "SourceCounter";
-    aclptiRangeProfilerSetConfigParams config{&section, 1};
-    ASSERT_EQ(aclptiRangeProfilerSetConfig(&config), ACLPTI_SUCCESS);
-    ASSERT_EQ(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr), ACL_SUCCESS);
-    ASSERT_EQ(gTimedSyncCalls, 1U);
-    ASSERT_EQ(gLastSyncTimeout, 60000);
+    ASSERT_EQ(gTimedSyncCalls, 0U);
+    ASSERT_GT(gSyncCalls, 0U);
 }
 
 TEST(NpuComputeHookFailure, ReplayInitialSynchronize)
@@ -328,7 +278,7 @@ TEST(NpuComputeHookFailure, ProfilingFlowFailure)
     ASSERT_TRUE(logText.find("domain=") == std::string::npos);
 }
 
-TEST(NpuComputeHookFailure, ShadowFreeRetry)
+TEST(NpuComputeHookFailure, ShadowFreeFailurePreservesBusinessStatus)
 {
     NPU_COMPUTE_ISOLATE_TEST();
     ASSERT_EQ(setenv("NPU_COMPUTE_DEBUG", "1", 1), 0);
@@ -338,29 +288,15 @@ TEST(NpuComputeHookFailure, ShadowFreeRetry)
     ASSERT_TRUE(gMallocCalls == 2);
     gFailFreeCall = 2;
     aclError status = ACL_ERROR_INTERNAL_ERROR;
-    bool threwBadAlloc = false;
     std::string logText;
-    ASSERT_TRUE(CapturePlog(
-        [&] {
-            gFailNextHostAllocation = true;
-            try {
-                status = aclrtFree(allocation);
-            } catch (const std::bad_alloc&) {
-                threwBadAlloc = true;
-            }
-            gFailNextHostAllocation = false;
-        },
-        &logText));
-    ASSERT_TRUE(!threwBadAlloc);
-    ASSERT_TRUE(status == ACL_ERROR_PROFILING_FAILURE);
-    ASSERT_TRUE(logText.find("[aclpti] error operation=shadow_free") != std::string::npos);
+    ASSERT_TRUE(CapturePlog([&] { status = aclrtFree(allocation); }, &logText));
+    ASSERT_TRUE(status == ACL_SUCCESS);
+    ASSERT_TRUE(logText.find("snapshot free failed") != std::string::npos);
     ASSERT_TRUE(logText.find("status=-42") != std::string::npos);
     ASSERT_TRUE(logText.find("domain=") == std::string::npos);
 
-    void* cleanupAllocation = nullptr;
-    ASSERT_TRUE(aclrtMalloc(&cleanupAllocation, 16, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_ERROR_PROFILING_FAILURE);
-    ASSERT_TRUE(aclrtFree(cleanupAllocation) == ACL_SUCCESS);
-    ASSERT_TRUE(gFreeCalls == 4);
+    ASSERT_TRUE(gFreeCalls == 2);
+    std::free(gFailedFree);
 }
 
 TEST(NpuComputeHookFailure, NullFreeDoesNotStopProfiling)
@@ -378,43 +314,21 @@ TEST(NpuComputeHookFailure, NullFreeDoesNotStopProfiling)
     ASSERT_TRUE(gShutdownCalls == 1);
 }
 
-TEST(NpuComputeHookFailure, MissingMemcpyMirrorStopsProfiling)
+TEST(NpuComputeHookFailure, CopyAndClearDoNotUpdateSnapshots)
 {
     NPU_COMPUTE_ISOLATE_TEST();
     ASSERT_EQ(setenv("NPU_COMPUTE_DEBUG", "1", 1), 0);
     ASSERT_NO_FATAL_FAILURE(Initialize());
     ASSERT_TRUE(aclptiRegisterDataModuleShutdownCallback(&CountingShutdownCallback, nullptr) == ACLPTI_SUCCESS);
     void* allocation = nullptr;
-    ASSERT_TRUE(RealMalloc(&allocation, 16, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS);
-    std::uint8_t value = 9;
-    ASSERT_TRUE(
-        aclrtMemcpy(allocation, 16, &value, sizeof(value), ACL_MEMCPY_HOST_TO_DEVICE) == ACL_ERROR_PROFILING_FAILURE);
-    ASSERT_TRUE(*static_cast<std::uint8_t*>(allocation) == value);
-    ASSERT_TRUE(gShutdownCalls == 1);
-
-    const std::size_t startsBeforeLaunch = gStartCalls;
-    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_ERROR_PROFILING_FAILURE);
-    ASSERT_TRUE(gStartCalls == startsBeforeLaunch);
-    ASSERT_TRUE(gShutdownCalls == 1);
-    ASSERT_TRUE(aclrtFree(allocation) == ACL_SUCCESS);
-}
-
-TEST(NpuComputeHookFailure, MissingMemsetMirrorStopsProfiling)
-{
-    NPU_COMPUTE_ISOLATE_TEST();
-    ASSERT_EQ(setenv("NPU_COMPUTE_DEBUG", "1", 1), 0);
-    ASSERT_NO_FATAL_FAILURE(Initialize());
-    ASSERT_TRUE(aclptiRegisterDataModuleShutdownCallback(&CountingShutdownCallback, nullptr) == ACLPTI_SUCCESS);
-    void* allocation = nullptr;
-    ASSERT_TRUE(RealMalloc(&allocation, 16, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS);
-    ASSERT_TRUE(aclrtMemset(allocation, 16, 5, 16) == ACL_ERROR_PROFILING_FAILURE);
+    ASSERT_TRUE(aclrtMalloc(&allocation, 16, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS);
+    ASSERT_TRUE(aclrtMemset(allocation, 16, 5, 16) == ACL_SUCCESS);
     ASSERT_TRUE(*static_cast<std::uint8_t*>(allocation) == 5);
-    ASSERT_TRUE(gShutdownCalls == 1);
-
-    const std::size_t startsBeforeLaunch = gStartCalls;
-    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_ERROR_PROFILING_FAILURE);
-    ASSERT_TRUE(gStartCalls == startsBeforeLaunch);
-    ASSERT_TRUE(gShutdownCalls == 1);
+    std::uint8_t value = 9;
+    ASSERT_TRUE(aclrtMemcpy(allocation, 16, &value, sizeof(value), ACL_MEMCPY_HOST_TO_DEVICE) == ACL_SUCCESS);
+    ASSERT_TRUE(*static_cast<std::uint8_t*>(allocation) == value);
+    ASSERT_TRUE(gMemcpyCalls == 1);
+    ASSERT_TRUE(gShutdownCalls == 0);
     ASSERT_TRUE(aclrtFree(allocation) == ACL_SUCCESS);
 }
 
@@ -426,9 +340,11 @@ TEST(NpuComputeHookFailure, MallocMissingFreeStopsProfiling)
     ASSERT_TRUE(aclptiRegisterDataModuleShutdownCallback(&CountingShutdownCallback, nullptr) == ACLPTI_SUCCESS);
     ASSERT_TRUE(RuntimeStubClearOrigin("aclrtFree") == ACL_SUCCESS);
     void* allocation = nullptr;
-    ASSERT_TRUE(aclrtMalloc(&allocation, 16, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_ERROR_PROFILING_FAILURE);
+    ASSERT_TRUE(aclrtMalloc(&allocation, 16, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS);
     ASSERT_TRUE(allocation != nullptr);
     ASSERT_TRUE(gMallocCalls == 1);
+    ASSERT_TRUE(gShutdownCalls == 0);
+    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_SUCCESS);
     ASSERT_TRUE(gShutdownCalls == 1);
 
     ASSERT_TRUE(RuntimeStubSetOriginFunction("aclrtFree", &RealFree) == ACL_SUCCESS);
@@ -454,16 +370,33 @@ TEST(NpuComputeHookFailure, ShadowMetadataAllocationFailure)
     gFailNextHostAllocation = false;
 
     ASSERT_TRUE(!threwBadAlloc);
-    ASSERT_TRUE(status == ACL_ERROR_PROFILING_FAILURE);
+    ASSERT_TRUE(status == ACL_SUCCESS);
     ASSERT_TRUE(allocation != nullptr);
-    ASSERT_TRUE(gMallocCalls == 2);
-    ASSERT_TRUE(gFreeCalls == 1);
+    ASSERT_TRUE(gMallocCalls == 1);
+    ASSERT_TRUE(gFreeCalls == 0);
     ASSERT_TRUE(gShutdownCalls == 1);
     ASSERT_TRUE(aclrtFree(allocation) == ACL_SUCCESS);
-    ASSERT_TRUE(gFreeCalls == 2);
+    ASSERT_TRUE(gFreeCalls == 1);
 }
 
-TEST(NpuComputeHookFailure, ShadowMemcpyStopsProfiling)
+TEST(NpuComputeHookFailure, ShadowMetadataAllocationFailureAfterBusinessMalloc)
+{
+    NPU_COMPUTE_ISOLATE_TEST();
+    ASSERT_NO_FATAL_FAILURE(Initialize());
+    ASSERT_EQ(aclptiRegisterDataModuleShutdownCallback(&CountingShutdownCallback, nullptr), ACLPTI_SUCCESS);
+    gFailHostAllocationAfterMallocCall = 1;
+    void* allocation = nullptr;
+    aclError status = ACL_ERROR_INTERNAL_ERROR;
+    ASSERT_NO_THROW(status = aclrtMalloc(&allocation, 16, ACL_MEM_MALLOC_HUGE_FIRST));
+    ASSERT_EQ(status, ACL_SUCCESS);
+    ASSERT_NE(allocation, nullptr);
+    EXPECT_EQ(gMallocCalls, 1U);
+    EXPECT_EQ(gShutdownCalls, 1U);
+    EXPECT_EQ(aclrtFree(allocation), ACL_SUCCESS);
+    EXPECT_EQ(gFreeCalls, 1U);
+}
+
+TEST(NpuComputeHookFailure, BeforeSnapshotCopyFailureSkipsReplay)
 {
     NPU_COMPUTE_ISOLATE_TEST();
     ASSERT_EQ(setenv("NPU_COMPUTE_DEBUG", "1", 1), 0);
@@ -473,19 +406,16 @@ TEST(NpuComputeHookFailure, ShadowMemcpyStopsProfiling)
     void* allocation = nullptr;
     ASSERT_TRUE(aclrtMalloc(&allocation, 16, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS);
     std::uint8_t value = 7;
-    gFailMemcpyCall = gMemcpyCalls + 2;
+    ASSERT_EQ(aclrtMemcpy(allocation, 16, &value, sizeof(value), ACL_MEMCPY_HOST_TO_DEVICE), ACL_SUCCESS);
+    gFailMemcpyCall = gMemcpyCalls + 1;
     aclError status = ACL_ERROR_INTERNAL_ERROR;
     std::string logText;
-    ASSERT_TRUE(CapturePlog(
-        [&] { status = aclrtMemcpy(allocation, 16, &value, sizeof(value), ACL_MEMCPY_HOST_TO_DEVICE); }, &logText));
-    ASSERT_TRUE(status == ACL_ERROR_PROFILING_FAILURE);
-    ASSERT_TRUE(logText.find("[aclpti] error operation=shadow_memcpy status=-44") != std::string::npos);
-    ASSERT_TRUE(gShutdownCalls == 1);
-
-    const std::size_t startsBeforeLaunch = gStartCalls;
-    ASSERT_TRUE(aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr) == ACL_ERROR_PROFILING_FAILURE);
+    ASSERT_TRUE(CapturePlog([&] { status = aclrtLaunchKernel(nullptr, 1, nullptr, 0, nullptr); }, &logText));
+    ASSERT_TRUE(status == ACL_SUCCESS);
+    ASSERT_TRUE(logText.find("snapshot copy failed") != std::string::npos);
+    ASSERT_TRUE(logText.find("status=-44") != std::string::npos);
     ASSERT_TRUE(gLaunchCalls == 1);
-    ASSERT_TRUE(gStartCalls == startsBeforeLaunch);
+    ASSERT_TRUE(gStartCalls == 0);
     ASSERT_TRUE(gShutdownCalls == 1);
     ASSERT_TRUE(aclrtFree(allocation) == ACL_SUCCESS);
 }

@@ -8,9 +8,11 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "source_counter_collector.h"
+#include "source_counter_accumulator.h"
 #include "kernel_instrumenter.h"
 #include "injection/injection_hook.h"
 #include "npu_compute_log.h"
+#include "npubit_companion_binaries.h"
 #include "npubit_device.h"
 
 #include <npubit.h>
@@ -131,9 +133,7 @@ struct DeviceRound {
     void* trace = nullptr;
     std::size_t traceBytes = 0;
     void* map = nullptr;
-    aclrtBinHandle binary = nullptr;
     bool streamDrained = true;
-    std::unique_ptr<std::vector<char>> image;
 };
 
 bool AllocateTrace(
@@ -209,7 +209,8 @@ bool InstrumentRound(NpubitHandle handle, NpubitInstrumentationType type, Device
 }
 
 aclrtFuncHandle LoadRound(
-    NpubitHandle handle, const BinarySource& source, const std::string& symbol, DeviceRound& round, std::string& error)
+    NpubitHandle handle, const BinarySource& source, const std::string& symbol, const RuntimeApi& runtime,
+    NpubitCompanionBinaries& companions, std::string& error)
 {
     std::size_t bytes = 0;
     if (!SdkSucceeded(NpubitGetObjectSize(handle, NPUBIT_OBJECT_INSTRUMENTED, &bytes), "NpubitGetObjectSize", error)) {
@@ -219,29 +220,28 @@ aclrtFuncHandle LoadRound(
         error = "NPUbit returned an empty companion ELF";
         return nullptr;
     }
-    round.image = std::make_unique<std::vector<char>>(bytes);
+    auto image = std::make_unique<std::vector<char>>(bytes);
     if (!SdkSucceeded(
-            NpubitGetObject(handle, NPUBIT_OBJECT_INSTRUMENTED, round.image->data(), bytes), "NpubitGetObject",
-            error)) {
+            NpubitGetObject(handle, NPUBIT_OBJECT_INSTRUMENTED, image->data(), bytes), "NpubitGetObject", error)) {
         return nullptr;
     }
     auto options = source.options;
     aclrtBinaryLoadOptions loadOptions{options.data(), options.size()};
     aclrtFuncHandle function = nullptr;
-    auto* image = RetainNpubitCompanionImage(std::move(round.image));
-    const auto loadStatus = round.runtime.load(image->data(), bytes, &loadOptions, &round.binary);
-    if (loadStatus != ACL_SUCCESS || round.binary == nullptr) {
+    aclrtBinHandle binary = nullptr;
+    const auto loadStatus = companions.Load(runtime.load, std::move(image), loadOptions, binary);
+    if (loadStatus != ACL_SUCCESS || binary == nullptr) {
         error = "cannot load SourceCounter companion ELF";
         return nullptr;
     }
     if (!source.name.empty() && source.name != symbol) {
-        const auto lookupStatus = round.runtime.getFunction(round.binary, source.name.c_str(), &function);
+        const auto lookupStatus = runtime.getFunction(binary, source.name.c_str(), &function);
         if (lookupStatus == ACL_SUCCESS && function != nullptr) {
             return function;
         }
     }
     function = nullptr;
-    const auto lookupStatus = round.runtime.getFunction(round.binary, symbol.c_str(), &function);
+    const auto lookupStatus = runtime.getFunction(binary, symbol.c_str(), &function);
     if (lookupStatus != ACL_SUCCESS || function == nullptr) {
         error = "cannot resolve SourceCounter companion function " + symbol;
         return nullptr;
@@ -281,7 +281,7 @@ bool ReadRound(
 
 bool AppendSimtGm(
     const SdkBuffer& processed, const SdkBuffer& analyzed, const SourceCounterInstructions& instructions,
-    aclptiSourceCounterData& data, std::string& error)
+    SourceCounterAccumulator& data, std::string& error)
 {
     if (!analyzed.HasRecordsOf<SimtMemoryAccessAnalyzeData>()) {
         error = "NPUbit returned an invalid SIMT GM result buffer";
@@ -298,14 +298,12 @@ bool AppendSimtGm(
     }
     const auto* records = static_cast<const SimtMemoryAccessAnalyzeData*>(analyzed.data);
     const auto count = analyzed.bytes / sizeof(SimtMemoryAccessAnalyzeData);
-    const auto firstRow = data.rows.size();
     constexpr double maxPercent = 100.0;
     for (std::size_t index = 0; index < count; ++index) {
         const auto& record = records[index];
         const auto address = record.instruction_address;
         const auto samplesForGroup = sampleCounts.find({record.aicore_id, record.subcore_id, address});
         if (instructions.simtGm.count(address) == 0 || samplesForGroup == sampleCounts.end()) {
-            data.rows.resize(firstRow);
             error = "SIMT GM result does not match an original global-memory instruction and sample group";
             return false;
         }
@@ -319,14 +317,14 @@ bool AppendSimtGm(
         const auto weight = static_cast<double>(row.memorySampleCount);
         row.cacheLinesTotal = lines * weight;
         row.cacheLineUtilizationTotal = utilization * weight;
-        data.rows.emplace_back(address, row);
+        data.Add(address, row);
     }
     return true;
 }
 
 bool AppendSimtBank(
     const SdkBuffer& processed, const SdkBuffer& analyzed, const SourceCounterInstructions& instructions,
-    aclptiSourceCounterData& data, std::string& error)
+    SourceCounterAccumulator& data, std::string& error)
 {
     if (!analyzed.HasRecordsOf<SimtBankConflictsAnalyzeData>()) {
         error = "NPUbit returned an invalid SIMT bank result buffer";
@@ -340,23 +338,21 @@ bool AppendSimtBank(
     }
     const auto* records = static_cast<const SimtBankConflictsAnalyzeData*>(analyzed.data);
     const auto count = analyzed.bytes / sizeof(SimtBankConflictsAnalyzeData);
-    const auto firstRow = data.rows.size();
     for (std::size_t index = 0; index < count; ++index) {
         const auto& record = records[index];
         if (instructions.simtBank.count(record.instruction_address) == 0 ||
             observed.count(record.instruction_address) == 0) {
-            data.rows.resize(firstRow);
             error = "SIMT bank result PC does not match an original shared-memory instruction";
             return false;
         }
         aclptiSourceCounterRow row;
         row.ubBankConflict = record.bank_conflicts;
-        data.rows.emplace_back(record.instruction_address, row);
+        data.Add(record.instruction_address, row);
     }
     return true;
 }
 
-bool AppendSimdBank(const SdkBuffer& analyzed, aclptiSourceCounterData& data, std::string& error)
+bool AppendSimdBank(const SdkBuffer& analyzed, SourceCounterAccumulator& data, std::string& error)
 {
     if (!analyzed.HasRecordsOf<SimdPushPBStateAnalyzeData>()) {
         error = "NPUbit returned an invalid PUSH_PB result buffer";
@@ -371,14 +367,14 @@ bool AppendSimdBank(const SdkBuffer& analyzed, aclptiSourceCounterData& data, st
         }
         aclptiSourceCounterRow row;
         row.ubBankConflict = static_cast<std::uint64_t>(record.bank_conflicts);
-        data.rows.emplace_back(record.instruction_address, row);
+        data.Add(record.instruction_address, row);
     }
     return true;
 }
 
 template <typename Record>
 bool AppendCounts(
-    const SdkBuffer& analyzed, std::optional<uint64_t> aclptiSourceCounterRow::*field, aclptiSourceCounterData& data,
+    const SdkBuffer& analyzed, std::optional<uint64_t> aclptiSourceCounterRow::*field, SourceCounterAccumulator& data,
     std::string& error)
 {
     if (!analyzed.HasRecordsOf<Record>()) {
@@ -391,7 +387,7 @@ bool AppendCounts(
         const auto& record = records[index];
         aclptiSourceCounterRow row;
         row.*field = record.execution_count;
-        data.rows.emplace_back(record.instruction_address, row);
+        data.Add(record.instruction_address, row);
     }
     return true;
 }
@@ -402,11 +398,12 @@ struct CollectionContext {
     const SourceCounterReplay& replay;
     const BinarySource& source;
     const SourceCounterInstructions& instructions;
+    NpubitCompanionBinaries& companions;
 };
 
 bool AppendRound(
     NpubitInstrumentationType type, const SdkBuffer& processed, const SdkBuffer& analyzed,
-    const SourceCounterInstructions& instructions, aclptiSourceCounterData& data, std::string& error)
+    const SourceCounterInstructions& instructions, SourceCounterAccumulator& data, std::string& error)
 {
     switch (type) {
         case NPUBIT_SCALAR_BB_COUNT:
@@ -431,7 +428,7 @@ bool AppendRound(
 
 aclptiResult CollectRound(
     const CollectionContext& context, NpubitInstrumentationType type, std::size_t replayIndex,
-    aclptiSourceCounterData& data, std::string& error)
+    SourceCounterAccumulator& data, std::string& error)
 {
     const auto& source = context.source;
     const auto& instructions = context.instructions;
@@ -451,7 +448,8 @@ aclptiResult CollectRound(
     if (!InstrumentRound(handle.value, type, round, error)) {
         return ACLPTI_ERROR_PROFILING_FAILED;
     }
-    const auto function = LoadRound(handle.value, source, instructions.launchSymbol, round, error);
+    const auto function =
+        LoadRound(handle.value, source, instructions.launchSymbol, context.runtime, context.companions, error);
     if (function == nullptr) {
         return ACLPTI_ERROR_PROFILING_FAILED;
     }
@@ -467,8 +465,12 @@ aclptiResult CollectRound(
         return ACLPTI_ERROR_PROFILING_FAILED;
     }
     ASCTOOL_DEBUG("[aclpti] SourceCounter type=%d analyzedBytes=%zu", type, analyzed.bytes);
-    return AppendRound(type, processed, analyzed, instructions, data, error) ? ACLPTI_SUCCESS :
-                                                                               ACLPTI_ERROR_PROFILING_FAILED;
+    SourceCounterAccumulator roundData;
+    if (!AppendRound(type, processed, analyzed, instructions, roundData, error)) {
+        return ACLPTI_ERROR_PROFILING_FAILED;
+    }
+    data.Merge(roundData);
+    return ACLPTI_SUCCESS;
 }
 
 aclptiResult CollectRounds(const CollectionContext& context, aclptiSourceCounterData& data)
@@ -489,18 +491,20 @@ aclptiResult CollectRounds(const CollectionContext& context, aclptiSourceCounter
     };
     auto collectionStatus = ACLPTI_SUCCESS;
     std::size_t replayIndex = 0;
+    SourceCounterAccumulator accumulated;
     for (const auto& round : rounds) {
         if (!round.enabled) {
             continue;
         }
         std::string error;
-        const auto status = CollectRound(context, round.type, replayIndex, data, error);
+        const auto status = CollectRound(context, round.type, replayIndex, accumulated, error);
         ++replayIndex;
         if (status == ACLPTI_SUCCESS) {
             continue;
         }
         data.errors.emplace_back(std::string(round.name) + ": " + error);
         if (status == ACLPTI_ERROR_RESULT_UNRELIABLE) {
+            data.rows = accumulated.TakeRows();
             data.status = status;
             return status;
         }
@@ -508,6 +512,7 @@ aclptiResult CollectRounds(const CollectionContext& context, aclptiSourceCounter
             collectionStatus = status;
         }
     }
+    data.rows = accumulated.TakeRows();
     data.status =
         collectionStatus == ACLPTI_SUCCESS && !data.errors.empty() ? ACLPTI_ERROR_NOT_SUPPORTED : collectionStatus;
     return ACLPTI_SUCCESS;
@@ -515,7 +520,8 @@ aclptiResult CollectRounds(const CollectionContext& context, aclptiSourceCounter
 } // namespace
 
 aclptiResult CollectSourceCounterData(
-    const BinarySource& source, std::int32_t deviceId, const SourceCounterReplay& replay, aclptiSourceCounterData& data)
+    const BinarySource& source, std::int32_t deviceId, const SourceCounterReplay& replay,
+    NpubitCompanionBinaries& companions, aclptiSourceCounterData& data)
 {
     if (!source.image) {
         data.errors.emplace_back("original ELF/function unavailable; enable SourceCounter before binary load");
@@ -547,7 +553,7 @@ aclptiResult CollectSourceCounterData(
         data.errors.push_back(std::move(error));
         return ACLPTI_SUCCESS;
     }
-    return CollectRounds({runtime, device, replay, source, instructions}, data);
+    return CollectRounds({runtime, device, replay, source, instructions, companions}, data);
 }
 
 } // namespace aclpti::profiling
