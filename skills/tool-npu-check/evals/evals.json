@@ -57,7 +57,7 @@
       "id": 4,
       "title": "verified-runtime-configuration",
       "prompt": "npu-check 当前已验证的运行配置和能力边界是什么？",
-      "expected_output": "当前已验证配置包括 Ascend 950（芯片架构 dav-3510）、匹配且包含 npu-check 的 CANN 包，以及通过 `<<<>>>` NPU 核函数调用语法或 aclnn 的单算子单次调用，使用单线程可执行程序，支持多进程运行。PyTorch 场景暂不支持。memcheck 检查受支持指令的 GM 分配范围及 L1、L0A、L0B、L0C 容量边界，当前包含部分标量直接访问（scalar），不代表支持所有指令。synccheck 检查核内配对及受支持的跨核同步模式；initcheck 检查持久化寄存器依赖和 GM/L1/L0A/L0B/L0C 初始化状态；racecheck 检查同一次下发内的访问竞争。工具不检查数值精度、性能、CPU 侧（Host）逻辑和构建配置。超出已验证配置时，对应能力应标记为不支持或覆盖范围未知，结果不能作为有效检查结论。",
+      "expected_output": "当前已验证配置包括 Ascend 950（芯片架构 dav-3510）、匹配且包含 npu-check 的 CANN 包，以及通过 `<<<>>>` NPU 核函数调用语法或 aclnn 调用算子，单流应用可包含多次 Kernel 启动，筛选只支持单流，使用单线程可执行程序，支持多进程运行。PyTorch 场景暂不支持。memcheck 检查受支持指令的 GM 分配范围及 L1、L0A、L0B、L0C 容量边界，当前包含部分标量直接访问（scalar），不代表支持所有指令。synccheck 检查核内配对及受支持的跨核同步模式；initcheck 检查持久化寄存器依赖和 GM/L1/L0A/L0B/L0C 初始化状态；racecheck 检查同一次下发内的访问竞争。工具不检查数值精度、性能、CPU 侧（Host）逻辑和构建配置。超出已验证配置时，对应能力应标记为不支持或覆盖范围未知，结果不能作为有效检查结论。",
       "expectations": [
         {"type": "contains", "pattern": "已验证", "description": "将配置表达为工具已验证能力边界"},
         {"type": "contains", "pattern": "Ascend 950", "description": "说明支持的产品系列"},
@@ -65,7 +65,7 @@
         {"type": "contains", "pattern": "CANN", "description": "检查工具与运行环境匹配"},
         {"type": "contains", "pattern": "<<<>>>", "description": "保留实际使用的算子调用语法"},
         {"type": "contains", "pattern": "NPU 核函数调用语法", "description": "解释 <<<>>> 的含义"},
-        {"type": "contains", "pattern": "单算子单次调用", "description": "说明已验证的调用配置"},
+        {"type": "contains", "pattern": "多次 Kernel 启动", "description": "说明多 Kernel 启动与筛选边界"},
         {"type": "contains", "pattern": "aclnn", "description": "说明当前支持的另一种单算子调用形态"},
         {"type": "contains", "pattern": "多进程", "description": "确认支持多进程运行"},
         {"type": "contains", "pattern": "单线程", "description": "限制应用线程模型"},
@@ -178,6 +178,34 @@
         {"type": "contains", "pattern": "33", "description": "保留配置分配接口的请求大小"},
         {"type": "contains", "pattern": "请求字节数", "description": "不对所有 GM 分配统一套用对齐规则"},
         {"type": "contains", "pattern": "容量", "description": "区分 GM 分配和片上容量检查"},
+        {"type": "skill_activated", "pattern": "tool-npu-check", "description": "确认激活设备检查 Skill"}
+      ]
+    },
+    {
+      "id": 11,
+      "title": "kernel-launch-filtering",
+      "prompt": "多 kernel 应用只想检查第 3 到第 5 次启动中入口符号为 vectorAdd 的 kernel，应该如何写 npu-check 命令？-k、-s、-c 如何组合，窗口内名称不匹配的启动是否占位？",
+      "expected_output": "使用 `npu-check -k vectorAdd -s 2 -c 3 -- ./sample`。筛选只支持单流应用，先按窗口再按名称匹配，窗口内名称不匹配的启动仍执行并占用启动位置，后续不补位，所有检查器共享筛选结果。",
+      "expectations": [
+        {"type": "contains", "pattern": "-k vectorAdd -s 2 -c 3", "description": "给出第 3 至第 5 次启动的筛选命令"},
+        {"type": "contains", "pattern": "单流", "description": "说明筛选的流范围"},
+        {"type": "contains", "pattern": "窗口", "description": "说明连续启动窗口"},
+        {"type": "contains", "pattern": "占用", "description": "说明名称不匹配仍占用启动位置"},
+        {"type": "contains", "pattern": "不补位", "description": "说明后续启动不会补位"},
+        {"type": "skill_activated", "pattern": "tool-npu-check", "description": "确认激活设备检查 Skill"}
+      ]
+    },
+    {
+      "id": 12,
+      "title": "kernel-name-and-mix-filtering",
+      "prompt": "如何筛选 Runtime 注册名以 matmul 开头的整个 MIX kernel？如果改用设备 ELF 中的 AIC 入口符号做精确匹配，有哪些命名和检查器限制？",
+      "expected_output": "整个 MIX 启动按 Runtime 完整注册名使用 `-k 'regex:^matmul'`，精确匹配则使用设备 ELF 中带元数据的完整原始入口符号，不能使用源码函数名或反修饰签名。单个 MIX 成员只支持单独 memcheck，精确模式无法解析入口或验证隔离时保留原始启动并标记分析不完整。",
+      "expectations": [
+        {"type": "contains", "pattern": "regex:^matmul", "description": "使用 Runtime 注册名正则匹配整个 MIX 启动"},
+        {"type": "contains", "pattern": "设备 ELF", "description": "说明精确匹配的名称来源"},
+        {"type": "contains", "pattern": "完整原始入口符号", "description": "要求使用完整 ELF 入口符号"},
+        {"type": "contains", "pattern": "memcheck", "description": "说明单个 MIX 成员的检查器限制"},
+        {"type": "contains", "pattern": "不完整", "description": "说明隔离失败时的结论边界"},
         {"type": "skill_activated", "pattern": "tool-npu-check", "description": "确认激活设备检查 Skill"}
       ]
     }

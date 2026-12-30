@@ -1,6 +1,6 @@
 ---
 name: tool-npu-check
-description: npu-check NPU 运行正确性检查工具使用指导，覆盖检查能力、运行配置、命令用法和报告结论边界。触发：用户明确询问 npu-check、memcheck、synccheck、initcheck、racecheck，或要求解读 npu-check 检查报告。
+description: npu-check NPU 运行正确性检查工具使用指导，覆盖检查能力、运行配置、命令用法、报告结论边界和 Kernel 启动筛选。触发：用户明确询问 npu-check、memcheck、synccheck、initcheck、racecheck、-k、--kernel-name、-s、--launch-skip、-c、--launch-count，或要求解读 npu-check 检查报告、筛选或指定 Kernel 启动。
 ---
 
 # npu-check 工具能力与报告分析
@@ -13,6 +13,7 @@ description: npu-check NPU 运行正确性检查工具使用指导，覆盖检�
 - **片上内存（L1/L0）**：核内的存储空间；本 Skill 中 memcheck 的片上检查范围为受支持的 L1、L0A、L0B、L0C 访问。
 - **Host/Device**：Host 指运行应用的 CPU 侧；Device 指执行核函数的 NPU 侧。
 - **核函数（kernel）**：在 NPU 上执行的函数；一次核函数调用称为一次下发（launch）。
+- **入口符号与注册名**：精确筛选使用设备 ELF 中的原始入口符号；`regex:` 筛选使用 Runtime 完整注册名，两者不是同一命名来源。
 - **输入形状（shape）**：本次执行所使用的输入维度和大小。
 
 ## 检查能力
@@ -34,8 +35,9 @@ description: npu-check NPU 运行正确性检查工具使用指导，覆盖检�
 | --- | --- |
 | 设备与环境 | 仅支持 Ascend 950（芯片架构 `dav-3510`），使用与目标 NPU 和驱动匹配且包含 `npu-check` 的 CANN 包 |
 | 应用形态 | 目标程序是可独立运行的可执行文件；PyTorch 场景暂不支持 |
-| 调用形态 | 支持 `<<<>>>` NPU 核函数调用语法和 aclnn 的单算子单次调用 |
+| 调用形态 | 支持 `<<<>>>` NPU 核函数调用语法和 aclnn 的单算子调用；单流应用中的多次 Kernel 启动可用筛选缩小检查范围 |
 | 执行模型 | 支持多进程运行，不支持多线程运行 |
+| 启动筛选 | `-k`、`-s`、`-c` 仅适用于单流应用；窗口外或名称不匹配的启动照常执行但不进入检查；未命中告警不改变退出码 |
 | `memcheck` | 检查已支持指令的 GM 分配范围及 L1、L0A、L0B、L0C 容量边界；包括部分标量直接访问（scalar），不代表支持所有指令或片上 buffer 逻辑边界 |
 | `synccheck` | 核内配对及受支持的跨核同步模式，不代表任意模式和核拓扑均可检查 |
 | `initcheck` | 受支持的持久化寄存器依赖及 GM/L1/L0A/L0B/L0C 初始化状态；指令、访问范围或同步覆盖不完整时不能给出完整通过结论 |
@@ -69,17 +71,40 @@ npu-check --tool memcheck --tool synccheck --tool initcheck --tool racecheck -- 
 
 # 将工具报告写入指定文件
 npu-check --tool memcheck --log-file <report-path> -- <application> [application-args...]
+
+# 只检查第 3 至第 5 次启动中匹配入口符号的 Kernel
+npu-check --tool memcheck -k <entry-symbol> -s 2 -c 3 -- <application> [application-args...]
+
+# 按 Runtime 注册名的 ECMAScript 正则筛选
+npu-check --tool memcheck -k 'regex:^<registered-name>' -- <application> [application-args...]
 ```
 
 | 参数 | 含义 |
 | --- | --- |
 | `--tool <name>` | 选择 `memcheck`、`synccheck`、`initcheck` 或 `racecheck`，可多次指定；重复同一工具不重复检查；未指定时默认启用 `memcheck` |
 | `--log-file <path>` | 仅将检查报告与工具消息写入文件，报告不再打屏；应用 stdout/stderr 仍输出到终端；父目录须已存在，同名文件会被覆盖 |
+| `-k`、`--kernel-name` | 精确匹配设备 ELF 原始入口符号列表，或用 `regex:<expression>` 区分大小写地搜索 Runtime 完整注册名；精确列表用逗号分隔且名称不能为空 |
+| `-s`、`--launch-skip` | 跳过前 N 次启动，N 为非负十进制整数；启动序号从 1 开始 |
+| `-c`、`--launch-count` | 在跳过后只选取连续 M 次启动，M 为正十进制整数；省略时选到应用结束 |
 | `--` | 分隔 `npu-check` 选项与被检查应用命令；应用路径或参数以 `-` 开头时不可省略 |
 | `-h`、`--help` | 显示当前版本的命令帮助 |
 | `<application> [application-args...]` | 可独立运行的目标应用及其原有参数 |
 
 完整的环境检查、原始日志保存和超时结果处理见[运行 npu-check](references/execution.md)。
+
+## 筛选 Kernel 启动
+
+`-k`、`-s`、`-c` 仅适用于单流应用。启动序号从 1 开始，工具先用 `-s` 和 `-c` 确定连续窗口，再在窗口内按 `-k` 匹配名称；窗口外或名称不匹配的启动照常执行，但不进入检查，名称不匹配仍占用位置且不会补位。所有启用的检查器共享同一次筛选结果。
+
+```bash
+# 只检查第 3 至第 5 次启动中名为 vectorAdd 的入口
+npu-check --tool memcheck -k vectorAdd -s 2 -c 3 -- ./sample
+
+# 匹配 Runtime 注册名以 matmul 开头的完整启动
+npu-check --tool memcheck -k 'regex:^matmul' -- ./sample
+```
+
+精确 `-k` 使用设备 ELF 中带 Kernel 元数据的完整原始入口符号，不是源码函数名或反修饰后的签名；多个符号用英文逗号分隔且名称不能为空。`regex:` 对 Runtime 完整注册名做区分大小写的 ECMAScript 正则搜索。两种筛选的参数细节、零命中告警、重复选项覆盖规则和分析不完整时的结论边界见[检查能力](references/check-capabilities.md)；入口符号与 MIX 单侧查询见[运行 npu-check](references/execution.md)；报告解读见[报告阅读](references/result-interpretation.md)。
 
 ## 内存越界检测方式
 
@@ -101,7 +126,7 @@ L1、L0A、L0B、L0C 按 Ascend 950（dav-3510）对应空间的容量检查，�
 ## 工作流程
 
 1. **确认能力边界。** 读取[能力范围与限制](references/capability-boundaries.md)，记录目标设备、CANN 环境、应用调用
-   形态、启用的检查类型和输入。
+   形态、启用的检查类型、筛选条件和输入。若使用 `-k` 精确模式，先确认设备 ELF 原始入口符号。
 2. **确认检查能力。** 读取[检查能力](references/check-capabilities.md)，说明本次选择的检查类型实际
    启用的能力和未覆盖边界。用户已经指定检查类型时遵循其选择；未指定时说明各选项及命令行默认行为，不根据一般
    开发现象主动推荐检查类型。
@@ -122,13 +147,13 @@ L1、L0A、L0B、L0C 按 Ascend 950（dav-3510）对应空间的容量检查，�
 
 面向用户的结果按以下顺序组织：
 
-1. **执行上下文**：算子、输入形状、应用命令、工作目录、检查类型，以及工具能检查和不能检查的范围。
+1. **执行上下文**：算子、输入形状、应用命令、工作目录、检查类型、`-k`/`-s`/`-c` 筛选条件，以及工具能检查和不能检查的范围。
 2. **诊断可信度**：可靠、部分可靠或不可靠，以及支持该判断的来源、完整性、自洽性和缺失信息。
 3. **检查结论与关键证据**：明确发现的问题或当前无法确认的结论、应用自身状态、首个相关诊断、源码位置、
    访问空间、分配或容量边界、同步或初始化上下文和原始日志路径。
 
 ```text
-执行上下文：<算子、输入形状、应用命令、工作目录和检查类型>
+执行上下文：<算子、输入形状、应用命令、工作目录、检查类型和筛选条件>
 检查范围：<应用命令、检查类型、已验证能力和未覆盖边界>
 诊断可信度：<可靠/部分可靠/不可靠及判断理由>
 检查结论：<明确问题、未发现明确问题或无法确认，以及应用状态>

@@ -40,9 +40,10 @@ capture_dir="$(mktemp -d)"
 raw_log="${capture_dir}/npu-check.log"
 application="<application>"
 application_args=(<existing arguments>)
+filter_args=()
 
 # 在条件中捕获退出状态，避免触发调用者的 errexit。
-if npu-check --tool memcheck \
+if npu-check --tool memcheck "${filter_args[@]}" \
   -- "${application}" "${application_args[@]}" >"${raw_log}" 2>&1; then
   run_status=0
 else
@@ -78,6 +79,26 @@ npu-check --tool memcheck --tool synccheck --tool initcheck --tool racecheck
 
 所有变体都必须保留相同的应用命令、终端重定向和退出状态捕获。不要改写、摘录后覆盖或手工拼接原始日志；如果
 需要摘录诊断，保留原始文件并在回答中注明摘录位置。
+
+### 启动筛选
+
+筛选参数必须放在 `--` 之前，应用自己的同名参数必须放在 `--` 之后。使用 Bash 数组保留参数边界，例如：
+
+```bash
+filter_args=( -k "$kernel" -s 2 -c 3 )
+npu-check --tool memcheck "${filter_args[@]}" -- ./sample
+```
+
+筛选只支持单流应用；窗口、名称匹配和占位语义见[检查能力](check-capabilities.md#kernel-启动筛选)。记录完整的筛选参数以及应用实际执行的启动数量。
+
+精确 `-k` 需要应用实际加载的设备 ELF 原始入口符号。不要把源码函数名、反修饰签名或 Host 可执行文件符号直接传给 `-k`。可用以下命令确认带 Kernel 元数据的入口：
+
+```bash
+readelf -Ws device.o | awk '$4 == "FUNC" && $5 == "GLOBAL" && $7 != "UND" {print $8}'
+readelf -SW device.o | grep -F '.ascend.meta.'
+```
+
+`regex:` 匹配 Runtime 完整注册名。按单个 MIX 成员筛选时只启用 `memcheck`，要检查整个 MIX 启动则匹配完整注册名。精确模式入口无法关联或隔离无法验证时，工具保留原始启动并标记筛选分析不完整，不能把该启动计入实际完成检查的数量。
 
 被测应用在 NPU 核函数下发后必须调用 `aclrtSynchronizeStream` 或
 `aclrtSynchronizeStreamWithTimeout`。工具会在这些流同步接口调用时导出并处理当前流的检测数据；应用只下发
