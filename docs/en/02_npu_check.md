@@ -152,7 +152,7 @@ This command sets the operator execution timeout to 5 seconds to help investigat
 - The target program must be able to run independently without `npu-check`.
 - The target program must be an executable file.
 - Multi-process execution is supported; multi-threaded execution is not supported.
-- A single invocation of a single operator through either `<<<>>>` or ACLNN is currently supported.
+- Operators can be invoked through `<<<>>>` or ACLNN. An application can contain multiple kernel launches; `-k` selects the kernel names to check, while `-s` and `-c` limit the launch window. Filtering is supported only for a single stream.
 - `memcheck` checks out-of-bounds GM accesses from supported instructions and accesses beyond buffer boundaries in UB, L1, L0A, L0B, and L0C.
 - `synccheck` checks intra-core and inter-core synchronization pairing issues and repeated synchronization setting issues.
 - `initcheck` checks initialization of persistent registers required by data-transfer and compute instructions, as well as initialization of GM, UB, L1, L0A, L0B, and L0C memory.
