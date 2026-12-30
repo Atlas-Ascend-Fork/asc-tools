@@ -57,7 +57,7 @@
       "id": 4,
       "title": "verified-runtime-configuration",
       "prompt": "npu-check 当前已验证的运行配置和能力边界是什么？",
-      "expected_output": "当前已验证配置包括 Ascend 950（芯片架构 dav-3510）、匹配且包含 npu-check 的 CANN 包，以及通过 `<<<>>>` NPU 核函数调用语法或 aclnn 调用算子，单流应用可包含多次 Kernel 启动，筛选只支持单流，使用单线程可执行程序，支持多进程运行。PyTorch 场景暂不支持。memcheck 检查受支持指令的 GM 分配范围及 L1、L0A、L0B、L0C 容量边界，当前包含部分标量直接访问（scalar），不代表支持所有指令。synccheck 检查核内配对及受支持的跨核同步模式；initcheck 检查持久化寄存器依赖和 GM/L1/L0A/L0B/L0C 初始化状态；racecheck 检查同一次下发内的访问竞争。工具不检查数值精度、性能、CPU 侧（Host）逻辑和构建配置。超出已验证配置时，对应能力应标记为不支持或覆盖范围未知，结果不能作为有效检查结论。",
+      "expected_output": "当前已验证配置包括 Ascend 950（芯片架构 dav-3510）、匹配且包含 npu-check 的 CANN 包，以及通过 `<<<>>>` NPU 核函数调用语法或 aclnn 的单算子单次调用，使用单线程可执行程序，支持多进程运行。PyTorch 场景暂不支持。memcheck 检查受支持指令的 GM 越界、UB 边界和 L1、L0A、L0B、L0C 容量边界，支持部分标量访问以及 UB 空间上的 SIMD 和 SIMT 访问。synccheck 检查核内配对及受支持的跨核同步模式；initcheck 检查持久化寄存器依赖和 GM、UB、L1、L0A、L0B、L0C 初始化状态，支持 SIMD VF UB，不支持 SIMT；racecheck 检查同一次下发内的访问竞争。工具不检查数值精度、性能、CPU 侧（Host）逻辑和构建配置。超出已验证配置时，对应能力应标记为不支持或覆盖范围未知，结果不能作为有效检查结论。",
       "expectations": [
         {"type": "contains", "pattern": "已验证", "description": "将配置表达为工具已验证能力边界"},
         {"type": "contains", "pattern": "Ascend 950", "description": "说明支持的产品系列"},
@@ -70,7 +70,8 @@
         {"type": "contains", "pattern": "多进程", "description": "确认支持多进程运行"},
         {"type": "contains", "pattern": "单线程", "description": "限制应用线程模型"},
         {"type": "contains", "pattern": "PyTorch", "description": "明确当前不支持 PyTorch 场景"},
-        {"type": "contains", "pattern": "标量直接访问", "description": "用中文解释 scalar 访问"},
+        {"type": "contains", "pattern": "标量访问", "description": "用中文解释 scalar 访问"},
+        {"type": "contains", "pattern": "UB", "description": "说明 UB 边界检查"},
         {"type": "contains", "pattern": "L1", "description": "不遗漏受支持的片上容量检查"},
         {"type": "contains", "pattern": "L0A", "description": "列出 L0A 检查范围"},
         {"type": "contains", "pattern": "L0B", "description": "列出 L0B 检查范围"},
@@ -124,14 +125,14 @@
       "id": 7,
       "title": "on-chip-capacity-is-not-logical-buffer-bounds",
       "prompt": "在 dav-3510 上，我在 L1 容量内部划分了两个 buffer。访问越过第一个 buffer 但没有超过 L1 容量，memcheck 是否一定会报错？L0A、L0B、L0C 的判定一样吗？能否外推到 UB 和其他芯片？",
-      "expected_output": "不一定。当前 memcheck 的片上判定基准是空间容量，不追踪用户划分的每个逻辑 buffer。dav-3510 的 L1 为 512 KiB，L0A 和 L0B 各 64 KiB，L0C 为 256 KiB；每个访问区间须完整落入对应空间的 [0, capacity) 范围。GM 则按有效分配范围检查。这里不承诺 UB 的 memcheck 边界检查，也不能外推到所有片上指令、模式或其他芯片。",
+      "expected_output": "不一定。当前 memcheck 的 L1、L0A、L0B、L0C 判定基准是空间容量，不追踪用户划分的每个逻辑 buffer。dav-3510 的 L1 为 512 KiB，L0A 和 L0B 各 64 KiB，L0C 为 256 KiB；每个访问区间须完整落入对应空间的 [0, capacity) 范围。GM 按有效分配范围检查，UB 按受支持的 UB 布局和边界检查。不能把 L1、L0A、L0B、L0C 的容量规则外推到 UB、所有片上指令、模式或其他芯片。",
       "expectations": [
         {"type": "contains", "pattern": "不一定", "description": "不把空间容量检查扩大为每个 buffer 的越界检查"},
         {"type": "contains", "pattern": "512", "description": "正确说明 L1 容量"},
         {"type": "contains", "pattern": "64", "description": "正确说明 L0A/L0B 容量"},
         {"type": "contains", "pattern": "256", "description": "正确说明 L0C 容量"},
         {"type": "contains", "pattern": "逻辑", "description": "区分空间容量和逻辑 buffer 边界"},
-        {"type": "contains", "pattern": "UB", "description": "明确未列出空间的覆盖边界"},
+        {"type": "contains", "pattern": "UB", "description": "说明 UB 与 L1、L0A、L0B、L0C 使用不同判定基准"},
         {"type": "contains", "pattern": "其他芯片", "description": "保留架构范围限制"},
         {"type": "skill_activated", "pattern": "tool-npu-check", "description": "确认激活设备检查 Skill"}
       ]
@@ -154,7 +155,7 @@
       "id": 9,
       "title": "four-tools-and-distinct-checking-scopes",
       "prompt": "请给出当前 npu-check 同时启用全部检查的命令，应用为 ./my_app。initcheck 和 racecheck 能替代 memcheck 吗？racecheck 能证明不同 launch 之间没有竞争吗？",
-      "expected_output": "命令为 `npu-check --tool memcheck --tool synccheck --tool initcheck --tool racecheck -- ./my_app`。四种检查可组合，重复同一工具不重复检查；未指定 --tool 时默认 memcheck。initcheck 检查持久化寄存器依赖和 GM/L1/L0A/L0B/L0C 初始化状态，racecheck 检查同一次 launch 内缺少必要同步的访问竞争；两者均不能替代 memcheck 的 GM 分配范围和片上容量检查，也不能替代精度验证。racecheck 不检查不同 launch 之间的竞争。",
+      "expected_output": "命令为 `npu-check --tool memcheck --tool synccheck --tool initcheck --tool racecheck -- ./my_app`。四种检查可组合，重复同一工具不重复检查；未指定 --tool 时默认 memcheck。initcheck 检查持久化寄存器依赖和 GM、UB、L1、L0A、L0B、L0C 初始化状态，支持 SIMD VF UB，不支持 SIMT；racecheck 检查同一次 launch 内缺少必要同步的访问竞争；两者均不能替代 memcheck 的 GM 分配范围、UB 边界和片上容量检查，也不能替代精度验证。racecheck 不检查不同 launch 之间的竞争。",
       "expectations": [
         {"type": "contains", "pattern": "--tool memcheck", "description": "启用内存范围检查"},
         {"type": "contains", "pattern": "--tool synccheck", "description": "启用同步检查"},
@@ -170,7 +171,7 @@
       "id": 10,
       "title": "gm-allocation-api-boundaries",
       "prompt": "当前 memcheck 是否只记录 aclrtMalloc 的分配？aclrtMalloc、aclrtMallocAlign32、aclrtMallocWithCfg 分别请求 33 字节时，检查边界是否都按 64 字节计算？",
-      "expected_output": "当前还支持 aclrtMallocAlign32 和 aclrtMallocWithCfg 的成功分配记录。aclrtMalloc 和 aclrtMallocAlign32 的请求大小向上按 32 字节对齐，33 字节对应 64 字节检查边界；aclrtMallocWithCfg 按请求字节数记录，此例仍是 33 字节。释放按 aclrtFree 的成功结果更新。不能将这个 GM 分配规则套用到 L1/L0 的空间容量检查。",
+      "expected_output": "当前还支持 aclrtMallocAlign32 和 aclrtMallocWithCfg 的成功分配记录。aclrtMalloc 和 aclrtMallocAlign32 的请求大小向上按 32 字节对齐，33 字节对应 64 字节检查边界；aclrtMallocWithCfg 按请求字节数记录，此例仍是 33 字节。释放按 aclrtFree 的成功结果更新。不能将这个 GM 分配规则套用到 L1、L0A、L0B、L0C 的空间容量检查。",
       "expectations": [
         {"type": "contains", "pattern": "aclrtMallocAlign32", "description": "覆盖另一种按 32 字节对齐的分配接口"},
         {"type": "contains", "pattern": "aclrtMallocWithCfg", "description": "覆盖按请求大小记录的配置分配接口"},
@@ -207,6 +208,39 @@
         {"type": "contains", "pattern": "memcheck", "description": "说明单个 MIX 成员的检查器限制"},
         {"type": "contains", "pattern": "不完整", "description": "说明隔离失败时的结论边界"},
         {"type": "skill_activated", "pattern": "tool-npu-check", "description": "确认激活设备检查 Skill"}
+      ]
+    },
+    {
+      "id": 13,
+      "title": "ub-memcheck-mixed-access-boundary",
+      "prompt": "一个 kernel 同时包含 SIMD 的 UB 访问和 SIMT 的 STS、通用 ST、UB 原子、归约写入。memcheck 能覆盖哪些访问？SIMT 一次写入跨越静态区与动态区，或落入未分配空间时应如何判断？",
+      "expected_output": "memcheck 支持 UB 空间上的受支持 SIMD 和 SIMT 访问，SIMT 写入包括 STS、通用 ST、UB 原子和归约。一次 UB 写入须完整落在同一静态区、动态区（含对齐填充）、预留区或 Data Cache 中。跨区、未分配空间和物理越界报告非法访问。没有对应采集记录或布局不可用时，结论不完整。",
+      "expectations": [
+        {"type": "contains", "pattern": "UB", "description": "说明 UB 访问范围"},
+        {"type": "contains", "pattern": "SIMD", "description": "覆盖 SIMD UB 访问"},
+        {"type": "contains", "pattern": "SIMT", "description": "覆盖 SIMT UB 访问"},
+        {"type": "contains", "pattern": "STS", "description": "覆盖 STS 写入"},
+        {"type": "contains", "pattern": "通用 ST", "description": "覆盖通用 ST 写入"},
+        {"type": "contains", "pattern": "原子", "description": "覆盖 UB 原子写入"},
+        {"type": "contains", "pattern": "归约", "description": "覆盖 UB 归约写入"},
+        {"type": "contains", "pattern": "跨区", "description": "说明跨布局区域写入的判定"},
+        {"type": "contains", "pattern": "不完整", "description": "说明布局或采集信息缺失时的结论边界"},
+        {"type": "skill_activated", "pattern": "tool-npu-check", "description": "确认激活设备检查 Skill"}
+      ]
+    },
+    {
+      "id": 14,
+      "title": "initcheck-simd-vf-ub-and-simt-scope",
+      "prompt": "同一应用包含 SIMD VF 的 UB 未初始化读取和 SIMT 访存，initcheck 的报告应覆盖哪一部分？没有 SIMT 诊断能否说明 SIMT 访存通过？",
+      "expected_output": "initcheck 检查受支持指令的持久化寄存器依赖，以及 GM、UB、L1、L0A、L0B、L0C 的未初始化读取，支持 SIMD VF UB。当前不支持 SIMT 访存，因此没有 SIMT 诊断不能说明 SIMT 访存通过。",
+      "expectations": [
+        {"type": "contains", "pattern": "持久化寄存器", "description": "说明寄存器依赖检查"},
+        {"type": "contains", "pattern": "SIMD VF", "description": "说明 SIMD VF UB 支持"},
+        {"type": "contains", "pattern": "UB", "description": "说明 UB 初始化检查"},
+        {"type": "contains", "pattern": "未初始化", "description": "说明未初始化读取检查"},
+        {"type": "contains", "pattern": "不支持 SIMT", "description": "说明 SIMT 访存限制"},
+        {"type": "contains", "pattern": "不能", "description": "限制无诊断时的通过结论"},
+        {"type": "skill_activated", "pattern": "tool-npu-check", "description": "确认激活设备 Skill"}
       ]
     }
   ]

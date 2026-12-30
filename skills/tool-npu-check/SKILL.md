@@ -10,7 +10,7 @@ description: npu-check NPU 运行正确性检查工具使用指导，覆盖检�
 ## 基本术语
 
 - **设备全局内存（GM）**：NPU 核函数能够访问的全局内存。
-- **片上内存（L1/L0）**：核内的存储空间；本 Skill 中 memcheck 的片上检查范围为受支持的 L1、L0A、L0B、L0C 访问。
+- **片上内存（L1、L0A、L0B、L0C）**：核内的存储空间；本 Skill 中 memcheck 的片上检查范围为受支持的 L1、L0A、L0B、L0C 访问。
 - **Host/Device**：Host 指运行应用的 CPU 侧；Device 指执行核函数的 NPU 侧。
 - **核函数（kernel）**：在 NPU 上执行的函数；一次核函数调用称为一次下发（launch）。
 - **入口符号与注册名**：精确筛选使用设备 ELF 中的原始入口符号；`regex:` 筛选使用 Runtime 完整注册名，两者不是同一命名来源。
@@ -18,14 +18,15 @@ description: npu-check NPU 运行正确性检查工具使用指导，覆盖检�
 
 ## 检查能力
 
-- `memcheck` 检查本次运行中已支持指令的 GM 访问，以及 L1、L0A、L0B、L0C 访问的容量边界。
+- `memcheck` 检查本次运行中已支持指令的 GM 越界、UB 边界和 L1、L0A、L0B、L0C 容量边界。
   GM 以有效分配范围为基准，可定位越界、无效地址和释放后访问；片上内存以对应空间容量为基准。
-  当前也支持部分 scalar 访问，不能概括为“仅 GM 搬运”或“全部 scalar 均不支持”。
+  当前支持部分 scalar 访问，以及 UB 空间上的 SIMD 和 SIMT 访问。SIMT 写入包括 STS、通用 ST、UB 原子和归约。
 - `synccheck` 检查核内的事件设置与等待（`SET_FLAG -> WAIT_FLAG`），以及缓冲区获取与释放
   （`GET_BUF -> RLS_BUF`）是否精确配对，并支持当前已实现的跨核同步模式。报告可区分前置操作重复执行、
-  缺少配对操作和两侧执行次数不一致；跨核检查仍受同步模式和核拓扑限制。
-- `initcheck` 检查受支持指令的持久化寄存器依赖，以及 GM、L1、L0A、L0B、L0C 的未初始化读取。
-- `racecheck` 检查同一次核函数下发内缺少必要同步的冲突内存访问，包括读写竞争和受支持的原子写语义竞争。
+  缺少配对操作和两侧执行次数不一致，也检查受支持的 SIMT 线程块屏障执行次数和顺序；跨核检查仍受同步模式和核拓扑限制。
+- `initcheck` 检查受支持指令的持久化寄存器依赖，以及 GM、UB、L1、L0A、L0B、L0C 的未初始化读取；支持 SIMD VF UB，不支持 SIMT。
+- `racecheck` 检查同一次核函数下发内缺少必要同步的冲突内存访问，包括读写竞争和受支持的原子写语义竞争，
+  支持 UB 上 SIMT 竞争检测，覆盖线程块内不同 Scheduler 之间以及 SIMT 与其他流水之间的竞争；不支持 SIMT GM 竞争检测。
 
 四种检查能力的详细边界和命令行选项见[检查能力](references/check-capabilities.md)。
 
@@ -38,10 +39,10 @@ description: npu-check NPU 运行正确性检查工具使用指导，覆盖检�
 | 调用形态 | 支持 `<<<>>>` NPU 核函数调用语法和 aclnn 的单算子调用；单流应用中的多次 Kernel 启动可用筛选缩小检查范围 |
 | 执行模型 | 支持多进程运行，不支持多线程运行 |
 | 启动筛选 | `-k`、`-s`、`-c` 仅适用于单流应用；窗口外或名称不匹配的启动照常执行但不进入检查；未命中告警不改变退出码 |
-| `memcheck` | 检查已支持指令的 GM 分配范围及 L1、L0A、L0B、L0C 容量边界；包括部分标量直接访问（scalar），不代表支持所有指令或片上 buffer 逻辑边界 |
-| `synccheck` | 核内配对及受支持的跨核同步模式，不代表任意模式和核拓扑均可检查 |
-| `initcheck` | 受支持的持久化寄存器依赖及 GM/L1/L0A/L0B/L0C 初始化状态；指令、访问范围或同步覆盖不完整时不能给出完整通过结论 |
-| `racecheck` | 仅同一次下发内的竞争；不覆盖不同下发之间的竞争，未知原子配置会限制分析完整性 |
+| `memcheck` | 检查已支持指令的 GM 越界、UB 边界和 L1、L0A、L0B、L0C 容量边界；包括部分标量访问，以及 UB 空间上的 SIMD 和 SIMT 访问 |
+| `synccheck` | 核内配对、受支持的 SIMT 线程块屏障及跨核同步模式，不代表任意模式和核拓扑均可检查 |
+| `initcheck` | 受支持的持久化寄存器依赖及 GM、UB、L1、L0A、L0B、L0C 初始化状态；支持 SIMD VF UB，不支持 SIMT |
+| `racecheck` | 仅同一次下发内的竞争；支持 UB 上 SIMT 竞争检测，覆盖线程块内不同 Scheduler 之间及 SIMT 与其他流水之间的竞争；不支持 SIMT GM 竞争检测，不覆盖不同下发之间的竞争，未知原子配置会限制分析完整性 |
 | 检测数据导出 | 被测应用需要在核函数下发后调用 `aclrtSynchronizeStream` 或 `aclrtSynchronizeStreamWithTimeout`，以导出并处理检测数据 |
 | 非检查范围 | 不检查算子精度、性能、CPU 侧（Host）逻辑和构建配置 |
 
@@ -54,7 +55,7 @@ description: npu-check NPU 运行正确性检查工具使用指导，覆盖检�
 # 查看当前版本支持的参数
 npu-check --help
 
-# 检查 GM 访问及受支持的 L1/L0 容量越界
+# 检查 GM 及受支持的 UB、L1、L0A、L0B、L0C 边界
 npu-check --tool memcheck -- <application> [application-args...]
 
 # 检查同步指令配对
@@ -108,7 +109,7 @@ npu-check --tool memcheck -k 'regex:^matmul' -- ./sample
 
 ## 内存越界检测方式
 
-`memcheck` 区分 GM 分配范围检查和片上容量检查，两者不能混用判定基准。
+`memcheck` 区分 GM 分配范围、UB 布局和 L1、L0A、L0B、L0C 容量检查，三者不能混用判定基准。
 
 `memcheck` 根据受支持的分配接口和 `aclrtFree` 的成功结果记录当前有效的 NPU 内存分配范围。
 `aclrtMalloc`、`aclrtMallocAlign32` 的申请大小向上按 32 字节对齐后作为检查边界；`aclrtMallocWithCfg` 按请求字节数
@@ -116,6 +117,7 @@ npu-check --tool memcheck -k 'regex:^matmul' -- ./sample
 详细的区间定义、释放后访问和覆盖限制见
 [GM 越界判定基准](references/capability-boundaries.md#gm-越界判定基准)。
 
+UB 按本次启动的布局检查，默认仅支持 8 KiB 预留空间；关闭预留空间的配置不保证 UB 边界结论。
 L1、L0A、L0B、L0C 按 Ascend 950（dav-3510）对应空间的容量检查，而不是按 `aclrtMalloc` 记录检查。
 访问未超过空间容量，并不证明它没有越过用户划分的某个片上 buffer。容量及示例见
 [片上容量判定基准](references/capability-boundaries.md#片上容量判定基准)。
