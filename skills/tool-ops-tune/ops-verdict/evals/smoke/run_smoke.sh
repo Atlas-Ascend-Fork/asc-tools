@@ -171,19 +171,26 @@ echo "=== smoke 7: facts_bridge real-export dry run (--scalar scalar producer) =
 BRIDGE_TMP="$SMOKE_TMP/bridge"
 mkdir -p "$BRIDGE_TMP/fixtures"
 # 用 fixture 形态（本仓 6 个 fixtures 同款逐核明细 + 顶层 7 组导出）构造最小产物集
-printf 'block_id,sub_block_id,aic_time(us),aiv_time(us),aiv_vec_ratio,aic_cube_ratio,aic_mte2_ratio,aic_mte1_ratio,aic_fixpipe_ratio,ai_scalar_ratio,aic_mte3_ratio,ai_icache_miss_rate,aiv_mte2_active_bw(GB/s)\n0,Vec0,0,100.5,0.32,0.00,0.55,0.02,0.01,0.22,0.03,1.2,1200.0\n1,Vec0,0,99.8,0.31,0.00,0.56,0.02,0.01,0.21,0.03,1.1,1240.0\n' > "$BRIDGE_TMP/fixtures/PipeUtilization.csv"
+# ai_icache_miss_rate 是比值。用等价的显式百分数列复核换算方向。
+printf 'block_id,sub_block_id,aic_time(us),aiv_time(us),aiv_vec_ratio,aic_cube_ratio,aic_mte2_ratio,aic_mte1_ratio,aic_fixpipe_ratio,ai_scalar_ratio,aic_mte3_ratio,ai_icache_miss_rate,aiv_mte2_active_bw(GB/s)\n0,Vec0,0,100.5,0.32,0.00,0.55,0.02,0.01,0.22,0.03,0.012,1200.0\n1,Vec0,0,99.8,0.31,0.00,0.56,0.02,0.01,0.21,0.03,0.011,1240.0\n' > "$BRIDGE_TMP/fixtures/PipeUtilization.csv"
 printf 'block_id,sub_block_id,aiv_total_hit_rate(%%)\n0,Vec0,96.1\n1,Vec0,95.7\n' > "$BRIDGE_TMP/fixtures/L2Cache.csv"
 printf 'block_id,sub_block_id,aiv_vec_fp32_ratio\n0,Vec0,0.61\n1,Vec0,0.63\n' > "$BRIDGE_TMP/fixtures/ArithmeticUtilization.csv"
 printf 'block_id,sub_block_id,aiv_vec_total_cflt_ratio\n0,Vec0,0.08\n1,Vec0,0.07\n' > "$BRIDGE_TMP/fixtures/ResourceConflictRatio.csv"
 printf 'Op Name,Op Type,Task Duration(us),Block Dim\nop866214,vector,14.7,8\n' > "$BRIDGE_TMP/fixtures/OpBasicInfo.csv"
+mkdir -p "$BRIDGE_TMP/percent"
+printf 'block_id,sub_block_id,ICacheMissRate(%%)\n0,Vec0,1.2\n1,Vec0,1.1\n' > "$BRIDGE_TMP/percent/PipeUtilization.csv"
 if python3 "$REPO_ROOT/ops-collect/scripts/facts_bridge.py" \
     --manifest "$BRIDGE_TMP/fixtures" --soc a2 --output "$BRIDGE_TMP/scalars.json" >/dev/null 2>&1 \
+    && python3 "$REPO_ROOT/ops-collect/scripts/facts_bridge.py" \
+    --manifest "$BRIDGE_TMP/percent" --soc a2 --output "$BRIDGE_TMP/percent.json" >/dev/null 2>&1 \
     && python3 -c "
 import json, sys
 d = json.load(open('$BRIDGE_TMP/scalars.json'))
 s = d['scalars']
 assert abs(s['l2_hit_rate'] - 0.959) < 0.000001, s
 assert abs(s['icache_miss_rate'] - 0.0115) < 0.000001, s
+pct = json.load(open('$BRIDGE_TMP/percent.json'))['scalars']
+assert abs(pct['icache_miss_rate'] - 0.0115) < 0.000001, pct
 assert abs(s['vec_fp32_ratio'] - 62.0) < 0.01, s          # 0~1 比例 ×100
 assert abs(s['vec_total_cflt_ratio'] - 8.0) < 0.01, s      # 0~1 比例 ×100（mean 0.075 → round 0.08 ×100）
 assert abs(s['mte2_active_bw_pct_of_peak'] - 76.25) < 0.01, s  # 1220/1600 GB/s
